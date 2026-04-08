@@ -1,0 +1,337 @@
+"""
+Chat Service — manages multi-turn conversation sessions.
+Stores history in SQLite, includes recent messages in LLM context,
+so Gemini understands "it", "that", "compare them", follow-ups, etc.
+
+Token budget management:
+- MAX_HISTORY_TOKENS = 2000 (controls how much history goes to LLM)
+- Assistant answers are truncated to 200 chars in context
+- User queries are kept in full (they're short)
+- This keeps total tokens low even with many turns
+"""
+
+import json
+import uuid
+from typing import Optional
+from datetime import datetime, timezone
+
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func, delete
+
+from app.db.models import ChatSession, ChatMessage
+from app.services.query_service import QueryService
+from app.api.v1.schemas.response import RAGResponse
+
+# ── Token Management Constants ────────────────────────────────────────────────
+
+# Max tokens from history to include in the contextualized query.
+# This is ONLY for the history context — retrieved chunks are separate.
+# Rule of thumb: 1 token ≈ 4 characters
+MAX_HISTORY_TOKENS = 2000           # ~8000 chars of history context
+
+# Max characters of an assistant answer to include in history context.
+# Full answers can be 1000+ tokens — we only need a summary for context.
+ASSISTANT_SUMMARY_CHARS = 200       # ~50 tokens per past answer
+
+# Max messages to load from DB (before token trimming)
+MAX_HISTORY_MESSAGES = 20
+
+# Token estimation: chars / AVG_CHARS_PER_TOKEN
+AVG_CHARS_PER_TOKEN = 4
+
+
+class ChatService:
+    """
+    Multi-turn chat with conversation memory and token budget management.
+    
+    Token budget breakdown per query:
+    ┌──────────────────────────┬──────────────┐
+    │ Component                │ Tokens       │
+    ├──────────────────────────┼──────────────┤
+    │ System prompt            │ ~300         │
+    │ Chat history (capped)    │ ≤ 2,000      │
+    │ Retrieved context chunks │ ~3,000-5,000 │
+    │ Current user query       │ ~50-200      │
+    │ Total input              │ ≤ ~7,500     │
+    ├──────────────────────────┼──────────────┤
+    │ Generated answer         │ ≤ 4,096      │
+    │ GRAND TOTAL              │ ≤ ~11,500    │
+    └──────────────────────────┴──────────────┘
+    Gemini 2.5 Flash has 1M token context — we use <2% per request.
+    """
+
+    def __init__(self):
+        self.query_service = QueryService()
+
+    # ── Session CRUD ──────────────────────────────────────────────────────
+
+    async def create_session(
+        self,
+        db: AsyncSession,
+        title: str = "New Chat",
+        document_id: Optional[str] = None,
+    ) -> ChatSession:
+        """Create a new chat session."""
+        session = ChatSession(
+            id=str(uuid.uuid4()),
+            title=title,
+            document_id=document_id,
+        )
+        db.add(session)
+        await db.commit()
+        await db.refresh(session)
+        logger.info(f"Chat session created: {session.id}")
+        return session
+
+    async def get_session(
+        self, db: AsyncSession, session_id: str
+    ) -> Optional[ChatSession]:
+        """Get a session by ID."""
+        result = await db.execute(
+            select(ChatSession).where(ChatSession.id == session_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def list_sessions(
+        self, db: AsyncSession, page: int = 1, page_size: int = 20
+    ) -> tuple[list[ChatSession], int]:
+        """List sessions with pagination."""
+        count_result = await db.execute(
+            select(func.count()).select_from(ChatSession)
+        )
+        total = count_result.scalar_one()
+
+        result = await db.execute(
+            select(ChatSession)
+            .order_by(ChatSession.updated_at.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        sessions = list(result.scalars().all())
+        return sessions, total
+
+    async def delete_session(self, db: AsyncSession, session_id: str) -> bool:
+        """Delete a session and all its messages."""
+        session = await self.get_session(db, session_id)
+        if not session:
+            return False
+
+        await db.execute(
+            delete(ChatMessage).where(ChatMessage.session_id == session_id)
+        )
+        await db.delete(session)
+        await db.commit()
+        logger.info(f"Chat session deleted: {session_id}")
+        return True
+
+    # ── Message History ───────────────────────────────────────────────────
+
+    async def get_history(
+        self, db: AsyncSession, session_id: str, limit: int = MAX_HISTORY_MESSAGES
+    ) -> list[ChatMessage]:
+        """Get recent messages for a session (oldest first)."""
+        result = await db.execute(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.created_at.desc())
+            .limit(limit)
+        )
+        messages = list(result.scalars().all())
+        messages.reverse()  # Oldest first
+        return messages
+
+    async def _save_message(
+        self,
+        db: AsyncSession,
+        session_id: str,
+        role: str,
+        content: str,
+        citations_json: Optional[str] = None,
+        retrieval_time_ms: Optional[float] = None,
+        generation_time_ms: Optional[float] = None,
+        from_cache: bool = False,
+    ) -> ChatMessage:
+        """Save a message to the session."""
+        msg = ChatMessage(
+            id=str(uuid.uuid4()),
+            session_id=session_id,
+            role=role,
+            content=content,
+            citations_json=citations_json,
+            retrieval_time_ms=retrieval_time_ms,
+            generation_time_ms=generation_time_ms,
+            from_cache=1 if from_cache else 0,
+        )
+        db.add(msg)
+
+        session = await self.get_session(db, session_id)
+        if session:
+            session.updated_at = datetime.now(timezone.utc)
+
+        await db.commit()
+        return msg
+
+    # ── Token-Aware Context Building ─────────────────────────────────────
+
+    def _estimate_tokens(self, text: str) -> int:
+        """Estimate token count from text. ~4 chars per token for English."""
+        return len(text) // AVG_CHARS_PER_TOKEN
+
+    def _build_history_context(self, history: list[ChatMessage]) -> str:
+        """
+        Build a token-budgeted history context string.
+        
+        Strategy:
+        - Start from the MOST RECENT messages (highest value)
+        - User queries: included in full (they're short)
+        - Assistant answers: truncated to ASSISTANT_SUMMARY_CHARS
+        - Stop when we hit MAX_HISTORY_TOKENS
+        
+        This means:
+        - 20-turn conversation → only last ~8 turns included
+        - Each turn costs: ~50 (user) + ~50 (summary) = ~100 tokens
+        - Budget of 2000 tokens → ~20 turns can fit with summaries
+        """
+        if not history:
+            return ""
+
+        # Process from most recent to oldest
+        context_parts: list[str] = []
+        tokens_used = 0
+
+        # Walk backwards (most recent first)
+        for msg in reversed(history):
+            if msg.role == "user":
+                line = f"User: {msg.content}"
+            else:
+                # Truncate assistant answers to save tokens
+                summary = msg.content[:ASSISTANT_SUMMARY_CHARS]
+                if len(msg.content) > ASSISTANT_SUMMARY_CHARS:
+                    summary += "..."
+                line = f"Assistant: {summary}"
+
+            line_tokens = self._estimate_tokens(line)
+
+            # Check if adding this message would exceed budget
+            if tokens_used + line_tokens > MAX_HISTORY_TOKENS:
+                break
+
+            context_parts.append(line)
+            tokens_used += line_tokens
+
+        # Reverse back to chronological order
+        context_parts.reverse()
+
+        logger.debug(
+            f"History context: {len(context_parts)} messages, ~{tokens_used} tokens"
+        )
+
+        return "\n".join(context_parts)
+
+    # ── Multi-Turn Chat Query ─────────────────────────────────────────────
+
+    async def chat(
+        self,
+        db: AsyncSession,
+        session_id: str,
+        query: str,
+        top_k: int = 10,
+        use_reasoning: bool = True,
+        use_cache: bool = True,
+    ) -> RAGResponse:
+        """
+        Send a message in a chat session with token-managed history.
+        """
+        session = await self.get_session(db, session_id)
+        if not session:
+            raise ValueError(f"Chat session not found: {session_id}")
+
+        # Load conversation history
+        history = await self.get_history(db, session_id)
+
+        # Rewrite the query with token-budgeted context
+        contextualized_query = self._contextualize_query(query, history)
+
+        query_tokens = self._estimate_tokens(contextualized_query)
+        logger.info(f"💬 Chat ({len(history)} turns, ~{query_tokens} tokens): {query[:60]}")
+
+        # Save user message
+        await self._save_message(db, session_id, "user", query)
+
+        # Run the RAG pipeline with the contextualized query
+        response = await self.query_service.query(
+            query=contextualized_query,
+            document_id=session.document_id,
+            top_k=top_k,
+            use_reasoning=use_reasoning,
+            use_cache=use_cache,
+        )
+
+        # Save assistant response
+        citations_json = json.dumps(
+            [c.model_dump() for c in response.citations]
+        ) if response.citations else None
+
+        await self._save_message(
+            db=db,
+            session_id=session_id,
+            role="assistant",
+            content=response.answer,
+            citations_json=citations_json,
+            retrieval_time_ms=response.retrieval_time_ms,
+            generation_time_ms=response.generation_time_ms,
+            from_cache=response.from_cache,
+        )
+
+        # Auto-title the session from the first query
+        if session.title == "New Chat" and len(history) == 0:
+            session.title = query[:100]
+            await db.commit()
+
+        return response
+
+    def _contextualize_query(
+        self, query: str, history: list[ChatMessage]
+    ) -> str:
+        """
+        Rewrite the query with token-budgeted conversation context.
+        
+        Token budget:
+        - History context: ≤ 2,000 tokens (~8,000 chars)
+        - Instruction overhead: ~80 tokens
+        - Current query: variable (usually <200 tokens)
+        - Total context sent to RAG: ≤ ~2,300 tokens
+        """
+        if not history:
+            return query
+
+        # Check if query uses referential language
+        referential_words = {
+            "it", "its", "this", "that", "these", "those", "them", "they",
+            "he", "she", "his", "her", "both", "same", "such", "above",
+            "previous", "earlier", "mentioned", "compare", "versus", "vs",
+            "more", "less", "also", "too", "another", "other",
+        }
+
+        query_words = set(query.lower().split())
+        needs_context = bool(query_words & referential_words) or len(query.split()) < 5
+
+        if not needs_context:
+            return query
+
+        # Build token-budgeted history
+        history_context = self._build_history_context(history)
+
+        if not history_context:
+            return query
+
+        contextualized = (
+            f"Conversation history:\n"
+            f"{history_context}\n\n"
+            f"Current question: {query}\n\n"
+            f"Answer the current question using conversation context to "
+            f"resolve any references like 'it', 'that', 'both', etc."
+        )
+
+        return contextualized

@@ -1,0 +1,731 @@
+"""
+Document management endpoints — full CRUD lifecycle.
+Upload → Index → List → Get → Delete
+
+Background processing uses asyncio.create_task() instead of FastAPI BackgroundTasks.
+This means the task truly runs independently — not tied to the HTTP request lifecycle.
+Stale "processing" docs are recovered automatically on server startup.
+"""
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+import aiofiles
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, HTTPException
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func, delete
+
+from app.api.v1.schemas.document import (
+    DocumentUploadResponse,
+    DocumentMetadata,
+    DocumentListResponse,
+    DocumentDeleteResponse,
+)
+from app.config.constants import DocumentStatus
+from app.config.settings import get_settings
+from app.core.dependencies import get_db
+from app.core.exceptions import DocumentNotFoundError
+from app.db.models import Document
+from app.utils.validators import validate_file
+from app.vectorstore.qdrant_client import get_qdrant_client
+
+router = APIRouter(prefix="/documents", tags=["Documents"])
+settings = get_settings()
+
+
+# ── Upload ────────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/",
+    response_model=DocumentUploadResponse,
+    status_code=202,
+    summary="Upload a document",
+    description=(
+        "Upload PDF, DOCX, XLSX, CSV, TXT, or image files for RAG indexing. "
+        "File is saved immediately and vectorization runs as a true background task. "
+        "Poll GET /{id} to check status: pending → processing → indexed."
+    ),
+)
+async def upload_document(
+    file: UploadFile = File(...),
+    name: Optional[str] = Form(default=None, description="Optional display name"),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentUploadResponse:
+    """
+    Accept a document upload and queue it for background vectorization.
+
+    Status lifecycle:
+      pending    → file saved, task queued
+      processing → pipeline running (load, chunk, embed, store)
+      indexed    → fully vectorized, ready to query
+      failed     → error during processing (check error_message field)
+    """
+
+    # ── Validate file ─────────────────────────────────────────────────────
+    file_bytes = await file.read()
+    mime_type = validate_file(
+        file_bytes=file_bytes,
+        filename=file.filename or "unknown",
+        max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+        allowed_mimes=settings.allowed_mime_types,
+    )
+
+    # ── Save to upload staging directory ──────────────────────────────────
+    document_id = str(uuid.uuid4())
+    upload_path = Path(settings.upload_dir) / document_id
+    upload_path.mkdir(parents=True, exist_ok=True)
+    file_path = upload_path / (file.filename or "upload")
+
+    async with aiofiles.open(file_path, "wb") as f:
+        await f.write(file_bytes)
+
+    # ── Persist metadata in DB ────────────────────────────────────────────
+    doc = Document(
+        id=document_id,
+        name=name or Path(file.filename or "upload").stem,
+        original_filename=file.filename or "upload",
+        file_size=len(file_bytes),
+        mime_type=mime_type,
+        file_extension=Path(file.filename or "").suffix.lower() or None,
+        status=DocumentStatus.PENDING,
+    )
+    db.add(doc)
+    await db.commit()
+    await db.refresh(doc)
+
+    size_mb = round(len(file_bytes) / 1024 / 1024, 2)
+    logger.info(f"📤 Uploaded: {doc.name} ({mime_type}, {size_mb}MB) → queued for vectorization")
+
+    # ── Queue as TRUE background task (asyncio, not request-tied) ─────────
+    # asyncio.create_task() runs independently of the HTTP request.
+    # FastAPI BackgroundTasks run AFTER the response but are tied to the
+    # worker process request slot — they can be dropped under load.
+    # asyncio.create_task() schedules on the running event loop directly.
+    asyncio.create_task(
+        _run_ingestion_pipeline(
+            document_id=document_id,
+            file_path=str(file_path),
+            mime_type=mime_type,
+            filename=doc.original_filename,
+        ),
+        name=f"ingest_{document_id}",
+    )
+
+    return DocumentUploadResponse(
+        document_id=doc.id,
+        name=doc.name,
+        original_filename=doc.original_filename,
+        file_size=doc.file_size,
+        mime_type=doc.mime_type,
+        status=doc.status,
+    )
+
+
+# ── Background Ingestion Task ─────────────────────────────────────────────────
+
+async def _run_ingestion_pipeline(
+    document_id: str,
+    file_path: str,
+    mime_type: str,
+    filename: str,
+) -> None:
+    """
+    True async background task — runs the full ingestion pipeline.
+
+    Runs on the asyncio event loop independently of any HTTP request.
+    Progress tracked in SQLite: pending → processing → indexed/failed.
+
+    Safe for 500+ page documents:
+    - Embeds in batches of 200 chunks
+    - Upserts to Qdrant per-batch
+    - Never holds all vectors in RAM
+    """
+    from app.pipelines.ingestion.pipeline import IngestionPipeline
+    from app.db.database import AsyncSessionLocal
+
+    logger.info(f"⚙️  Ingestion started: {filename} [{document_id[:8]}]")
+
+    async with AsyncSessionLocal() as db:
+        # Mark as processing
+        result = await db.execute(
+            select(Document).where(Document.id == document_id)
+        )
+        doc = result.scalar_one_or_none()
+
+        if not doc:
+            logger.error(f"Document {document_id} not found — skipping ingestion")
+            return
+
+        doc.status = DocumentStatus.PROCESSING
+        doc.updated_at = datetime.now(timezone.utc)
+        await db.commit()
+
+    # ── Run pipeline (outside the DB session to avoid long-held locks) ────
+    try:
+        pipeline = IngestionPipeline()
+        ingestion_result = await pipeline.ingest(
+            document_id=document_id,
+            file_path=file_path,
+            mime_type=mime_type,
+            filename=filename,
+        )
+
+        # ── Mark as indexed ───────────────────────────────────────────────
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(
+                select(Document).where(Document.id == document_id)
+            )
+            doc = result.scalar_one_or_none()
+            if doc:
+                doc.chunk_count = ingestion_result.get("chunks", 0)
+                doc.page_count = ingestion_result.get("pages", 0)
+                doc.status = DocumentStatus.INDEXED
+                doc.indexed_at = datetime.now(timezone.utc)
+                doc.updated_at = datetime.now(timezone.utc)
+                doc.error_message = None
+                await db.commit()
+
+        chunks = ingestion_result.get('chunks', 0)
+        pages = ingestion_result.get('pages', 0)
+        logger.info(f"✅ Ingestion complete: {filename} → {chunks} chunks, {pages} pages")
+
+    except Exception as e:
+        logger.error(f"❌ Ingestion failed: {filename} → {e}")
+        # ── Mark as failed with error message ─────────────────────────────
+        try:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(
+                    select(Document).where(Document.id == document_id)
+                )
+                doc = result.scalar_one_or_none()
+                if doc:
+                    doc.status = DocumentStatus.FAILED
+                    doc.error_message = str(e)[:1000]
+                    doc.updated_at = datetime.now(timezone.utc)
+                    await db.commit()
+        except Exception as db_err:
+            logger.error(f"Failed to persist error state: {db_err}")
+
+
+# ── Startup Recovery ──────────────────────────────────────────────────────────
+
+async def recover_stale_processing_documents() -> int:
+    """
+    On server startup, find any docs stuck in 'processing' state
+    (caused by server restart mid-ingestion) and re-queue them.
+
+    Called from main.py lifespan startup hook.
+    Returns the number of documents recovered.
+    """
+    from app.db.database import AsyncSessionLocal
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Document).where(
+                Document.status.in_([DocumentStatus.PROCESSING, DocumentStatus.PENDING])
+            )
+        )
+        stale_docs = result.scalars().all()
+
+        if not stale_docs:
+            return 0
+
+        logger.warning(
+            f"Found {len(stale_docs)} stale document(s) in processing/pending state. "
+            f"Re-queueing for ingestion..."
+        )
+
+        recovered = 0
+        for doc in stale_docs:
+            # Find the file on disk
+            upload_path = Path(settings.upload_dir) / doc.id
+            if not upload_path.exists():
+                logger.error(
+                    f"Stale doc {doc.id} has no file on disk — marking failed"
+                )
+                doc.status = DocumentStatus.FAILED
+                doc.error_message = "File not found on disk during recovery"
+                await db.commit()
+                continue
+
+            files = list(upload_path.iterdir())
+            if not files:
+                doc.status = DocumentStatus.FAILED
+                doc.error_message = "No files in upload directory during recovery"
+                await db.commit()
+                continue
+
+            file_path = files[0]
+
+            # Reset to pending before re-queueing
+            doc.status = DocumentStatus.PENDING
+            await db.commit()
+
+            # Re-queue as a real background task
+            asyncio.create_task(
+                _run_ingestion_pipeline(
+                    document_id=doc.id,
+                    file_path=str(file_path),
+                    mime_type=doc.mime_type,
+                    filename=doc.original_filename,
+                ),
+                name=f"recover_{doc.id}",
+            )
+
+            logger.info(f"🔄 Re-queued: {doc.original_filename} [{doc.id[:8]}]")
+            recovered += 1
+
+        return recovered
+
+
+# ── List, Get, Download, Preview, Delete ─────────────────────────────────────
+
+@router.get(
+    "/status",
+    summary="Check document status by name",
+    description=(
+        "Look up a document's current indexing status by its name. "
+        "Useful to check if 'rag_types' is indexed, failed, or still processing."
+    ),
+)
+async def get_document_status_by_name(
+    name: str = Query(..., description="Document name, e.g. 'rag_types'"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Get the current status of a document by name.
+
+    Returns:
+      - status: pending | processing | indexed | failed
+      - error_message: populated if status == failed
+      - progress: human-readable message
+
+    Example:
+      GET /api/v1/documents/status?name=rag_types
+    """
+    result = await db.execute(
+        select(Document)
+        .where(Document.name == name)
+        .order_by(Document.created_at.desc())
+        .limit(1)
+    )
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        # Try partial match on original_filename
+        result = await db.execute(
+            select(Document)
+            .where(Document.original_filename.contains(name))
+            .order_by(Document.created_at.desc())
+            .limit(1)
+        )
+        doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No document found with name '{name}'. "
+                   f"Use GET /api/v1/documents/ to see all documents."
+        )
+
+    status_messages = {
+        DocumentStatus.PENDING:    "Document is queued for processing",
+        DocumentStatus.PROCESSING: "Document is being vectorized (load → chunk → embed → store)",
+        DocumentStatus.INDEXED:    "Document is fully indexed and ready to query",
+        DocumentStatus.FAILED:     f"Ingestion failed: {doc.error_message}",
+        DocumentStatus.DELETING:   "Document is being deleted",
+    }
+
+    return {
+        "document_id": doc.id,
+        "name": doc.name,
+        "original_filename": doc.original_filename,
+        "status": doc.status,
+        "progress": status_messages.get(doc.status, doc.status),
+        "chunk_count": doc.chunk_count,
+        "page_count": doc.page_count,
+        "error_message": doc.error_message,
+        "created_at": doc.created_at,
+        "indexed_at": doc.indexed_at,
+    }
+
+
+@router.post(
+    "/{document_id}/retry",
+    status_code=202,
+    summary="Retry a failed document",
+    description="Re-queue a failed document for ingestion without re-uploading the file.",
+)
+async def retry_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Re-trigger the ingestion pipeline for a document that previously failed."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    if doc.status == DocumentStatus.INDEXED:
+        return {"message": "Document is already indexed", "document_id": document_id}
+
+    if doc.status == DocumentStatus.PROCESSING:
+        return {"message": "Document is already being processed", "document_id": document_id}
+
+    # Find file on disk
+    upload_path = Path(settings.upload_dir) / document_id
+    if not upload_path.exists():
+        raise HTTPException(status_code=404, detail="Original file not found on disk. Please re-upload.")
+
+    files = list(upload_path.iterdir())
+    if not files:
+        raise HTTPException(status_code=404, detail="No file found in upload directory. Please re-upload.")
+
+    # Reset status
+    doc.status = DocumentStatus.PENDING
+    doc.error_message = None
+    doc.chunk_count = None
+    doc.page_count = None
+    doc.indexed_at = None
+    await db.commit()
+
+    # Re-queue ingestion
+    asyncio.create_task(
+        _run_ingestion_pipeline(
+            document_id=doc.id,
+            file_path=str(files[0]),
+            mime_type=doc.mime_type,
+            filename=doc.original_filename,
+        ),
+        name=f"retry_{doc.id}",
+    )
+
+    logger.info(f"🔄 Retry queued: {doc.name} [{document_id[:8]}]")
+    return {
+        "message": "Document re-queued for ingestion",
+        "document_id": document_id,
+        "name": doc.name,
+        "status": "pending",
+    }
+
+
+@router.get(
+    "/",
+    response_model=DocumentListResponse,
+    summary="List all documents",
+)
+async def list_documents(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    status: Optional[str] = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentListResponse:
+    """List all documents with optional status filter and pagination."""
+
+    query = select(Document)
+    count_query = select(func.count()).select_from(Document)
+
+    if status:
+        query = query.where(Document.status == status)
+        count_query = count_query.where(Document.status == status)
+
+    total_result = await db.execute(count_query)
+    total = total_result.scalar_one()
+
+    query = query.order_by(Document.created_at.desc())
+    query = query.offset((page - 1) * page_size).limit(page_size)
+    result = await db.execute(query)
+    documents = result.scalars().all()
+
+    return DocumentListResponse(
+        total=total,
+        page=page,
+        page_size=page_size,
+        documents=[DocumentMetadata.model_validate(d) for d in documents],
+    )
+
+
+@router.get(
+    "/{document_id}",
+    response_model=DocumentMetadata,
+    summary="Get document by ID",
+)
+async def get_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> DocumentMetadata:
+    """Retrieve full metadata for a specific document. Poll this to track indexing progress."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    return DocumentMetadata.model_validate(doc)
+
+
+@router.get(
+    "/{document_id}/download",
+    summary="Download original document file",
+)
+async def download_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Serve the original uploaded file for download."""
+    from fastapi.responses import FileResponse
+
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    upload_dir = Path(settings.upload_dir) / document_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="Original file not found on disk")
+
+    files = list(upload_dir.iterdir())
+    if not files:
+        raise HTTPException(status_code=404, detail="No files in upload directory")
+
+    return FileResponse(
+        path=str(files[0]),
+        filename=doc.original_filename,
+        media_type=doc.mime_type or "application/octet-stream",
+    )
+
+
+@router.get(
+    "/{document_id}/preview",
+    summary="Preview extracted text",
+)
+async def preview_document(
+    document_id: str,
+    page: Optional[int] = Query(default=None, ge=1, description="Specific page number"),
+    db: AsyncSession = Depends(get_db),
+):
+    """View extracted text from a document (or a specific page)."""
+    from app.page_index.page_store import PageStore
+
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    store = PageStore()
+
+    if page:
+        page_data = store.get_page(document_id, page)
+        if not page_data:
+            raise HTTPException(status_code=404, detail=f"Page {page} not found")
+        return {
+            "document_id": document_id,
+            "page_number": page,
+            "content": page_data.get("content", ""),
+            "word_count": page_data.get("word_count", 0),
+        }
+
+    all_pages = store.get_pages(document_id)
+    return {
+        "document_id": document_id,
+        "total_pages": len(all_pages),
+        "pages": [
+            {
+                "page_number": p.get("page_number", i + 1),
+                "word_count": p.get("word_count", 0),
+                "content": (
+                    p.get("content", "")[:500] + "..."
+                    if len(p.get("content", "")) > 500
+                    else p.get("content", "")
+                ),
+            }
+            for i, p in enumerate(all_pages)
+        ],
+    }
+
+
+@router.delete(
+    "/{document_id}",
+    response_model=DocumentDeleteResponse,
+    summary="Delete a document",
+)
+async def delete_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> DocumentDeleteResponse:
+    """Delete a document from all stores: metadata DB, vector store, page index, and disk."""
+
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    # Remove from Qdrant + PageIndex
+    try:
+        from app.pipelines.ingestion.pipeline import IngestionPipeline
+        pipeline = IngestionPipeline()
+        await pipeline.delete_document(document_id)
+    except Exception as e:
+        logger.warning(f"Partial vector cleanup for {document_id}: {e}")
+
+    # Invalidate cache entries
+    try:
+        from app.cache.cache_invalidator import CacheInvalidator
+        CacheInvalidator().on_document_deleted(document_id)
+    except Exception as e:
+        logger.warning(f"Cache invalidation error: {e}")
+
+    # Remove from DB
+    await db.delete(doc)
+    await db.commit()
+
+    # Clean up uploaded files from disk
+    upload_path = Path(settings.upload_dir) / document_id
+    if upload_path.exists():
+        import shutil
+        shutil.rmtree(upload_path, ignore_errors=True)
+
+    logger.info(f"🗑️  Deleted: {doc.name} [{document_id[:8]}]")
+
+    return DocumentDeleteResponse(document_id=document_id)
+
+
+@router.delete(
+    "/all/purge",
+    summary="Delete ALL documents, vectors, files, cache — full reset",
+    description=(
+        "⚠️ DANGER: This permanently deletes ALL documents, vectors, uploaded files, "
+        "page index data, and cached responses. The system is fully reset to a clean state. "
+        "Requires `confirm=true` query parameter to prevent accidental calls."
+    ),
+)
+async def purge_all_documents(
+    confirm: bool = Query(
+        default=False,
+        description="Must be set to true to confirm deletion"
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Full system reset — deletes everything:
+    - All vectors from Qdrant collection
+    - All document records from SQLite
+    - All uploaded files from disk
+    - All page index data
+    - All semantic cache entries
+
+    Usage:
+        DELETE /api/v1/documents/all/purge?confirm=true
+    """
+    if not confirm:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "This will DELETE ALL documents, vectors, and files permanently. "
+                "Add ?confirm=true to proceed."
+            ),
+        )
+
+    import shutil
+
+    stats = {
+        "documents_deleted": 0,
+        "vectors_deleted": 0,
+        "files_deleted": 0,
+        "page_index_cleared": False,
+        "cache_cleared": False,
+        "errors": [],
+    }
+
+    # ── 1. Count documents ────────────────────────────────────────────────
+    count_result = await db.execute(select(func.count()).select_from(Document))
+    total_docs = count_result.scalar_one()
+
+    # ── 2. Delete ALL vectors from Qdrant ─────────────────────────────────
+    try:
+        from app.vectorstore.qdrant_manager import QdrantManager
+        qdrant = QdrantManager()
+        client = await get_qdrant_client()
+
+        # Get collection info before delete
+        try:
+            info = await client.get_collection(qdrant.collection_name)
+            stats["vectors_deleted"] = info.points_count or 0
+        except Exception:
+            stats["vectors_deleted"] = 0
+
+        # Delete and recreate collection (fastest way to purge all vectors)
+        try:
+            await client.delete_collection(qdrant.collection_name)
+            await qdrant.ensure_collection()
+            logger.info(f"🗑️  Qdrant: collection recreated ({stats['vectors_deleted']} vectors removed)")
+        except Exception as e:
+            stats["errors"].append(f"Qdrant purge: {e}")
+            logger.error(f"Qdrant purge error: {e}")
+    except Exception as e:
+        stats["errors"].append(f"Qdrant init: {e}")
+
+    # ── 3. Delete ALL page index data ─────────────────────────────────────
+    try:
+        page_index_dir = Path(settings.page_index_dir)
+        if page_index_dir.exists():
+            shutil.rmtree(page_index_dir, ignore_errors=True)
+            page_index_dir.mkdir(parents=True, exist_ok=True)
+            stats["page_index_cleared"] = True
+            logger.info("🗑️  Page index: cleared")
+    except Exception as e:
+        stats["errors"].append(f"Page index: {e}")
+
+    # ── 4. Delete ALL uploaded files ──────────────────────────────────────
+    try:
+        upload_dir = Path(settings.upload_dir)
+        if upload_dir.exists():
+            file_count = sum(1 for _ in upload_dir.iterdir()) if upload_dir.exists() else 0
+            shutil.rmtree(upload_dir, ignore_errors=True)
+            upload_dir.mkdir(parents=True, exist_ok=True)
+            stats["files_deleted"] = file_count
+            logger.info(f"🗑️  Uploads: {file_count} document folders removed")
+    except Exception as e:
+        stats["errors"].append(f"Uploads: {e}")
+
+    # ── 5. Clear semantic cache ───────────────────────────────────────────
+    try:
+        cache_dir = Path(settings.cache_dir)
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            stats["cache_cleared"] = True
+            logger.info("🗑️  Cache: cleared")
+    except Exception as e:
+        stats["errors"].append(f"Cache: {e}")
+
+    # ── 6. Delete ALL document records from SQLite ────────────────────────
+    try:
+        from app.db.models import ChatSession, ChatMessage
+        await db.execute(delete(ChatMessage))
+        await db.execute(delete(ChatSession))
+        await db.execute(delete(Document))
+        await db.commit()
+        stats["documents_deleted"] = total_docs
+        logger.info(f"🗑️  SQLite: {total_docs} document records + chat history deleted")
+    except Exception as e:
+        stats["errors"].append(f"SQLite: {e}")
+
+    logger.warning(
+        f"🔥 FULL PURGE COMPLETE: {total_docs} docs, "
+        f"{stats['vectors_deleted']} vectors, {stats['files_deleted']} file folders"
+    )
+
+    return {
+        "message": "All documents, vectors, files, and cache purged successfully",
+        **stats,
+    }

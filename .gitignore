@@ -1,0 +1,52 @@
+# Storage (runtime data — never commit)
+storage/qdrant_data/
+storage/page_index/
+storage/uploads/
+storage/cache/
+storage/metadata.db
+storage/analytics.duckdb
+
+# Environment
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+*.xml
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Model cache (large files)
+.cache/
+models/

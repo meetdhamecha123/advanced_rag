@@ -1,0 +1,143 @@
+"""
+FastAPI application factory with lifespan management.
+This is the entry point — all startup/shutdown hooks live here.
+"""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+from loguru import logger
+
+from app.config.logging_config import setup_logging
+from app.config.settings import get_settings
+from app.core.middleware import register_middleware
+from app.api.v1.router import router as v1_router
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Application lifespan — runs startup logic before yield, shutdown after.
+    All heavy initialization (DB, Qdrant, models) happens here.
+    """
+    # ── STARTUP ───────────────────────────────────────────────────────────
+    setup_logging()
+    logger.info(f"🚀 Starting {settings.app_name} v{settings.app_version} ({settings.environment})")
+
+    # Ensure storage directories exist
+    from pathlib import Path
+    for dir_path in [
+        settings.upload_dir,
+        settings.qdrant_path,
+        settings.page_index_dir,
+        settings.cache_dir,
+    ]:
+        Path(dir_path).mkdir(parents=True, exist_ok=True)
+    logger.info("📁 Storage directories OK")
+
+    # Initialize SQLite database (create tables if needed)
+    from app.db.database import init_db
+    await init_db()
+    logger.info("🗄️  SQLite database OK")
+
+    # Initialize Qdrant collection (create if needed)
+    try:
+        from app.vectorstore.qdrant_manager import QdrantManager
+        qdrant_mgr = QdrantManager()
+        await qdrant_mgr.ensure_collection()
+        logger.info("🔷 Qdrant collection OK")
+    except Exception as e:
+        logger.warning(f"⚠️  Qdrant init skipped: {e}")
+
+    logger.info(f"✅ Ready → http://{settings.host}:{settings.port}/docs")
+
+    # Recover stale documents from a previous server crash/restart
+    try:
+        from app.api.v1.endpoints.documents import recover_stale_processing_documents
+        recovered = await recover_stale_processing_documents()
+        if recovered:
+            logger.warning(f"🔄 Recovered {recovered} stale document(s) — re-queued for ingestion")
+    except Exception as e:
+        logger.warning(f"⚠️  Startup recovery check failed: {e}")
+
+    yield  # ← Application runs here
+
+    # ── SHUTDOWN ──────────────────────────────────────────────────────────
+    logger.info("Shutting down application...")
+
+    from app.db.database import close_db
+    await close_db()
+    logger.info("Database connection closed")
+
+    try:
+        from app.vectorstore.qdrant_client import QdrantConnection
+        await QdrantConnection().close()
+        logger.info("Qdrant connection closed")
+    except Exception:
+        pass
+
+    logger.info("Application shutdown complete")
+
+
+def create_app() -> FastAPI:
+    """Build and configure the FastAPI application."""
+
+    app = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description="""
+## Advanced RAG System
+
+Production-grade Retrieval-Augmented Generation backend.
+
+### Features
+- 📄 **Document Management** — Upload, index, and manage PDF, DOCX, XLSX, CSV, TXT, images
+- 🔍 **Hybrid Search** — Dense (semantic) + Sparse (BM25) vector retrieval via Qdrant
+- 📑 **Page Index** — Vectorless full-page retrieval for long-context queries
+- 🧠 **Reasoning-First RAG** — Query decomposition before retrieval
+- ⚡ **Semantic Cache** — Sub-millisecond hits for repeated queries (CAG)
+- 🌊 **Streaming** — Real-time SSE streaming for LLM responses
+        """,
+        docs_url="/docs",
+        redoc_url="/redoc",
+        openapi_url="/openapi.json",
+        lifespan=lifespan,
+    )
+
+    # ── CORS ──────────────────────────────────────────────────────────────
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # ── GZip compression for responses > 1KB ─────────────────────────────
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    # ── Custom middleware (request ID, timing, error handlers) ────────────
+    register_middleware(app)
+
+    # ── API Routers ───────────────────────────────────────────────────────
+    app.include_router(v1_router, prefix=settings.api_v1_prefix)
+
+    # ── Root redirect ─────────────────────────────────────────────────────
+    @app.get("/", include_in_schema=False)
+    async def root():
+        return {
+            "name": settings.app_name,
+            "version": settings.app_version,
+            "docs": "/docs",
+            "health": f"{settings.api_v1_prefix}/health",
+        }
+
+    return app
+
+
+# ── Application instance (used by uvicorn) ────────────────────────────────
+app = create_app()

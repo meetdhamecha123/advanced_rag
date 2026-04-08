@@ -1,0 +1,153 @@
+"""
+Chat endpoints — multi-turn conversation with RAG.
+Manages sessions, stores history, resolves follow-up references.
+"""
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, HTTPException
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.dependencies import get_db
+from app.services.chat_service import ChatService
+from app.api.v1.schemas.chat import (
+    ChatSessionCreate,
+    ChatSessionResponse,
+    ChatSessionListResponse,
+    ChatHistoryResponse,
+    ChatMessageResponse,
+    ChatQueryRequest,
+)
+from app.api.v1.schemas.response import RAGResponse
+
+router = APIRouter(prefix="/chat", tags=["Chat"])
+
+
+# ── Session Management ────────────────────────────────────────────────────────
+
+@router.post(
+    "/sessions",
+    response_model=ChatSessionResponse,
+    status_code=201,
+    summary="Create a new chat session",
+)
+async def create_session(
+    request: ChatSessionCreate,
+    db: AsyncSession = Depends(get_db),
+):
+    """Start a new multi-turn conversation. Optionally scope to a document."""
+    service = ChatService()
+    session = await service.create_session(
+        db=db,
+        title=request.title,
+        document_id=request.document_id,
+    )
+    return ChatSessionResponse.model_validate(session)
+
+
+@router.get(
+    "/sessions",
+    response_model=ChatSessionListResponse,
+    summary="List all chat sessions",
+)
+async def list_sessions(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+):
+    """List all chat sessions, most recent first."""
+    service = ChatService()
+    sessions, total = await service.list_sessions(db, page, page_size)
+    return ChatSessionListResponse(
+        total=total,
+        page=page,
+        page_size=page_size,
+        sessions=[ChatSessionResponse.model_validate(s) for s in sessions],
+    )
+
+
+@router.get(
+    "/sessions/{session_id}",
+    response_model=ChatHistoryResponse,
+    summary="Get chat history",
+)
+async def get_session_history(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Get full conversation history for a session."""
+    service = ChatService()
+    session = await service.get_session(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    messages = await service.get_history(db, session_id, limit=100)
+
+    return ChatHistoryResponse(
+        session_id=session.id,
+        title=session.title,
+        document_id=session.document_id,
+        messages=[ChatMessageResponse.model_validate(m) for m in messages],
+        total_messages=len(messages),
+    )
+
+
+@router.delete(
+    "/sessions/{session_id}",
+    summary="Delete a chat session",
+)
+async def delete_session(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a session and all its messages."""
+    service = ChatService()
+    deleted = await service.delete_session(db, session_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"message": "Session deleted", "session_id": session_id}
+
+
+# ── Chat Query ────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/sessions/{session_id}/messages",
+    response_model=RAGResponse,
+    summary="Send a message in a chat session",
+    description="Send a follow-up message with full conversation context. "
+                "The system resolves pronouns like 'it', 'that', 'compare them' automatically.",
+)
+async def chat_message(
+    session_id: str,
+    request: ChatQueryRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Send a message within an existing chat session.
+    
+    The system:
+    1. Loads conversation history
+    2. Rewrites the query to resolve references ("it", "that", "both")
+    3. Runs the full RAG pipeline with the contextualized query
+    4. Saves both user and assistant messages
+    
+    Example flow:
+    - Turn 1: "What is the revenue for 2024?" → Full answer
+    - Turn 2: "And what about 2023?" → System resolves "what about" to revenue context
+    - Turn 3: "Compare both years" → System understands "both years" = 2024 + 2023
+    """
+    service = ChatService()
+
+    try:
+        response = await service.chat(
+            db=db,
+            session_id=session_id,
+            query=request.query,
+            top_k=request.top_k,
+            use_reasoning=request.use_reasoning,
+            use_cache=request.use_cache,
+        )
+        return response
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
