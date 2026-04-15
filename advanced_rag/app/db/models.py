@@ -72,7 +72,7 @@ class Document(Base):
 class ChatSession(Base):
     """
     A chat session groups related multi-turn queries.
-    Each session has a title, optional document scope, and many messages.
+    Each session has a title, optional multi-document scope, and many messages.
     """
 
     __tablename__ = "chat_sessions"
@@ -81,7 +81,10 @@ class ChatSession(Base):
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
     title: Mapped[str] = mapped_column(String(512), default="New Chat")
-    document_id: Mapped[str] = mapped_column(String(36), nullable=True)  # Optional doc scope
+    # Stores multiple document IDs as JSON array string: '["id1","id2"]'
+    document_ids_json: Mapped[str] = mapped_column(Text, nullable=True)
+    # Keep legacy column for backward compat (will be migrated)
+    document_id: Mapped[str] = mapped_column(String(36), nullable=True)
     
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
@@ -95,6 +98,32 @@ class ChatSession(Base):
         Index("ix_sessions_created_at", "created_at"),
         Index("ix_sessions_document_id", "document_id"),
     )
+
+    @property
+    def document_ids(self) -> list[str]:
+        """Parse document_ids from JSON string."""
+        import json
+        if self.document_ids_json:
+            try:
+                return json.loads(self.document_ids_json)
+            except (json.JSONDecodeError, TypeError):
+                pass
+        # Fallback: legacy single document_id
+        if self.document_id:
+            return [self.document_id]
+        return []
+
+    @document_ids.setter
+    def document_ids(self, value: list[str] | None) -> None:
+        """Store document_ids as JSON string."""
+        import json
+        if value:
+            self.document_ids_json = json.dumps(value)
+            # Also set legacy field to first ID for backward compat
+            self.document_id = value[0] if value else None
+        else:
+            self.document_ids_json = None
+            self.document_id = None
 
     def __repr__(self) -> str:
         return f"<ChatSession id={self.id} title={self.title}>"

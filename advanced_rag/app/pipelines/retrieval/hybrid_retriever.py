@@ -1,7 +1,7 @@
 """
 Hybrid Retriever — Dense + Sparse fusion search via Qdrant.
 Runs both dense (semantic) and sparse (BM25) search in a single Qdrant query.
-Supports document-level filtering by document_id.
+Supports multi-document filtering via document_ids.
 """
 
 from typing import Optional
@@ -12,6 +12,7 @@ from qdrant_client.models import (
     Filter,
     FieldCondition,
     MatchValue,
+    MatchAny,
     SearchParams,
     NamedVector,
     NamedSparseVector,
@@ -53,11 +54,41 @@ class HybridRetriever:
         self.sparse_encoder = SparseEncoder()
         self.collection_name = self.settings.qdrant_collection_name
 
+    def _build_document_filter(
+        self,
+        document_ids: Optional[list[str]] = None,
+    ) -> Optional[Filter]:
+        """Build a Qdrant filter for document ID(s)."""
+        if not document_ids:
+            return None
+
+        if len(document_ids) == 1:
+            # Single doc → MatchValue (more efficient)
+            return Filter(
+                must=[
+                    FieldCondition(
+                        key="document_id",
+                        match=MatchValue(value=document_ids[0]),
+                    )
+                ]
+            )
+
+        # Multiple docs → MatchAny
+        return Filter(
+            must=[
+                FieldCondition(
+                    key="document_id",
+                    match=MatchAny(any=document_ids),
+                )
+            ]
+        )
+
     async def retrieve(
         self,
         query: str,
         top_k: int = 20,
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
     ) -> list[RetrievedChunk]:
         """
         Run hybrid dense + sparse search with RRF fusion.
@@ -65,24 +96,20 @@ class HybridRetriever:
         Args:
             query: Search query string.
             top_k: Maximum results to return.
-            document_id: Optional filter to scope search to a single document.
+            document_id: Optional single-doc filter (backward compat).
+            document_ids: Optional multi-doc filter (preferred).
             
         Returns:
             List of RetrievedChunk sorted by fusion score.
         """
         client = await get_qdrant_client()
 
+        # Normalize: single document_id → document_ids
+        if document_id and not document_ids:
+            document_ids = [document_id]
+
         # Build filter
-        query_filter = None
-        if document_id:
-            query_filter = Filter(
-                must=[
-                    FieldCondition(
-                        key="document_id",
-                        match=MatchValue(value=document_id),
-                    )
-                ]
-            )
+        query_filter = self._build_document_filter(document_ids)
 
         # Generate query vectors
         dense_vector = self.embedder.embed_query(query)
@@ -126,7 +153,7 @@ class HybridRetriever:
         logger.info(
             f"Hybrid retrieval: {len(chunks)} chunks",
             query=query[:80],
-            document_id=document_id,
+            document_ids=document_ids,
         )
 
         return chunks

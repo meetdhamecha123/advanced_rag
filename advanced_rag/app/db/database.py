@@ -40,13 +40,15 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         # Safe migration: add new columns if they don't exist (SQLite)
-        for col, definition in [
-            ("chunks_completed", "INTEGER DEFAULT 0"),
-            ("total_chunks", "INTEGER"),
-        ]:
+        migrations = [
+            ("documents", "chunks_completed", "INTEGER DEFAULT 0"),
+            ("documents", "total_chunks", "INTEGER"),
+            ("chat_sessions", "document_ids_json", "TEXT"),
+        ]
+        for table, col, definition in migrations:
             try:
                 await conn.exec_driver_sql(
-                    f"ALTER TABLE documents ADD COLUMN {col} {definition}"
+                    f"ALTER TABLE {table} ADD COLUMN {col} {definition}"
                 )
             except Exception:
                 pass  # Column already exists — ignore

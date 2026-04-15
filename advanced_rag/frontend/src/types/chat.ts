@@ -1,0 +1,51 @@
+// ── Chat Types (mirrors app/api/v1/schemas/chat.py) ─────────────────────────
+
+export interface ChatSessionCreate {
+  title?: string;
+  document_ids?: string[] | null;
+  document_id?: string | null; // backward compat
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  document_ids: string[] | null;
+  document_id: string | null; // backward compat
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatSessionListResponse {
+  total: number;
+  page: number;
+  page_size: number;
+  sessions: ChatSession[];
+}
+
+export interface ChatMessage {
+  id: string;
+  session_id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  retrieval_time_ms: number | null;
+  generation_time_ms: number | null;
+  from_cache: number;
+  created_at: string;
+}
+
+export interface ChatHistoryResponse {
+  session_id: string;
+  title: string;
+  document_ids: string[] | null;
+  document_id: string | null;
+  messages: ChatMessage[];
+  total_messages: number;
+}
+
+export interface ChatQueryRequest {
+  query: string;
+  document_ids?: string[];
+  top_k?: number;
+  use_reasoning?: boolean;
+  use_cache?: boolean;
+}

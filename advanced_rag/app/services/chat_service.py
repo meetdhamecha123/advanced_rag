@@ -71,17 +71,23 @@ class ChatService:
         db: AsyncSession,
         title: str = "New Chat",
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
     ) -> ChatSession:
-        """Create a new chat session."""
+        """Create a new chat session with optional multi-document scope."""
+        # Normalize: single → list
+        if document_id and not document_ids:
+            document_ids = [document_id]
+
         session = ChatSession(
             id=str(uuid.uuid4()),
             title=title,
-            document_id=document_id,
         )
+        # Use the property setter to store as JSON
+        session.document_ids = document_ids or []
         db.add(session)
         await db.commit()
         await db.refresh(session)
-        logger.info(f"Chat session created: {session.id}")
+        logger.info(f"Chat session created: {session.id} (docs: {len(document_ids or [])})")
         return session
 
     async def get_session(
@@ -236,16 +242,24 @@ class ChatService:
         db: AsyncSession,
         session_id: str,
         query: str,
+        document_ids: Optional[list[str]] = None,
         top_k: int = 10,
         use_reasoning: bool = True,
         use_cache: bool = True,
     ) -> RAGResponse:
         """
         Send a message in a chat session with token-managed history.
+        
+        Args:
+            document_ids: Override session document scope for this query.
+                          If None, uses the session's document_ids.
         """
         session = await self.get_session(db, session_id)
         if not session:
             raise ValueError(f"Chat session not found: {session_id}")
+
+        # Determine document scope: per-message override > session scope
+        effective_doc_ids = document_ids or session.document_ids or None
 
         # Load conversation history
         history = await self.get_history(db, session_id)
@@ -254,7 +268,10 @@ class ChatService:
         contextualized_query = self._contextualize_query(query, history)
 
         query_tokens = self._estimate_tokens(contextualized_query)
-        logger.info(f"💬 Chat ({len(history)} turns, ~{query_tokens} tokens): {query[:60]}")
+        logger.info(
+            f"💬 Chat ({len(history)} turns, ~{query_tokens} tokens, "
+            f"{len(effective_doc_ids or [])} docs): {query[:60]}"
+        )
 
         # Save user message
         await self._save_message(db, session_id, "user", query)
@@ -262,7 +279,7 @@ class ChatService:
         # Run the RAG pipeline with the contextualized query
         response = await self.query_service.query(
             query=contextualized_query,
-            document_id=session.document_id,
+            document_ids=effective_doc_ids,
             top_k=top_k,
             use_reasoning=use_reasoning,
             use_cache=use_cache,

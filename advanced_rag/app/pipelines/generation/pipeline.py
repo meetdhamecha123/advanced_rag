@@ -45,6 +45,7 @@ class GenerationPipeline:
         self,
         query: str,
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
         top_k: int = 10,
         use_reasoning: bool = True,
     ) -> RAGResponse:
@@ -53,7 +54,8 @@ class GenerationPipeline:
         
         Args:
             query: User question.
-            document_id: Optional document scope.
+            document_id: Single document scope (backward compat).
+            document_ids: Multi-document scope (preferred).
             top_k: Max context chunks.
             use_reasoning: Enable reasoning-first decomposition.
             
@@ -63,6 +65,10 @@ class GenerationPipeline:
         total_start = time.perf_counter()
         reasoning_trace: Optional[ReasoningTrace] = None
         sub_queries: Optional[list[str]] = None
+
+        # Normalize: single → list
+        if document_id and not document_ids:
+            document_ids = [document_id]
 
         # ── Step 1: Reasoning (optional) ──────────────────────────────────
         if use_reasoning:
@@ -82,19 +88,19 @@ class GenerationPipeline:
             # Parallel sub-query retrieval
             async def retrieval_fn(sq, doc_id):
                 return await self.retrieval_pipeline.retrieve(
-                    query=sq, top_k=top_k, document_id=doc_id
+                    query=sq, top_k=top_k, document_ids=document_ids or ([doc_id] if doc_id else None)
                 )
 
             sub_results = await self.sub_query_handler.execute(
                 sub_queries=sub_queries,
                 retrieval_fn=retrieval_fn,
-                document_id=document_id,
+                document_id=document_ids[0] if document_ids else document_id,
             )
             chunks = self.aggregator.aggregate(sub_results, max_chunks=top_k)
         else:
             # Single query retrieval
             chunks = await self.retrieval_pipeline.retrieve(
-                query=query, top_k=top_k, document_id=document_id
+                query=query, top_k=top_k, document_ids=document_ids
             )
 
         retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
@@ -121,7 +127,8 @@ class GenerationPipeline:
             answer=answer,
             citations=citations,
             query=query,
-            document_id=document_id,
+            document_id=document_ids[0] if document_ids and len(document_ids) == 1 else document_id,
+            document_ids=document_ids,
             from_cache=False,
             retrieval_strategy="hybrid",
             retrieval_time_ms=round(retrieval_ms, 2),
@@ -137,6 +144,7 @@ class GenerationPipeline:
         self,
         query: str,
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
         top_k: int = 10,
     ) -> AsyncIterator[str]:
         """
@@ -145,9 +153,13 @@ class GenerationPipeline:
         Yields:
             Text chunks as they arrive from Gemini.
         """
+        # Normalize: single → list
+        if document_id and not document_ids:
+            document_ids = [document_id]
+
         # Retrieval (non-streaming — need full context before generation)
         chunks = await self.retrieval_pipeline.retrieve(
-            query=query, top_k=top_k, document_id=document_id
+            query=query, top_k=top_k, document_ids=document_ids
         )
 
         # Stream the synthesis

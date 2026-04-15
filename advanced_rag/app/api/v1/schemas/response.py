@@ -25,6 +25,7 @@ class RAGResponse(BaseModel):
     citations: list[Citation] = []
     query: str
     document_id: Optional[str] = None
+    document_ids: Optional[list[str]] = None
 
     # ── Performance metadata ──────────────────────────────────────────────
     from_cache: bool = False

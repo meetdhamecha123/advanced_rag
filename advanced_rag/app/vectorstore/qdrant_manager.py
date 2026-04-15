@@ -42,8 +42,32 @@ class QdrantManager:
         existing = [c.name for c in collections.collections]
 
         if self.collection_name in existing:
-            logger.info(f"Qdrant collection '{self.collection_name}' already exists")
-            return
+            # ── Dimension mismatch guard ──────────────────────────────────
+            # If the collection exists but was created with a different vector
+            # dimension (e.g. after switching embedding models), delete and
+            # recreate it so upserts don't fail with "Vector dimension error".
+            info = await client.get_collection(self.collection_name)
+            try:
+                stored_dim = info.config.params.vectors["dense"].size
+                expected_dim = self.settings.qdrant_dense_vector_size
+                if stored_dim != expected_dim:
+                    logger.warning(
+                        f"⚠️  Dimension mismatch in '{self.collection_name}': "
+                        f"stored={stored_dim}, configured={expected_dim}. "
+                        f"Recreating collection…"
+                    )
+                    await client.delete_collection(self.collection_name)
+                    # Fall through to creation below
+                else:
+                    logger.info(
+                        f"Qdrant collection '{self.collection_name}' already exists "
+                        f"(dim={stored_dim} ✓)"
+                    )
+                    return
+            except (KeyError, TypeError, AttributeError):
+                # Can't read dim — safer to leave the collection as-is
+                logger.info(f"Qdrant collection '{self.collection_name}' already exists")
+                return
 
         logger.info(f"Creating Qdrant collection '{self.collection_name}'")
 

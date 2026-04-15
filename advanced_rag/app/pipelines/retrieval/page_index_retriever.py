@@ -34,6 +34,7 @@ class PageIndexRetriever:
         query: str,
         top_k: int = 5,
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
     ) -> list[RetrievedChunk]:
         """
         Retrieve full pages ranked by BM25 relevance.
@@ -41,7 +42,8 @@ class PageIndexRetriever:
         Args:
             query: Search query.
             top_k: Max pages to return.
-            document_id: If set, search only within this document.
+            document_id: Single document scope (backward compat).
+            document_ids: Multi-document scope (preferred).
             
         Returns:
             List of RetrievedChunk from page-level scoring.
@@ -50,9 +52,13 @@ class PageIndexRetriever:
         if not query_tokens:
             return []
 
+        # Normalize: single → list
+        if document_id and not document_ids:
+            document_ids = [document_id]
+
         # Get all candidate pages
-        if document_id:
-            doc_ids = [document_id]
+        if document_ids:
+            doc_ids = document_ids
         else:
             doc_ids = self.page_store.list_documents()
 
@@ -90,7 +96,7 @@ class PageIndexRetriever:
         logger.info(
             f"PageIndex retrieval: {len(chunks)} pages",
             query=query[:80],
-            document_id=document_id,
+            document_ids=document_ids,
         )
 
         return chunks

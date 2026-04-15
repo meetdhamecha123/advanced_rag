@@ -1,0 +1,114 @@
+import { lazy, Suspense, useMemo } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
+import { ThemeProvider } from '@mui/material/styles';
+import CssBaseline from '@mui/material/CssBaseline';
+import { SnackbarProvider } from 'notistack';
+import { CircularProgress, Box } from '@mui/material';
+import { getAppTheme } from '@/theme/theme';
+import { useUIStore } from '@/stores/useUIStore';
+import ErrorBoundary from '@/components/common/ErrorBoundary';
+import AppShell from '@/components/layout/AppShell';
+
+// ── Lazy-loaded pages (code-split per route) ────────────────────────────────
+const Dashboard = lazy(() => import('@/pages/Dashboard'));
+const Documents = lazy(() => import('@/pages/Documents'));
+const DocumentDetail = lazy(() => import('@/pages/DocumentDetail'));
+const Chat = lazy(() => import('@/pages/Chat'));
+const Settings = lazy(() => import('@/pages/Settings'));
+
+// ── TanStack Query client ───────────────────────────────────────────────────
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 30_000,       // 30s — data stays fresh
+      gcTime: 5 * 60_000,     // 5min — garbage collect unused cache
+      retry: 1,
+      refetchOnWindowFocus: true,
+    },
+  },
+});
+
+function PageLoader() {
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        height: '60vh',
+      }}
+    >
+      <CircularProgress />
+    </Box>
+  );
+}
+
+export default function App() {
+  const mode = useUIStore((s) => s.mode);
+  const theme = useMemo(() => getAppTheme(mode), [mode]);
+
+  return (
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider theme={theme}>
+          <CssBaseline />
+          <SnackbarProvider
+            maxSnack={3}
+            autoHideDuration={4000}
+            anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+          >
+            <BrowserRouter>
+              <Routes>
+                <Route element={<AppShell />}>
+                  <Route
+                    index
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Dashboard />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="documents"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Documents />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="documents/:id"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <DocumentDetail />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="chat"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Chat />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="settings"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Settings />
+                      </Suspense>
+                    }
+                  />
+                </Route>
+              </Routes>
+            </BrowserRouter>
+          </SnackbarProvider>
+        </ThemeProvider>
+        <ReactQueryDevtools initialIsOpen={false} />
+      </QueryClientProvider>
+    </ErrorBoundary>
+  );
+}

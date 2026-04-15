@@ -1,6 +1,7 @@
 """
 Chat endpoints — multi-turn conversation with RAG.
 Manages sessions, stores history, resolves follow-up references.
+Supports multi-document scoping via document_ids.
 """
 
 from typing import Optional
@@ -36,14 +37,22 @@ async def create_session(
     request: ChatSessionCreate,
     db: AsyncSession = Depends(get_db),
 ):
-    """Start a new multi-turn conversation. Optionally scope to a document."""
+    """Start a new multi-turn conversation. Optionally scope to multiple documents."""
     service = ChatService()
     session = await service.create_session(
         db=db,
         title=request.title,
-        document_id=request.document_id,
+        document_ids=request.document_ids,
     )
-    return ChatSessionResponse.model_validate(session)
+
+    return ChatSessionResponse(
+        id=session.id,
+        title=session.title,
+        document_ids=session.document_ids or None,
+        document_id=session.document_id,  # backward compat
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
 
 
 @router.get(
@@ -63,7 +72,17 @@ async def list_sessions(
         total=total,
         page=page,
         page_size=page_size,
-        sessions=[ChatSessionResponse.model_validate(s) for s in sessions],
+        sessions=[
+            ChatSessionResponse(
+                id=s.id,
+                title=s.title,
+                document_ids=s.document_ids or None,
+                document_id=s.document_id,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+            )
+            for s in sessions
+        ],
     )
 
 
@@ -87,6 +106,7 @@ async def get_session_history(
     return ChatHistoryResponse(
         session_id=session.id,
         title=session.title,
+        document_ids=session.document_ids or None,
         document_id=session.document_id,
         messages=[ChatMessageResponse.model_validate(m) for m in messages],
         total_messages=len(messages),
@@ -116,6 +136,7 @@ async def delete_session(
     response_model=RAGResponse,
     summary="Send a message in a chat session",
     description="Send a follow-up message with full conversation context. "
+                "Supports multi-document scoping via document_ids. "
                 "The system resolves pronouns like 'it', 'that', 'compare them' automatically.",
 )
 async def chat_message(
@@ -130,7 +151,8 @@ async def chat_message(
     1. Loads conversation history
     2. Rewrites the query to resolve references ("it", "that", "both")
     3. Runs the full RAG pipeline with the contextualized query
-    4. Saves both user and assistant messages
+    4. Filters retrieval by document_ids (per-message or session-level)
+    5. Saves both user and assistant messages
     
     Example flow:
     - Turn 1: "What is the revenue for 2024?" → Full answer
@@ -144,6 +166,7 @@ async def chat_message(
             db=db,
             session_id=session_id,
             query=request.query,
+            document_ids=request.document_ids,
             top_k=request.top_k,
             use_reasoning=request.use_reasoning,
             use_cache=request.use_cache,

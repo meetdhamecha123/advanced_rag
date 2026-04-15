@@ -1,6 +1,7 @@
 """
 Query endpoint — full RAG pipeline.
 Supports both standard JSON responses and SSE streaming.
+Supports multi-document filtering via document_ids.
 """
 
 from fastapi import APIRouter
@@ -20,7 +21,8 @@ router = APIRouter(prefix="/query", tags=["Query"])
     "/",
     response_model=RAGResponse,
     summary="Query documents (RAG)",
-    description="Run a full RAG query: retrieval → reasoning → generation with citations.",
+    description="Run a full RAG query: retrieval → reasoning → generation with citations. "
+                "Supports multi-document filtering via document_ids.",
     responses={
         200: {"description": "RAG response with answer and citations"},
         502: {"description": "LLM service error"},
@@ -33,7 +35,7 @@ async def query(request: QueryRequest):
     - Retrieves relevant chunks via hybrid search (dense + sparse)
     - Optionally decomposes complex queries into sub-queries
     - Generates a grounded answer using Gemini with source citations
-    - Supports document-scoped filtering via document_id
+    - Supports multi-document filtering via document_ids
     - Supports SSE streaming via stream=True
     """
     service = QueryService()
@@ -42,14 +44,14 @@ async def query(request: QueryRequest):
     if request.stream:
         stream = service.query_stream(
             query=request.query,
-            document_id=request.document_id,
+            document_ids=request.document_ids,
             top_k=request.top_k,
         )
         return await StreamingHandler.create_sse_response(
             stream=stream,
             metadata={
                 "query": request.query,
-                "document_id": request.document_id,
+                "document_ids": request.document_ids,
                 "mode": "streaming",
             },
         )
@@ -57,7 +59,7 @@ async def query(request: QueryRequest):
     # Standard mode
     response = await service.query(
         query=request.query,
-        document_id=request.document_id,
+        document_ids=request.document_ids,
         top_k=request.top_k,
         use_reasoning=request.use_reasoning,
         use_cache=request.use_cache,
@@ -69,7 +71,8 @@ async def query(request: QueryRequest):
 @router.post(
     "/stream",
     summary="Stream query response (SSE)",
-    description="Stream a RAG response using Server-Sent Events.",
+    description="Stream a RAG response using Server-Sent Events. "
+                "Supports multi-document filtering via document_ids.",
 )
 async def query_stream(request: StreamQueryRequest):
     """Dedicated streaming endpoint for SSE clients."""
@@ -77,7 +80,7 @@ async def query_stream(request: StreamQueryRequest):
 
     stream = service.query_stream(
         query=request.query,
-        document_id=request.document_id,
+        document_ids=request.document_ids,
         top_k=request.top_k,
     )
 
@@ -85,7 +88,7 @@ async def query_stream(request: StreamQueryRequest):
         stream=stream,
         metadata={
             "query": request.query,
-            "document_id": request.document_id,
+            "document_ids": request.document_ids,
             "mode": "streaming",
         },
     )

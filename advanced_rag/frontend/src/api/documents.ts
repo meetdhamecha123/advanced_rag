@@ -1,0 +1,64 @@
+import client from './client';
+import type {
+  DocumentListResponse,
+  DocumentMetadata,
+  DocumentUploadResponse,
+  DocumentDeleteResponse,
+  DocumentPreview,
+} from '@/types/document';
+
+export const documentsApi = {
+  list: async (page = 1, pageSize = 20, status?: string) => {
+    const params: Record<string, unknown> = { page, page_size: pageSize };
+    if (status) params.status = status;
+    const { data } = await client.get<DocumentListResponse>('/documents/', { params });
+    return data;
+  },
+
+  get: async (id: string) => {
+    const { data } = await client.get<DocumentMetadata>(`/documents/${id}`);
+    return data;
+  },
+
+  upload: async (file: File, name?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (name) form.append('name', name);
+    const { data } = await client.post<DocumentUploadResponse>('/documents/', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300_000,
+    });
+    return data;
+  },
+
+  delete: async (id: string) => {
+    const { data } = await client.delete<DocumentDeleteResponse>(`/documents/${id}`);
+    return data;
+  },
+
+  preview: async (id: string, page?: number) => {
+    const params = page ? { page } : {};
+    const { data } = await client.get<DocumentPreview>(`/documents/${id}/preview`, { params });
+    return data;
+  },
+
+  retry: async (id: string) => {
+    const { data } = await client.post(`/documents/${id}/retry`);
+    return data;
+  },
+
+  getStatus: async (name: string) => {
+    const { data } = await client.get('/documents/status', { params: { name } });
+    return data;
+  },
+
+  downloadUrl: (id: string) =>
+    `${client.defaults.baseURL}/documents/${id}/download`,
+
+  purgeAll: async () => {
+    const { data } = await client.delete('/documents/all/purge', {
+      params: { confirm: true },
+    });
+    return data;
+  },
+};

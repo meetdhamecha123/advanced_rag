@@ -41,6 +41,7 @@ class RetrievalPipeline:
         query: str,
         top_k: int = 10,
         document_id: Optional[str] = None,
+        document_ids: Optional[list[str]] = None,
         use_page_index: bool = True,
         use_reranker: bool = True,
     ) -> list[RetrievedChunk]:
@@ -50,13 +51,18 @@ class RetrievalPipeline:
         Args:
             query: User search query.
             top_k: Final number of chunks to return.
-            document_id: Scope to a specific document.
+            document_id: Single doc scope (backward compat).
+            document_ids: Multi-doc scope (preferred).
             use_page_index: Include PageIndex retrieval.
             use_reranker: Apply cross-encoder reranking.
             
         Returns:
             List of RetrievedChunk sorted by relevance.
         """
+        # Normalize: single → list
+        if document_id and not document_ids:
+            document_ids = [document_id]
+
         # ── Step 1: Query expansion ───────────────────────────────────────
         expanded_queries = await self.query_expander.expand(query)
         logger.debug(f"Expanded queries: {len(expanded_queries)}")
@@ -70,7 +76,7 @@ class RetrievalPipeline:
                 self.hybrid_retriever.retrieve(
                     query=q,
                     top_k=self.settings.retrieval_top_k,
-                    document_id=document_id,
+                    document_ids=document_ids,
                 )
             )
 
@@ -80,7 +86,7 @@ class RetrievalPipeline:
                 self.page_retriever.retrieve(
                     query=query,
                     top_k=self.settings.page_index_top_k,
-                    document_id=document_id,
+                    document_ids=document_ids,
                 )
             )
 
@@ -116,7 +122,7 @@ class RetrievalPipeline:
         logger.info(
             f"Retrieval complete: {len(final)} chunks",
             query=query[:80],
-            document_id=document_id,
+            document_ids=document_ids,
         )
 
         return final
