@@ -55,6 +55,10 @@ export const documentsApi = {
   downloadUrl: (id: string) =>
     `${client.defaults.baseURL}/documents/${id}/download`,
 
+  /** URL that serves the file inline (read-only, browser-native viewer) */
+  viewUrl: (id: string) =>
+    `${client.defaults.baseURL}/documents/${id}/view`,
+
   purgeAll: async () => {
     const { data } = await client.delete('/documents/all/purge', {
       params: { confirm: true },

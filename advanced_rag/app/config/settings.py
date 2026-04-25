@@ -88,16 +88,32 @@ class Settings(BaseSettings):
     upload_dir: str = str(STORAGE_DIR / "uploads")
     max_upload_size_mb: int = 100
     allowed_mime_types: list[str] = [
+        # ── PDF ──────────────────────────────────────────────────────────────
         "application/pdf",
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-excel",
-        "text/plain",
-        "text/csv",
-        "text/markdown",
+        # ── Microsoft Office (modern Open XML) ───────────────────────────────
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",   # .docx
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",         # .xlsx
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation", # .pptx
+        # ── Microsoft Office (legacy binary) ─────────────────────────────────
+        "application/msword",                        # .doc
+        "application/vnd.ms-excel",                  # .xls
+        "application/vnd.ms-powerpoint",             # .ppt
+        # ── ODF / LibreOffice ─────────────────────────────────────────────────
+        "application/vnd.oasis.opendocument.text",           # .odt
+        "application/vnd.oasis.opendocument.spreadsheet",    # .ods
+        "application/vnd.oasis.opendocument.presentation",   # .odp
+        # ── Plain text / markup ──────────────────────────────────────────────
+        "text/plain",        # .txt
+        "text/csv",          # .csv
+        "text/markdown",     # .md
+        "text/html",         # .html (treated as text)
+        # ── Images ───────────────────────────────────────────────────────────
         "image/png",
-        "image/jpeg",
+        "image/jpeg",        # .jpg / .jpeg
         "image/tiff",
+        "image/webp",
+        "image/gif",
+        "image/bmp",
     ]
 
     # ── Database (SQLite metadata) ───────────────────────────────────────

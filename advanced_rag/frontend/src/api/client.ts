@@ -12,9 +12,11 @@ const client = axios.create({
 client.interceptors.response.use(
   (res) => res,
   (error) => {
+    const data = error.response?.data;
+    // Prefer message (has detected MIME type) over detail (generic text)
     const msg =
-      error.response?.data?.detail ||
-      error.response?.data?.message ||
+      data?.message ||
+      data?.detail ||
       error.message ||
       'An unexpected error occurred';
     return Promise.reject(new Error(msg));

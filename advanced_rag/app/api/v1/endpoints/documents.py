@@ -503,6 +503,67 @@ async def download_document(
 
 
 @router.get(
+    "/{document_id}/view",
+    summary="View document inline (read-only)",
+    description=(
+        "Streams the original uploaded file with Content-Disposition: inline so the "
+        "browser renders it natively (PDF viewer, image, etc.). Read-only access — "
+        "the file cannot be edited, only viewed."
+    ),
+)
+async def view_document(
+    document_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Serve the document inline for browser-native rendering.
+
+    - PDFs  → rendered by the browser's built-in PDF viewer
+    - Images → displayed as <img> in an iframe
+    - Text   → shown as plain text
+    - Others → browser decides (may prompt download)
+
+    The response header sets:
+      Content-Disposition: inline         ← do NOT download, render in place
+      X-Content-Type-Options: nosniff     ← security
+      Cache-Control: private, max-age=300 ← cache for 5 min (read-only is safe)
+    """
+    from fastapi.responses import FileResponse
+
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    upload_dir = Path(settings.upload_dir) / document_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    files = list(upload_dir.iterdir())
+    if not files:
+        raise HTTPException(status_code=404, detail="No files in upload directory")
+
+    file_path = files[0]
+    mime = doc.mime_type or "application/octet-stream"
+
+    return FileResponse(
+        path=str(file_path),
+        media_type=mime,
+        headers={
+            # inline = render in browser, not download
+            "Content-Disposition": f'inline; filename="{doc.original_filename}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=300",
+            # Allow embedding in <iframe> (needed for local dev cross-port access)
+            "X-Frame-Options": "ALLOWALL",
+            # Modern CSP frame-ancestors: allow from any origin
+            "Content-Security-Policy": "frame-ancestors *",
+        },
+    )
+
+
+@router.get(
     "/{document_id}/preview",
     summary="Preview extracted text",
 )

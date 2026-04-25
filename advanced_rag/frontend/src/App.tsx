@@ -12,11 +12,12 @@ import ErrorBoundary from '@/components/common/ErrorBoundary';
 import AppShell from '@/components/layout/AppShell';
 
 // ── Lazy-loaded pages (code-split per route) ────────────────────────────────
-const Dashboard = lazy(() => import('@/pages/Dashboard'));
-const Documents = lazy(() => import('@/pages/Documents'));
+const Dashboard     = lazy(() => import('@/pages/Dashboard'));
+const Documents     = lazy(() => import('@/pages/Documents'));
 const DocumentDetail = lazy(() => import('@/pages/DocumentDetail'));
-const Chat = lazy(() => import('@/pages/Chat'));
-const Settings = lazy(() => import('@/pages/Settings'));
+const Chat          = lazy(() => import('@/pages/Chat'));
+const Settings      = lazy(() => import('@/pages/Settings'));
+const Viewer        = lazy(() => import('@/pages/Viewer'));
 
 // ── TanStack Query client ───────────────────────────────────────────────────
 const queryClient = new QueryClient({
@@ -99,6 +100,14 @@ export default function App() {
                     element={
                       <Suspense fallback={<PageLoader />}>
                         <Settings />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="viewer"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Viewer />
                       </Suspense>
                     }
                   />

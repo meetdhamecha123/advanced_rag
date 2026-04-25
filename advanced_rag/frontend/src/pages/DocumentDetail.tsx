@@ -11,7 +11,6 @@ import {
   Dialog,
   DialogContent,
   IconButton,
-  Divider,
 } from '@mui/material';
 import {
   ArrowBack,
@@ -23,8 +22,8 @@ import {
   HourglassEmptyOutlined,
   SyncOutlined,
   OpenInFull,
-  CloseFullscreen,
   Close as CloseIcon,
+  FolderOpen,
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
@@ -33,7 +32,7 @@ import { documentsApi } from '@/api/documents';
 import { getMimeInfo } from '@/utils/mimeIcons';
 import { formatFileSize, formatDate } from '@/utils/formatters';
 import { useTheme } from '@mui/material/styles';
-import type { ReactNode } from 'react';
+import DocumentViewer from '@/components/viewer/DocumentViewer';
 
 const STATUS_CONFIG: Record<string, { color: string; icon: typeof CheckCircleOutlined; label: string }> = {
   indexed:    { color: '#10B981', icon: CheckCircleOutlined, label: 'Indexed' },
@@ -112,7 +111,8 @@ export default function DocumentDetail() {
     enabled: !!id,
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === 'processing' || status === 'pending' ? 2000 : false;
+      if (status === 'processing' || status === 'pending') return 2000;
+      return false;
     },
   });
 
@@ -122,7 +122,8 @@ export default function DocumentDetail() {
     enabled: !!id && doc?.status === 'indexed',
   });
 
-  const deleteMutation = useMutation({
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const deleteMutation = useMutation<any, Error, void>({
     mutationFn: () => documentsApi.delete(id!),
     onSuccess: () => {
       enqueueSnackbar('Document deleted', { variant: 'info' });
@@ -130,7 +131,8 @@ export default function DocumentDetail() {
     },
   });
 
-  const retryMutation = useMutation({
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const retryMutation = useMutation<any, Error, void>({
     mutationFn: () => documentsApi.retry(id!),
     onSuccess: () => {
       enqueueSnackbar('Retry queued', { variant: 'success' });
@@ -182,6 +184,22 @@ export default function DocumentDetail() {
         </Box>
 
         <Box sx={{ display: 'flex', gap: 1, flexShrink: 0 }}>
+          {doc.status === 'indexed' && (
+            <Tooltip title="Open in Viewer">
+              <span>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="primary"
+                  startIcon={<FolderOpen sx={{ fontSize: 15 }} />}
+                  onClick={() => navigate('/viewer')}
+                  sx={{ borderRadius: '6px', fontSize: '0.75rem' }}
+                >
+                  Open File
+                </Button>
+              </span>
+            </Tooltip>
+          )}
           {doc.status === 'failed' && (
             <Button size="small" variant="outlined" color="warning" startIcon={<Replay sx={{ fontSize: 15 }} />}
               onClick={() => retryMutation.mutate()} sx={{ borderRadius: '6px', fontSize: '0.75rem' }}>
@@ -410,12 +428,3 @@ export default function DocumentDetail() {
   );
 }
 
-function InfoRow({ label, value, children }: { label: string; value?: string | number; children?: ReactNode }) {
-  const theme = useTheme();
-  return (
-    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 0.9, borderBottom: `1px solid ${theme.palette.divider}`, '&:last-child': { borderBottom: 'none' } }}>
-      <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 500 }}>{label}</Typography>
-      {children || <Typography variant="body2" sx={{ fontWeight: 700 }}>{value}</Typography>}
-    </Box>
-  );
-}

@@ -1,11 +1,13 @@
 /**
  * AppShell — root layout: responsive sidebar + topbar + animated page content.
  *
- * Responsive logic:
- *   Desktop (≥900px) → persistent drawer
- *   Mobile  (<900px) → temporary overlay drawer (auto-closes on navigate)
- *
- * Also mounts global keyboard shortcuts once here.
+ * Height chain (critical for Viewer full-height):
+ *   html/body → 100vh
+ *   root Box  → height: 100vh   (constrained, not just min)
+ *   main      → flex: 1 + minHeight: 0
+ *   content   → flex: 1 + minHeight: 0
+ *   PageTransition → flex: 1 + minHeight: 0
+ *   <Page />  → flex: 1 + minHeight: 0
  */
 
 import { useEffect } from 'react';
@@ -28,37 +30,51 @@ export default function AppShell() {
   const sidebarOpen = useUIStore((s) => s.sidebarOpen);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
 
-  // Register global keyboard shortcuts
   useKeyboardShortcuts();
 
-  // On mobile: auto-close sidebar on route change
   useEffect(() => {
     if (isMobile) setSidebarOpen(false);
   }, [location.pathname, isMobile, setSidebarOpen]);
 
-  // On desktop: restore sidebar open state; on mobile force-close if it was open
   useEffect(() => {
     if (!isMobile && !sidebarOpen) setSidebarOpen(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isMobile]);
 
+  const isViewer = location.pathname === '/viewer';
+
   return (
-    <Box sx={{ display: 'flex', minHeight: '100vh', bgcolor: 'background.default' }}>
+    // height:100vh (not minHeight) so flex children can fill exact viewport
+    <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', bgcolor: 'background.default' }}>
       <Sidebar width={SIDEBAR_WIDTH} isMobile={isMobile} />
 
       <Box
         component="main"
         sx={{
-          flexGrow: 1,
+          flex: 1,
           display: 'flex',
           flexDirection: 'column',
-          minHeight: '100vh',
-          minWidth: 0, // Prevent overflow from flex child
+          minWidth: 0,
+          minHeight: 0,
+          height: '100%',       // fill the 100vh parent
+          overflow: 'hidden',
         }}
       >
         <TopBar />
 
-        <Box sx={{ flexGrow: 1, px: { xs: 1.5, sm: 3 }, pt: 1.5, pb: 4, overflow: 'auto' }}>
+        {/* Content area — no padding on Viewer route so split-panel fills everything */}
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            px: isViewer ? 0 : { xs: 1.5, sm: 3 },
+            pt: isViewer ? 0 : 1.5,
+            pb: isViewer ? 0 : 4,
+            overflow: isViewer ? 'hidden' : 'auto',
+          }}
+        >
           <PageTransition>
             <Outlet />
           </PageTransition>

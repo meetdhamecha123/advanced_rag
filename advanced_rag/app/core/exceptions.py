@@ -51,8 +51,13 @@ class UnsupportedFileTypeError(RAGBaseException):
     """Raised when an unsupported file type is uploaded."""
     def __init__(self, mime_type: str):
         super().__init__(
-            message=f"Unsupported file type: {mime_type}",
-            detail="Supported types: PDF, DOCX, XLSX, CSV, TXT, MD, PNG, JPG, TIFF",
+            message=f"Unsupported file type detected: '{mime_type}'",
+            detail=(
+                f"Detected MIME type: '{mime_type}'. "
+                "Supported types: PDF, DOCX, XLSX, PPTX, DOC, XLS, "
+                "CSV, TXT, MD, PNG, JPG, TIFF, WEBP, GIF, BMP. "
+                "If your file type is correct, try renaming with the right extension."
+            ),
             status_code=415,
         )
 

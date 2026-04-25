@@ -26,6 +26,7 @@ import {
   Replay,
   CloudUpload,
   InsertDriveFile,
+  FolderOpen,
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
@@ -114,12 +115,30 @@ export default function Documents() {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
+      // PDF
       'application/pdf': ['.pdf'],
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
-      'text/csv': ['.csv'],
+      // Modern Office (Open XML)
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx', '.docm'],
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx', '.xlsm'],
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx', '.pptm'],
+      // Legacy Office
+      'application/msword': ['.doc'],
+      'application/vnd.ms-excel': ['.xls'],
+      'application/vnd.ms-powerpoint': ['.ppt'],
+      // ODF / LibreOffice
+      'application/vnd.oasis.opendocument.text': ['.odt'],
+      'application/vnd.oasis.opendocument.spreadsheet': ['.ods'],
+      // Text / markup
       'text/plain': ['.txt'],
-      'image/*': ['.png', '.jpg', '.jpeg', '.tiff'],
+      'text/csv': ['.csv'],
+      'text/markdown': ['.md', '.markdown'],
+      // Images
+      'image/png': ['.png'],
+      'image/jpeg': ['.jpg', '.jpeg'],
+      'image/tiff': ['.tiff', '.tif'],
+      'image/webp': ['.webp'],
+      'image/gif': ['.gif'],
+      'image/bmp': ['.bmp'],
     },
   });
 
@@ -177,7 +196,7 @@ export default function Documents() {
             {isDragActive ? 'Drop files here...' : 'Drag & drop files or click to browse'}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            PDF, DOCX, XLSX, CSV, TXT, PNG, JPG — up to 50MB each
+            PDF, DOCX, XLSX, PPTX, DOC, XLS, CSV, TXT, MD, PNG, JPG, TIFF, WEBP — up to 100MB each
           </Typography>
           {uploadMutation.isPending && (
             <LinearProgress sx={{ width: '50%', mt: 1.5, borderRadius: 2, height: 4 }} />
@@ -305,7 +324,20 @@ export default function Documents() {
                         </Typography>
                       </TableCell>
                       <TableCell align="center" sx={{ py: 1.5 }} onClick={(e) => e.stopPropagation()}>
-                        <Tooltip title="Preview">
+                        {/* Open in viewer page */}
+                        <Tooltip title={doc.status !== 'indexed' ? 'Not indexed yet' : 'Open in Viewer'}>
+                          <span>
+                            <IconButton
+                              size="small"
+                              disabled={doc.status !== 'indexed'}
+                              onClick={() => navigate('/viewer')}
+                              sx={{ color: theme.palette.text.secondary, '&:hover': { color: theme.palette.primary.main } }}
+                            >
+                              <FolderOpen fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                        <Tooltip title="Details">
                           <IconButton size="small" sx={{ color: theme.palette.text.secondary }} onClick={() => navigate(`/documents/${doc.id}`)}>
                             <Visibility fontSize="small" />
                           </IconButton>

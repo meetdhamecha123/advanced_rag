@@ -22,6 +22,7 @@ import {
   ChatBubbleOutlined as TinyChatIcon,
   LibraryBooks as ContextIcon,
   History as HistoryIcon,
+  FolderOpen as ViewerIcon,
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useUIStore } from '@/stores/useUIStore';
@@ -35,10 +36,11 @@ interface Props {
 }
 
 const NAV_ITEMS = [
-  { path: '/', label: 'Dashboard', icon: DashboardIcon },
-  { path: '/chat', label: 'Chat', icon: ChatIcon },
-  { path: '/documents', label: 'Documents', icon: DocsIcon },
-  { path: '/settings', label: 'Settings', icon: SettingsIcon },
+  { path: '/',          label: 'Dashboard', icon: DashboardIcon },
+  { path: '/chat',      label: 'Chat',      icon: ChatIcon       },
+  { path: '/documents', label: 'Documents', icon: DocsIcon       },
+  { path: '/viewer',    label: 'Viewer',    icon: ViewerIcon     },
+  { path: '/settings',  label: 'Settings',  icon: SettingsIcon   },
 ];
 
 function SectionLabel({

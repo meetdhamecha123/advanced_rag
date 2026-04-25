@@ -22,6 +22,8 @@ storage/
 .git/
 .gitignore
 .env.example
+.env.local
+.env.active
 *.md
 !README.md
 

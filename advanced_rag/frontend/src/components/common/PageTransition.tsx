@@ -29,7 +29,13 @@ export default function PageTransition({ children }: PageTransitionProps) {
         animate="animate"
         exit="exit"
         transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
-        style={{ height: '100%' }}
+        style={{
+          flex: 1,           // participate in parent flex column
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,      // allow shrinking below content height
+          width: '100%',
+        }}
       >
         {children}
       </motion.div>
