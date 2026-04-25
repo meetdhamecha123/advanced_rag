@@ -181,13 +181,15 @@ class QueryService:
         document_id: Optional[str] = None,
         document_ids: Optional[list[str]] = None,
         top_k: int = 10,
-    ) -> AsyncIterator[str]:
+    ) -> tuple[AsyncIterator[str], Optional["GenerationPipeline"]]:
         """
         Execute a streaming RAG query.
         Also checks if documents are still processing before streaming.
 
-        Yields:
-            Text chunks from Gemini streaming response.
+        Returns:
+            Tuple of (text_stream, pipeline_ref).
+            After the stream is exhausted, pipeline_ref.last_stream_citations
+            and pipeline_ref.last_stream_retrieval_ms are populated.
         """
         # Normalize: single → list
         if document_id and not document_ids:
@@ -198,14 +200,17 @@ class QueryService:
         if processing_msg:
             async def _processing_stream():
                 yield processing_msg
-            return _processing_stream()
+            return _processing_stream(), None
+
+        pipeline = self.generation_pipeline
 
         async def _stream():
-            async for chunk in self.generation_pipeline.generate_stream(
+            async for chunk in pipeline.generate_stream(
                 query=query,
                 document_ids=document_ids,
                 top_k=top_k,
             ):
                 yield chunk
 
-        return _stream()
+        return _stream(), pipeline
+

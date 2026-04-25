@@ -38,6 +38,12 @@ class RAGResponse(BaseModel):
     reasoning_trace: Optional[list[str]] = None
     sub_queries: Optional[list[str]] = None
 
+    # ── Confidence scoring ────────────────────────────────────────────────
+    confidence_score: Optional[float] = None        # 0.0 – 1.0
+    confidence_level: Optional[str] = None          # "high" | "medium" | "low"
+    hallucination_risk: Optional[str] = None        # "low" | "medium" | "high"
+    confidence_reason: Optional[str] = None         # human-readable explanation
+
 
 class CacheHit(BaseModel):
     """Metadata returned when a cache hit occurs."""

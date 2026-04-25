@@ -42,11 +42,21 @@ async def query(request: QueryRequest):
 
     # Streaming mode
     if request.stream:
-        stream = service.query_stream(
+        stream, pipeline = await service.query_stream(
             query=request.query,
             document_ids=request.document_ids,
             top_k=request.top_k,
         )
+
+        # Build a callback that returns citations after streaming completes
+        def get_citations():
+            if pipeline and hasattr(pipeline, "last_stream_citations"):
+                return {
+                    "citations": pipeline.last_stream_citations,
+                    "retrieval_time_ms": pipeline.last_stream_retrieval_ms,
+                }
+            return None
+
         return await StreamingHandler.create_sse_response(
             stream=stream,
             metadata={
@@ -54,6 +64,7 @@ async def query(request: QueryRequest):
                 "document_ids": request.document_ids,
                 "mode": "streaming",
             },
+            citations_fn=get_citations,
         )
 
     # Standard mode
@@ -78,11 +89,20 @@ async def query_stream(request: StreamQueryRequest):
     """Dedicated streaming endpoint for SSE clients."""
     service = QueryService()
 
-    stream = service.query_stream(
+    stream, pipeline = await service.query_stream(
         query=request.query,
         document_ids=request.document_ids,
         top_k=request.top_k,
     )
+
+    # Build a callback that returns citations after streaming completes
+    def get_citations():
+        if pipeline and hasattr(pipeline, "last_stream_citations"):
+            return {
+                "citations": pipeline.last_stream_citations,
+                "retrieval_time_ms": pipeline.last_stream_retrieval_ms,
+            }
+        return None
 
     return await StreamingHandler.create_sse_response(
         stream=stream,
@@ -91,4 +111,5 @@ async def query_stream(request: StreamQueryRequest):
             "document_ids": request.document_ids,
             "mode": "streaming",
         },
+        citations_fn=get_citations,
     )

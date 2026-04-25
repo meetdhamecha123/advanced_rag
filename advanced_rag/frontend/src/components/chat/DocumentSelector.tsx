@@ -185,12 +185,14 @@ export default function DocumentSelector({
                   fontSize: '0.8rem',
                 },
               }}
-              InputProps={{
-                startAdornment: (
-                  <InputAdornment position="start">
-                    <Search sx={{ fontSize: 16, color: theme.palette.text.secondary }} />
-                  </InputAdornment>
-                ),
+              slotProps={{
+                input: {
+                  startAdornment: (
+                    <InputAdornment position="start">
+                      <Search sx={{ fontSize: 16, color: theme.palette.text.secondary }} />
+                    </InputAdornment>
+                  ),
+                },
               }}
             />
             <Tooltip title={allSelected ? 'Deselect All' : 'Select All'}>

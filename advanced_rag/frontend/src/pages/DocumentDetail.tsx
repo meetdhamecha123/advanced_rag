@@ -31,7 +31,7 @@ import LoadingSkeleton from '@/components/common/LoadingSkeleton';
 import { documentsApi } from '@/api/documents';
 import { getMimeInfo } from '@/utils/mimeIcons';
 import { formatFileSize, formatDate } from '@/utils/formatters';
-import { useTheme } from '@mui/material/styles';
+import { useTheme, type Theme } from '@mui/material/styles';
 import DocumentViewer from '@/components/viewer/DocumentViewer';
 
 const STATUS_CONFIG: Record<string, { color: string; icon: typeof CheckCircleOutlined; label: string }> = {
@@ -51,7 +51,7 @@ function PageList({
   pages: { page_number: number; word_count?: number; content: string }[];
   isDark: boolean;
   dividerColor: string;
-  theme: ReturnType<typeof useTheme>;
+  theme: Theme;
 }) {
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
@@ -312,10 +312,12 @@ export default function DocumentDetail() {
         open={fullscreen}
         onClose={() => setFullscreen(false)}
         fullScreen
-        PaperProps={{
-          sx: {
-            bgcolor: isDark ? '#060B14' : '#FFFFFF',
-            backgroundImage: 'none',
+        slotProps={{
+          paper: {
+            sx: {
+              bgcolor: isDark ? '#060B14' : '#FFFFFF',
+              backgroundImage: 'none',
+            },
           },
         }}
       >

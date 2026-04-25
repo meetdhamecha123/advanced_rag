@@ -42,6 +42,15 @@ services:
       - type: bind
         source: ./app          # your local app/ folder
         target: /app/app       # mounted into the container
+      - type: bind
+        source: ./alembic      # Alembic migrations (Phase 3)
+        target: /app/alembic
+      - type: bind
+        source: ./alembic.ini
+        target: /app/alembic.ini
+      - type: bind
+        source: ./tests        # unit + integration tests
+        target: /app/tests
       # Keep persistent storage volumes
       - rag_uploads:/app/storage/uploads
       - rag_page_index:/app/storage/page_index

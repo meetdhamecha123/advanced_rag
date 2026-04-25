@@ -29,7 +29,7 @@ MIN_CHUNK_SIZE = 100
 MAX_CHUNK_SIZE = 2048
 
 # ─── Embedding ───────────────────────────────────────────────────────────────
-EMBEDDING_DIMENSION = 1024         # BAAI/bge-m3 multilingual
+EMBEDDING_DIMENSION = 384          # all-MiniLM-L6-v2 (matches settings.qdrant_dense_vector_size)
 MAX_EMBEDDING_BATCH = 128
 
 # ─── Retrieval ───────────────────────────────────────────────────────────────

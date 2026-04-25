@@ -5,7 +5,7 @@ Add new endpoint modules here as they are implemented.
 
 from fastapi import APIRouter
 
-from app.api.v1.endpoints import health, documents, query, cache, chat
+from app.api.v1.endpoints import health, documents, query, cache, chat, analytics, ws_chat
 
 router = APIRouter()
 
@@ -14,3 +14,6 @@ router.include_router(documents.router)
 router.include_router(query.router)
 router.include_router(cache.router)
 router.include_router(chat.router)
+router.include_router(analytics.router)
+router.include_router(ws_chat.router)
+

@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     cors_origins: list[str] = ["*"]
 
+    # ── Authentication ───────────────────────────────────────────────────
+    # Set RAG_API_KEY to enable API key authentication on all endpoints.
+    # Leave empty to disable auth (development mode).
+    rag_api_key: str = Field(default="", description="API key for endpoint auth (empty = disabled)")
+    # Paths that never require authentication (even when rag_api_key is set)
+    auth_excluded_paths: list[str] = ["/api/v1/health", "/api/v1/health/ready", "/docs", "/redoc", "/openapi.json"]
+
     # ── LLM (OpenAI SDK → Gemini base URL) ────────────────────────────────
     gemini_api_key: str = Field(default="", description="Gemini API key")
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"

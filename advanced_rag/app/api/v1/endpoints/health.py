@@ -46,10 +46,9 @@ async def readiness() -> HealthResponse:
 
     # ── Check Qdrant ──────────────────────────────────────────────────────
     try:
-        from qdrant_client import AsyncQdrantClient
-        client = AsyncQdrantClient(path=settings.qdrant_path)
+        from app.vectorstore.qdrant_client import get_qdrant_client
+        client = await get_qdrant_client()
         await client.get_collections()
-        await client.close()
         components["qdrant"] = "ok"
     except Exception as e:
         logger.warning(f"Qdrant check failed: {e}")

@@ -1,7 +1,23 @@
 """
 Document Service — orchestrates the full document lifecycle.
 Upload → Ingest → Index | Delete → Remove from stores → Invalidate cache.
+
+⚠️  DEPRECATED / DEAD CODE:
+    This class is defined but NEVER imported or called anywhere. The actual
+    document lifecycle is handled inline in ``api/v1/endpoints/documents.py``
+    via ``_run_ingestion_pipeline()`` and direct DB operations.
+
+    TODO: Either route all endpoint logic through this service (recommended
+    for testability & single-responsibility), or delete this file entirely
+    to avoid confusion and drift.
 """
+
+import warnings
+warnings.warn(
+    "DocumentService is defined but unused. See module docstring.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
 from pathlib import Path
 from typing import Optional

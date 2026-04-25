@@ -76,7 +76,14 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
 
 def register_middleware(app: FastAPI) -> None:
     """Register all middleware on the FastAPI app."""
+    # Middleware executes in reverse registration order (last registered = first to run).
+    # Order: RequestID → Timing → Auth → Route handler
     app.add_middleware(TimingMiddleware)
     app.add_middleware(RequestIDMiddleware)
+
+    # API key auth (only active when RAG_API_KEY is set)
+    from app.core.auth import APIKeyAuthMiddleware
+    app.add_middleware(APIKeyAuthMiddleware)
+
     app.add_exception_handler(RAGBaseException, rag_exception_handler)
     app.add_exception_handler(Exception, generic_exception_handler)

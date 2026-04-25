@@ -65,3 +65,14 @@ class DocumentDeleteResponse(BaseModel):
     removed_from_vector_store: bool = True
     removed_from_page_index: bool = True
     removed_from_metadata_db: bool = True
+
+
+class BatchUploadResponse(BaseModel):
+    """Returned after batch upload with per-file status."""
+
+    total_files: int
+    accepted: int
+    rejected: int
+    documents: list[DocumentUploadResponse] = []
+    errors: list[dict] = []  # [{"filename": str, "error": str}]
+

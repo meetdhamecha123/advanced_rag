@@ -13,6 +13,7 @@ from app.pipelines.retrieval.pipeline import RetrievalPipeline
 from app.pipelines.retrieval.hybrid_retriever import RetrievedChunk
 from app.pipelines.generation.answer_synthesizer import AnswerSynthesizer
 from app.pipelines.generation.citation_builder import CitationBuilder
+from app.pipelines.generation.confidence_scorer import ConfidenceScorer
 from app.reasoning.query_decomposer import QueryDecomposer
 from app.reasoning.chain_of_thought import ChainOfThought, ReasoningTrace
 from app.reasoning.sub_query_handler import SubQueryHandler
@@ -40,6 +41,7 @@ class GenerationPipeline:
         self.cot = ChainOfThought()
         self.sub_query_handler = SubQueryHandler()
         self.aggregator = AnswerAggregator()
+        self.confidence_scorer = ConfidenceScorer()
 
     async def generate(
         self,
@@ -113,6 +115,9 @@ class GenerationPipeline:
         # ── Step 5: Build citations ───────────────────────────────────────
         citations = self.citation_builder.build_citations(chunks)
 
+        # ── Step 6: Confidence scoring ────────────────────────────────────
+        confidence = self.confidence_scorer.score(chunks, answer=answer)
+
         total_ms = (time.perf_counter() - total_start) * 1000
 
         logger.info(
@@ -121,6 +126,7 @@ class GenerationPipeline:
             generation_ms=f"{gen_ms:.0f}",
             chunks_used=len(chunks),
             citations=len(citations),
+            confidence=f"{confidence.score:.3f} ({confidence.level})",
         )
 
         return RAGResponse(
@@ -138,6 +144,10 @@ class GenerationPipeline:
                 [reasoning_trace.raw_trace] if reasoning_trace and reasoning_trace.raw_trace else None
             ),
             sub_queries=sub_queries if sub_queries and len(sub_queries) > 1 else None,
+            confidence_score=confidence.score,
+            confidence_level=confidence.level,
+            hallucination_risk=confidence.hallucination_risk,
+            confidence_reason=confidence.reason,
         )
 
     async def generate_stream(
@@ -150,20 +160,34 @@ class GenerationPipeline:
         """
         Run retrieval, then stream the generation response.
         
+        After iteration completes, ``self.last_stream_citations`` and
+        ``self.last_stream_retrieval_ms`` are populated so callers can
+        send a final citations SSE event.
+        
         Yields:
             Text chunks as they arrive from Gemini.
         """
+        import time
+
         # Normalize: single → list
         if document_id and not document_ids:
             document_ids = [document_id]
 
         # Retrieval (non-streaming — need full context before generation)
+        retrieval_start = time.perf_counter()
         chunks = await self.retrieval_pipeline.retrieve(
             query=query, top_k=top_k, document_ids=document_ids
         )
+        retrieval_ms = (time.perf_counter() - retrieval_start) * 1000
+
+        # Build citations BEFORE streaming starts so they're available
+        citations = self.citation_builder.build_citations(chunks)
+        self.last_stream_citations = [c.model_dump() for c in citations]
+        self.last_stream_retrieval_ms = round(retrieval_ms, 2)
 
         # Stream the synthesis
         async for text_chunk in self.synthesizer.synthesize_stream(
             query=query, chunks=chunks
         ):
             yield text_chunk
+

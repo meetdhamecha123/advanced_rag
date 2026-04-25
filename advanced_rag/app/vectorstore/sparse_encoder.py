@@ -4,6 +4,7 @@ Produces sparse representations for hybrid search in Qdrant.
 """
 
 import re
+import hashlib
 from typing import Optional
 from collections import Counter
 
@@ -14,6 +15,9 @@ class SparseEncoder:
     """
     BM25-based sparse vector encoder for hybrid search.
     Converts text into sparse vectors (term → weight) for Qdrant sparse index.
+
+    Uses hashlib for deterministic token hashing — safe across server restarts.
+    (Python's built-in hash() is randomized via PYTHONHASHSEED.)
     """
 
     def __init__(self):
@@ -60,7 +64,9 @@ class SparseEncoder:
         # Key = hash of token (consistent mapping), Value = normalized TF
         sparse: dict[int, float] = {}
         for token, freq in tf.items():
-            token_hash = abs(hash(token)) % (2**31)  # Positive 32-bit hash
+            # Deterministic hash using SHA-256 — safe across restarts
+            # (Python's hash() is randomized via PYTHONHASHSEED)
+            token_hash = int(hashlib.sha256(token.encode()).hexdigest(), 16) % (2**31)
             weight = 0.5 + 0.5 * (freq / max_freq)    # Augmented TF
             sparse[token_hash] = weight
 

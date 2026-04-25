@@ -25,6 +25,7 @@ from app.api.v1.schemas.document import (
     DocumentMetadata,
     DocumentListResponse,
     DocumentDeleteResponse,
+    BatchUploadResponse as DocumentUploadBatchResponse,
 )
 from app.config.constants import DocumentStatus
 from app.config.settings import get_settings
@@ -36,6 +37,29 @@ from app.vectorstore.qdrant_client import get_qdrant_client
 
 router = APIRouter(prefix="/documents", tags=["Documents"])
 settings = get_settings()
+
+# ── Background Task Registry ─────────────────────────────────────────────────
+# Stores references to background tasks to prevent garbage collection and
+# ensure exceptions are properly logged (not silently swallowed).
+_background_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_background_task(coro, *, name: str) -> asyncio.Task:
+    """Schedule a background task with proper lifecycle management."""
+    task = asyncio.create_task(coro, name=name)
+    _background_tasks.add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        _background_tasks.discard(t)
+        if t.cancelled():
+            logger.warning(f"Background task cancelled: {name}")
+        elif exc := t.exception():
+            logger.error(f"Background task failed: {name} — {exc}")
+        else:
+            logger.debug(f"Background task completed: {name}")
+
+    task.add_done_callback(_on_done)
+    return task
 
 
 # ── Upload ────────────────────────────────────────────────────────────────────
@@ -105,8 +129,9 @@ async def upload_document(
     # asyncio.create_task() runs independently of the HTTP request.
     # FastAPI BackgroundTasks run AFTER the response but are tied to the
     # worker process request slot — they can be dropped under load.
-    # asyncio.create_task() schedules on the running event loop directly.
-    asyncio.create_task(
+    # _schedule_background_task() stores the reference and adds a
+    # done-callback so exceptions are logged (not silently swallowed).
+    _schedule_background_task(
         _run_ingestion_pipeline(
             document_id=document_id,
             file_path=str(file_path),
@@ -123,6 +148,108 @@ async def upload_document(
         file_size=doc.file_size,
         mime_type=doc.mime_type,
         status=doc.status,
+    )
+
+
+# ── Batch Upload ──────────────────────────────────────────────────────────────
+
+@router.post(
+    "/batch",
+    response_model=DocumentUploadBatchResponse,
+    status_code=202,
+    summary="Upload multiple documents",
+    description=(
+        "Upload multiple files (PDF, DOCX, XLSX, CSV, TXT, images) in one request. "
+        "Each file is validated independently — failures don't block others. "
+        "All accepted files are queued for parallel background ingestion."
+    ),
+)
+async def upload_batch(
+    files: list[UploadFile] = File(..., description="Multiple files to upload"),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentUploadBatchResponse:
+    """
+    Batch upload endpoint — processes multiple files in one HTTP request.
+
+    For each file:
+      1. Validate (size, MIME type)
+      2. Save to staging directory
+      3. Create DB record
+      4. Queue background ingestion
+
+    Returns per-file status: accepted files + rejected files with error details.
+    """
+    accepted: list[DocumentUploadResponse] = []
+    errors: list[dict] = []
+
+    for upload_file in files:
+        filename = upload_file.filename or "unknown"
+        try:
+            # Read and validate
+            file_bytes = await upload_file.read()
+            mime_type = validate_file(
+                file_bytes=file_bytes,
+                filename=filename,
+                max_size_bytes=settings.max_upload_size_mb * 1024 * 1024,
+                allowed_mimes=settings.allowed_mime_types,
+            )
+
+            # Save to staging
+            document_id = str(uuid.uuid4())
+            upload_path = Path(settings.upload_dir) / document_id
+            upload_path.mkdir(parents=True, exist_ok=True)
+            file_path = upload_path / filename
+
+            async with aiofiles.open(file_path, "wb") as f:
+                await f.write(file_bytes)
+
+            # Create DB record
+            doc = Document(
+                id=document_id,
+                name=Path(filename).stem,
+                original_filename=filename,
+                file_size=len(file_bytes),
+                mime_type=mime_type,
+                file_extension=Path(filename).suffix.lower() or None,
+                status=DocumentStatus.PENDING,
+            )
+            db.add(doc)
+            await db.commit()
+            await db.refresh(doc)
+
+            # Queue background ingestion
+            _schedule_background_task(
+                _run_ingestion_pipeline(
+                    document_id=document_id,
+                    file_path=str(file_path),
+                    mime_type=mime_type,
+                    filename=filename,
+                ),
+                name=f"batch_ingest_{document_id}",
+            )
+
+            size_mb = round(len(file_bytes) / 1024 / 1024, 2)
+            logger.info(f"📤 Batch: {filename} ({mime_type}, {size_mb}MB) → queued")
+
+            accepted.append(DocumentUploadResponse(
+                document_id=doc.id,
+                name=doc.name,
+                original_filename=doc.original_filename,
+                file_size=doc.file_size,
+                mime_type=doc.mime_type,
+                status=doc.status,
+            ))
+
+        except Exception as e:
+            logger.warning(f"Batch upload failed for {filename}: {e}")
+            errors.append({"filename": filename, "error": str(e)})
+
+    return DocumentUploadBatchResponse(
+        total_files=len(files),
+        accepted=len(accepted),
+        rejected=len(errors),
+        documents=accepted,
+        errors=errors,
     )
 
 
@@ -267,7 +394,7 @@ async def recover_stale_processing_documents() -> int:
             await db.commit()
 
             # Re-queue as a real background task
-            asyncio.create_task(
+            _schedule_background_task(
                 _run_ingestion_pipeline(
                     document_id=doc.id,
                     file_path=str(file_path),
@@ -396,7 +523,7 @@ async def retry_document(
     await db.commit()
 
     # Re-queue ingestion
-    asyncio.create_task(
+    _schedule_background_task(
         _run_ingestion_pipeline(
             document_id=doc.id,
             file_path=str(files[0]),

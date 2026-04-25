@@ -35,23 +35,17 @@ class Base(DeclarativeBase):
 
 # ─── Lifecycle helpers ───────────────────────────────────────────────────────
 async def init_db() -> None:
-    """Create all tables on startup. Also runs safe migrations for new columns."""
+    """
+    Create all tables on startup.
+
+    Schema migrations are now managed by Alembic (``alembic upgrade head``).
+    This function only handles initial table creation for fresh databases.
+    For existing databases, run migrations via:
+        docker exec rag_api alembic upgrade head
+    """
     from app.db import models  # noqa: F401 — register models
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        # Safe migration: add new columns if they don't exist (SQLite)
-        migrations = [
-            ("documents", "chunks_completed", "INTEGER DEFAULT 0"),
-            ("documents", "total_chunks", "INTEGER"),
-            ("chat_sessions", "document_ids_json", "TEXT"),
-        ]
-        for table, col, definition in migrations:
-            try:
-                await conn.exec_driver_sql(
-                    f"ALTER TABLE {table} ADD COLUMN {col} {definition}"
-                )
-            except Exception:
-                pass  # Column already exists — ignore
 
 
 async def close_db() -> None:

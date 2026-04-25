@@ -74,28 +74,7 @@ services:
       retries: 3
       start_period: 90s   # Allow time for sentence-transformers model download
 
-  # ── React Frontend (nginx) ─────────────────────────────────────────────────
-  frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
-      target: runtime 
-      args:
-        # /api/v1 → nginx proxy_pass → rag-api:8000 (no CORS, same origin)
-        VITE_API_BASE_URL: /api/v1
-    container_name: rag_frontend
-    restart: unless-stopped
-    ports:
-      - "3000:80"        # Access the UI at http://localhost:3000
-    depends_on:
-      rag-api:
-        condition: service_started
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+  # Frontend runs locally — cd frontend && npm run dev
 
 # ── Named Volumes ──────────────────────────────────────────────────────────────
 volumes:
