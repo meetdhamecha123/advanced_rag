@@ -1,4 +1,4 @@
-import client from './client';
+import client, { API_BASE } from './client';
 import type {
   ChatSession,
   ChatSessionCreate,
@@ -39,5 +39,18 @@ export const chatApi = {
       req,
     );
     return data;
+  },
+
+  /**
+   * Send a message via SSE streaming.
+   * Returns the raw Response so the caller can read the event stream.
+   */
+  sendMessageStream: (sessionId: string, req: ChatQueryRequest): Promise<Response> => {
+    const url = `${API_BASE}/chat/sessions/${sessionId}/messages/stream`;
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
   },
 };

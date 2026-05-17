@@ -46,6 +46,8 @@ export interface RAGResponse {
     step: string;
     icon: string;
     elapsed_ms?: number;
+    provider?: string;
+    model?: string;
   }> | null;
 }
 
@@ -64,6 +66,8 @@ export interface CitationsSSEEvent {
     step: string;
     icon: string;
     elapsed_ms?: number;
+    provider?: string;
+    model?: string;
   }> | null;
 }
 

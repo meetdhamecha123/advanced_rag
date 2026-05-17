@@ -157,6 +157,11 @@ class ChatService:
         retrieval_time_ms: Optional[float] = None,
         generation_time_ms: Optional[float] = None,
         from_cache: bool = False,
+        confidence_score: Optional[float] = None,
+        confidence_level: Optional[str] = None,
+        hallucination_risk: Optional[str] = None,
+        confidence_reason: Optional[str] = None,
+        thinking_steps_json: Optional[str] = None,
     ) -> ChatMessage:
         """Save a message to the session."""
         msg = ChatMessage(
@@ -168,6 +173,11 @@ class ChatService:
             retrieval_time_ms=retrieval_time_ms,
             generation_time_ms=generation_time_ms,
             from_cache=1 if from_cache else 0,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            hallucination_risk=hallucination_risk,
+            confidence_reason=confidence_reason,
+            thinking_steps_json=thinking_steps_json,
         )
         db.add(msg)
 
@@ -291,6 +301,8 @@ class ChatService:
             [c.model_dump() for c in response.citations]
         ) if response.citations else None
 
+        thinking_steps_json = json.dumps(response.thinking_steps) if response.thinking_steps else None
+
         await self._save_message(
             db=db,
             session_id=session_id,
@@ -300,6 +312,11 @@ class ChatService:
             retrieval_time_ms=response.retrieval_time_ms,
             generation_time_ms=response.generation_time_ms,
             from_cache=response.from_cache,
+            confidence_score=response.confidence_score,
+            confidence_level=response.confidence_level,
+            hallucination_risk=response.hallucination_risk,
+            confidence_reason=response.confidence_reason,
+            thinking_steps_json=thinking_steps_json,
         )
 
         # Auto-title the session from the first query
@@ -308,6 +325,91 @@ class ChatService:
             await db.commit()
 
         return response
+
+    async def chat_stream(
+        self,
+        db: AsyncSession,
+        session_id: str,
+        query: str,
+        document_ids: Optional[list[str]] = None,
+        top_k: int = 10,
+        use_reasoning: bool = True,
+    ):
+        """
+        Streaming version of chat() — yields SSE events in real-time.
+
+        Yields:
+          {"type": "thinking", "data": {...}}  → live agent status updates
+          {"type": "text", "data": str}        → answer chunks
+          {"type": "done", "data": {...}}      → final metadata
+
+        After streaming completes, saves messages to DB.
+        """
+        from app.graph.rag_graph import RAGGraphRunner
+
+        session = await self.get_session(db, session_id)
+        if not session:
+            raise ValueError(f"Chat session not found: {session_id}")
+
+        effective_doc_ids = document_ids or session.document_ids or None
+
+        # Load conversation history
+        history = await self.get_history(db, session_id)
+        history_context = self._build_history_context(history) if history else None
+
+        logger.info(
+            f"💬 Chat Stream ({len(history)} turns, "
+            f"{len(effective_doc_ids or [])} docs): {query[:60]}"
+        )
+
+        # Save user message first
+        await self._save_message(db, session_id, "user", query)
+
+        # Run the streaming RAG pipeline
+        runner = RAGGraphRunner()
+        full_answer = []
+        final_meta = {}
+
+        async for event in runner.run_stream(
+            query=query,
+            document_ids=effective_doc_ids,
+            top_k=top_k,
+            use_reasoning=use_reasoning,
+        ):
+            if event["type"] == "text":
+                full_answer.append(event["data"])
+            elif event["type"] == "done":
+                final_meta = event.get("data", {})
+
+            # Yield every event to the caller
+            yield event
+
+        # Save assistant response to DB
+        answer_text = "".join(full_answer)
+        thinking_steps = final_meta.get("thinking_steps")
+        thinking_steps_json = json.dumps(thinking_steps) if thinking_steps else None
+        citations = final_meta.get("citations", [])
+        citations_json = json.dumps(citations) if citations else None
+
+        await self._save_message(
+            db=db,
+            session_id=session_id,
+            role="assistant",
+            content=answer_text,
+            citations_json=citations_json,
+            retrieval_time_ms=final_meta.get("retrieval_time_ms"),
+            generation_time_ms=final_meta.get("total_time_ms"),
+            from_cache=False,
+            confidence_score=final_meta.get("confidence_score"),
+            confidence_level=final_meta.get("confidence_level"),
+            hallucination_risk=final_meta.get("hallucination_risk"),
+            thinking_steps_json=thinking_steps_json,
+        )
+
+        # Auto-title
+        if session.title == "New Chat" and len(history) == 0:
+            session.title = query[:100]
+            await db.commit()
 
     def _build_history_context_for_llm(self, history: list[ChatMessage]) -> str:
         """Build conversation history string for the synthesis LLM."""

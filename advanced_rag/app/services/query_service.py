@@ -245,6 +245,8 @@ class QueryService:
                 "step": s.step,
                 "icon": s.icon,
                 "elapsed_ms": s.elapsed_ms,
+                "provider": s.provider,
+                "model": s.model,
             }
             for s in context.thinking_steps
         ]

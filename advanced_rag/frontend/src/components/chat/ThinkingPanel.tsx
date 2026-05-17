@@ -28,6 +28,8 @@ export interface ThinkingStep {
   step: string;
   icon: string;
   elapsed_ms?: number;
+  provider?: string;
+  model?: string;
 }
 
 interface ThinkingPanelProps {
@@ -218,6 +220,22 @@ export default function ThinkingPanel({
                     ? `${Math.round(step.elapsed_ms)}ms`
                     : `${(step.elapsed_ms / 1000).toFixed(1)}s`}
                 </Typography>
+              )}
+
+              {/* Provider/model badge */}
+              {step.provider && (
+                <Chip
+                  label={step.model ? `${step.provider}/${step.model}` : step.provider}
+                  size="small"
+                  sx={{
+                    height: 16,
+                    fontSize: '0.55rem',
+                    bgcolor: alpha(AGENT_COLORS[step.agent] || theme.palette.primary.main, 0.1),
+                    color: alpha(theme.palette.text.secondary, 0.7),
+                    '& .MuiChip-label': { px: 0.5 },
+                    borderRadius: '4px',
+                  }}
+                />
               )}
             </Box>
           ))}

@@ -65,6 +65,45 @@ class ChatMessageResponse(BaseModel):
     from_cache: int = 0
     created_at: datetime
 
+    # Phase 3 — confidence scoring
+    confidence_score: Optional[float] = None
+    confidence_level: Optional[str] = None
+    hallucination_risk: Optional[str] = None
+    confidence_reason: Optional[str] = None
+
+    # Phase 3 — agent thinking steps
+    thinking_steps: Optional[list[dict]] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _parse_thinking_steps(cls, data):
+        """Deserialize thinking_steps_json from DB into thinking_steps list."""
+        import json as _json
+        # Handle ORM objects (from_attributes=True with model_validate)
+        if hasattr(data, "__table__"):
+            raw = getattr(data, "thinking_steps_json", None)
+            if raw:
+                try:
+                    parsed = _json.loads(raw)
+                    # Return a dict with all ORM fields + thinking_steps
+                    result = {
+                        c.key: getattr(data, c.key)
+                        for c in data.__table__.columns
+                    }
+                    result["thinking_steps"] = parsed
+                    return result
+                except Exception:
+                    pass
+        # Handle dict input
+        if isinstance(data, dict):
+            raw = data.pop("thinking_steps_json", None)
+            if raw and "thinking_steps" not in data:
+                try:
+                    data["thinking_steps"] = _json.loads(raw)
+                except Exception:
+                    data["thinking_steps"] = None
+        return data
+
 
 class ChatHistoryResponse(BaseModel):
     """Full chat history for a session."""

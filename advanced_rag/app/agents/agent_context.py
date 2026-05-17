@@ -23,6 +23,8 @@ class ThinkingStep:
     step: str              # Human-readable description of what happened
     icon: str              # Emoji icon for the UI
     elapsed_ms: float = 0  # Time taken for this step
+    provider: str = ""     # LLM provider used (e.g. "gemini", "groq")
+    model: str = ""        # Model used (e.g. "gemini-2.0-flash")
     metadata: dict = field(default_factory=dict)  # Extra data
 
 
@@ -112,6 +114,8 @@ class AgentContext:
         step: str,
         icon: str = "🔄",
         elapsed_ms: float = 0,
+        provider: str = "",
+        model: str = "",
         **extra,
     ) -> ThinkingStep:
         """Add a thinking step (will be streamed to the UI)."""
@@ -120,6 +124,8 @@ class AgentContext:
             step=step,
             icon=icon,
             elapsed_ms=elapsed_ms,
+            provider=provider,
+            model=model,
             metadata=extra,
         )
         self.thinking_steps.append(thinking)

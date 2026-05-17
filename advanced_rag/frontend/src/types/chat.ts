@@ -42,6 +42,8 @@ export interface ChatMessage {
     step: string;
     icon: string;
     elapsed_ms?: number;
+    provider?: string;
+    model?: string;
   }> | null;
   // Phase 5 — follow-up suggestions
   follow_up_suggestions?: string[] | null;

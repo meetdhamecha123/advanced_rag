@@ -174,3 +174,65 @@ async def chat_message(
         return response
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+# ── Streaming Chat Query (SSE) ────────────────────────────────────────────────
+
+@router.post(
+    "/sessions/{session_id}/messages/stream",
+    summary="Send a message with SSE streaming",
+    description="Real-time streaming: thinking steps appear live, then answer streams token by token.",
+)
+async def chat_message_stream(
+    session_id: str,
+    request: ChatQueryRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    SSE streaming chat endpoint.
+
+    Event types:
+      event: thinking  → {"agent": "router", "step": "...", "icon": "🔀", ...}
+      data: {"text": "..."} → answer token chunks
+      event: done      → {"confidence_score": ..., "thinking_steps": [...], ...}
+    """
+    import json
+    from fastapi.responses import StreamingResponse
+
+    service = ChatService()
+
+    async def sse_generator():
+        try:
+            async for event in service.chat_stream(
+                db=db,
+                session_id=session_id,
+                query=request.query,
+                document_ids=request.document_ids,
+                top_k=request.top_k,
+                use_reasoning=request.use_reasoning,
+            ):
+                event_type = event["type"]
+                event_data = event["data"]
+
+                if event_type == "thinking":
+                    yield f"event: thinking\ndata: {json.dumps(event_data)}\n\n"
+                elif event_type == "text":
+                    yield f"data: {json.dumps({'text': event_data})}\n\n"
+                elif event_type == "done":
+                    yield f"event: done\ndata: {json.dumps(event_data)}\n\n"
+
+        except ValueError as e:
+            yield f"event: error\ndata: {json.dumps({'error': str(e)})}\n\n"
+        except Exception as e:
+            logger.error(f"SSE chat stream error: {e}")
+            yield f"event: error\ndata: {json.dumps({'error': str(e)[:200]})}\n\n"
+
+    return StreamingResponse(
+        sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

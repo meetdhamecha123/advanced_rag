@@ -341,6 +341,115 @@ class LLMGateway:
             detail=f"Tried {max_retries} keys across all providers",
         )
 
+    async def generate_full(
+        self,
+        prompt: str,
+        system_instruction: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        task_type: Optional[TaskType] = None,
+    ) -> "LLMResponse":
+        """
+        Like generate(), but returns the full LLMResponse with provider/model metadata.
+
+        Used by agents that need to know which provider served the request
+        (e.g. for enhanced thinking trace).
+
+        Returns:
+            LLMResponse with content, provider, model, and usage.
+        """
+        from app.llm.providers.base import LLMResponse as _LLMResponse
+
+        max_retries = getattr(self.settings, "llm_max_retries_per_request", 5)
+        temp = temperature if temperature is not None else self.settings.gemini_temperature
+        tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
+        last_error = None
+
+        # Phase 1: Try preferred providers
+        preferences = resolve_model(task_type)
+        for pref in preferences:
+            try:
+                pool = self._key_pool._pools.get(pref.provider)
+                if not pool or not pool.has_available_keys:
+                    continue
+                breaker = self._breakers.get(pref.provider)
+                if breaker and not breaker.is_allowed:
+                    continue
+                key_state = pool.get_available_key()
+                if not key_state:
+                    continue
+
+                provider = self._providers[pref.provider]
+                self._metrics.record_request(pref.provider.value)
+                import time as _time
+                t0 = _time.perf_counter()
+
+                response = await provider.generate(
+                    api_key=key_state.key, prompt=prompt, model=pref.model,
+                    system_instruction=system_instruction,
+                    temperature=temp, max_tokens=tokens,
+                )
+                latency_ms = (_time.perf_counter() - t0) * 1000
+                await self._key_pool.report_success(pref.provider, key_state.key)
+                self._metrics.record_success(pref.provider.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+                return response
+
+            except (LLMRateLimitError, LLMError, Exception) as e:
+                if isinstance(e, LLMRateLimitError) and 'key_state' in locals():
+                    await self._key_pool.report_rate_limit(pref.provider, key_state.key)
+                elif 'key_state' in locals():
+                    await self._key_pool.report_error(pref.provider, key_state.key)
+                if breaker:
+                    breaker.record_failure()
+                last_error = e
+
+        # Phase 2: Fallback to round-robin
+        for attempt in range(max_retries):
+            try:
+                provider_type, api_key, model = await self._key_pool.get_next_key()
+                breaker = self._breakers.get(provider_type)
+                if breaker and not breaker.is_allowed:
+                    continue
+
+                provider = self._providers[provider_type]
+                self._metrics.record_request(provider_type.value)
+                import time as _time
+                t0 = _time.perf_counter()
+
+                response = await provider.generate(
+                    api_key=api_key, prompt=prompt, model=model,
+                    system_instruction=system_instruction,
+                    temperature=temp, max_tokens=tokens,
+                )
+                latency_ms = (_time.perf_counter() - t0) * 1000
+                await self._key_pool.report_success(provider_type, api_key)
+                self._metrics.record_success(provider_type.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+                return response
+
+            except LLMRateLimitError:
+                await self._key_pool.report_rate_limit(provider_type, api_key)
+                self._metrics.record_rate_limit(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = LLMRateLimitError()
+            except Exception as e:
+                await self._key_pool.report_error(provider_type, api_key)
+                self._metrics.record_failure(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = LLMError(
+                    message=f"LLM generation failed: {str(e)}", detail=str(e)
+                )
+
+        raise last_error or LLMError(
+            message="All LLM retries exhausted",
+            detail=f"Tried {max_retries} keys across all providers",
+        )
+
     async def generate_stream(
         self,
         prompt: str,

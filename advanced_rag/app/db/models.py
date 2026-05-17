@@ -150,6 +150,15 @@ class ChatMessage(Base):
     generation_time_ms: Mapped[float] = mapped_column(Float, nullable=True)
     from_cache: Mapped[int] = mapped_column(Integer, default=0)  # 0=false, 1=true
 
+    # Phase 3 — confidence scoring
+    confidence_score: Mapped[float] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str] = mapped_column(String(16), nullable=True)  # HIGH/MEDIUM/LOW
+    hallucination_risk: Mapped[str] = mapped_column(String(16), nullable=True)
+    confidence_reason: Mapped[str] = mapped_column(Text, nullable=True)
+
+    # Phase 3 — agent thinking steps (JSON array)
+    thinking_steps_json: Mapped[str] = mapped_column(Text, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

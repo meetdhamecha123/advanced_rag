@@ -233,6 +233,8 @@ class RAGGraphRunner:
                         "step": s.step,
                         "icon": s.icon,
                         "elapsed_ms": s.elapsed_ms,
+                        "provider": s.provider,
+                        "model": s.model,
                     }
                     for s in context.thinking_steps
                 ],
@@ -302,5 +304,7 @@ class RAGGraphRunner:
                 "step": step.step,
                 "icon": step.icon,
                 "elapsed_ms": step.elapsed_ms,
+                "provider": getattr(step, 'provider', ''),
+                "model": getattr(step, 'model', ''),
             },
         }

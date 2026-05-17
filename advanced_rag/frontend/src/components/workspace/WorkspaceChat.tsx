@@ -28,7 +28,7 @@ import {
   Close,
   FormatQuote,
 } from '@mui/icons-material';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
 
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
@@ -110,10 +110,8 @@ export default function WorkspaceChat() {
   const { data: historyData } = useChatHistory(activeChatId);
   const messages = historyData?.messages ?? [];
 
-  // Auto-scroll
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+
+  // Auto-scroll is handled below (after border/bg declarations)
 
   // ── Build the effective doc IDs for queries ───────────────────────────
   const getEffectiveDocIds = useCallback((): string[] | undefined => {
@@ -123,41 +121,109 @@ export default function WorkspaceChat() {
     return undefined;
   }, [selectedDocIds, activeDocument]);
 
-  // ── Send Message ──────────────────────────────────────────────────────
-  const sendMessage = useMutation({
-    mutationFn: async ({ sessionId, query }: { sessionId: string; query: string }) => {
-      return chatApi.sendMessage(sessionId, {
+  // ── Track the pending query for optimistic display ──────────────────
+  const [pendingQuery, setPendingQuery] = useState<string | null>(null);
+
+  // ── Live SSE streaming state ───────────────────────────────────────
+  const [liveThinkingSteps, setLiveThinkingSteps] = useState<Array<{
+    agent: string; step: string; icon: string; elapsed_ms?: number;
+    provider?: string; model?: string;
+  }>>([]);
+  const [liveAnswer, setLiveAnswer] = useState('');
+  const [isStreaming, setIsStreaming] = useState(false);
+
+  // ── Send Message (SSE Streaming) ──────────────────────────────────
+  const handleStreamSend = useCallback(async (sessionId: string, query: string) => {
+    setIsStreaming(true);
+    setLiveThinkingSteps([]);
+    setLiveAnswer('');
+
+    try {
+      const response = await chatApi.sendMessageStream(sessionId, {
         query,
         document_ids: getEffectiveDocIds(),
         top_k: 10,
-        use_cache: true,
+        use_reasoning: true,
       });
-    },
-    onSuccess: (response, { sessionId }) => {
-      // Store citations from this response
-      if (response.citations?.length) {
-        setLatestCitations(response.citations);
+
+      if (!response.ok || !response.body) {
+        throw new Error(`Stream failed: ${response.status}`);
       }
-      // Store response metadata for debug panel
-      setLastResponse({
-        retrievalTimeMs: response.retrieval_time_ms,
-        generationTimeMs: response.generation_time_ms,
-        totalTimeMs: response.total_time_ms,
-        confidenceScore: response.confidence_score,
-        confidenceLevel: response.confidence_level,
-        hallucinationRisk: response.hallucination_risk,
-      });
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || ''; // keep incomplete line in buffer
+
+        let currentEvent = '';
+        for (const line of lines) {
+          if (line.startsWith('event: ')) {
+            currentEvent = line.slice(7).trim();
+          } else if (line.startsWith('data: ')) {
+            const jsonStr = line.slice(6);
+            try {
+              const data = JSON.parse(jsonStr);
+
+              if (currentEvent === 'thinking') {
+                // Live thinking step arrived!
+                setLiveThinkingSteps(prev => [...prev, data]);
+              } else if (currentEvent === 'done') {
+                // Final metadata
+                if (data.citations?.length) {
+                  setLatestCitations(data.citations);
+                }
+                setLastResponse({
+                  retrievalTimeMs: data.retrieval_time_ms,
+                  generationTimeMs: data.total_time_ms,
+                  totalTimeMs: data.total_time_ms,
+                  confidenceScore: data.confidence_score,
+                  confidenceLevel: data.confidence_level,
+                  hallucinationRisk: data.hallucination_risk,
+                });
+              } else if (currentEvent === 'error') {
+                enqueueSnackbar(`Error: ${data.error}`, { variant: 'error' });
+              } else {
+                // Default data event = text chunk
+                if (data.text) {
+                  setLiveAnswer(prev => prev + data.text);
+                }
+              }
+              currentEvent = ''; // reset after processing data
+            } catch {
+              // Ignore parse errors
+            }
+          } else if (line === '') {
+            currentEvent = ''; // reset on empty line
+          }
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Stream failed';
+      enqueueSnackbar(`Error: ${msg}`, { variant: 'error' });
+    } finally {
+      setIsStreaming(false);
+      setPendingQuery(null);
+      // Reload history from DB to get the persisted messages
       queryClient.invalidateQueries({ queryKey: historyKey(sessionId) });
       queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
-    },
-    onError: (err: Error) => {
-      enqueueSnackbar(`Error: ${err.message}`, { variant: 'error' });
-    },
-  });
+      // Clear live state after a short delay (for smooth transition)
+      setTimeout(() => {
+        setLiveThinkingSteps([]);
+        setLiveAnswer('');
+      }, 300);
+    }
+  }, [getEffectiveDocIds, setLatestCitations, enqueueSnackbar, queryClient]);
 
   const handleSend = useCallback(async (overrideQuery?: string) => {
     const query = overrideQuery ?? input.trim();
-    if (!query) return;
+    if (!query || isStreaming) return;
 
     let fullQuery = query;
     if (selectedText && !overrideQuery) {
@@ -166,6 +232,7 @@ export default function WorkspaceChat() {
     }
 
     if (!overrideQuery) setInput('');
+    setPendingQuery(fullQuery);
 
     let sessionId = activeChatId;
 
@@ -179,12 +246,13 @@ export default function WorkspaceChat() {
         sessionId = session.id;
         setActiveChatId(sessionId);
       } catch {
+        setPendingQuery(null);
         return;
       }
     }
 
-    sendMessage.mutate({ sessionId, query: fullQuery });
-  }, [input, activeChatId, activeDocument, selectedText, selectedDocIds, createSession, sendMessage, setActiveChatId, setSelectedText, getEffectiveDocIds]);
+    handleStreamSend(sessionId, fullQuery);
+  }, [input, activeChatId, activeDocument, selectedText, selectedDocIds, createSession, handleStreamSend, setActiveChatId, setSelectedText, getEffectiveDocIds, isStreaming]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -193,7 +261,7 @@ export default function WorkspaceChat() {
     }
   };
 
-  const isSending = sendMessage.isPending || createSession.isPending;
+  const isSending = isStreaming || createSession.isPending;
   const effectiveDocIds = getEffectiveDocIds();
   const contextLabel = selectedDocIds.length > 0
     ? `${selectedDocIds.length} doc${selectedDocIds.length !== 1 ? 's' : ''} selected`
@@ -203,6 +271,11 @@ export default function WorkspaceChat() {
 
   const bg = isDark ? '#0D1117' : '#FAFBFC';
   const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
+
+  // Auto-scroll when messages change or when sending
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, isSending, pendingQuery]);
 
   return (
     <Box
@@ -274,7 +347,7 @@ export default function WorkspaceChat() {
       </Box>
 
       {/* ── Quick Actions ───────────────────────────────────────────────── */}
-      {(activeDocument || selectedDocIds.length > 0) && messages.length === 0 && (
+      {(activeDocument || selectedDocIds.length > 0) && messages.length === 0 && !pendingQuery && (
         <Box sx={{ px: 1.5, py: 0.75, display: 'flex', gap: 0.4, flexWrap: 'wrap', borderBottom: `1px solid ${border}` }}>
           {QUICK_ACTIONS.map((action) => (
             <Chip
@@ -306,7 +379,7 @@ export default function WorkspaceChat() {
           '&::-webkit-scrollbar-thumb': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.12)', borderRadius: 2 },
         }}
       >
-        {messages.length === 0 && !isSending ? (
+        {messages.length === 0 && !isSending && !pendingQuery ? (
           <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 1.5, opacity: 0.6 }}>
             <AutoAwesomeRounded sx={{ fontSize: 32, color: theme.palette.primary.main }} />
             <Typography sx={{ fontSize: '0.8rem', fontWeight: 600, textAlign: 'center' }}>
@@ -326,43 +399,93 @@ export default function WorkspaceChat() {
           ))
         )}
 
-        {isSending && (
-          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, py: 0.5 }}>
-            <Box
-              sx={{
-                width: 24, height: 24, borderRadius: '50%', flexShrink: 0,
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                bgcolor: alpha(theme.palette.primary.main, 0.12),
-              }}
-            >
-              <SmartToyRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
+        {/* ── Live streaming: user question + thinking + answer ──────── */}
+        {pendingQuery && (
+          <>
+            {/* Show the user's question immediately */}
+            <Box sx={{ display: 'flex', gap: 1, flexDirection: 'row-reverse' }}>
+              <Box
+                sx={{
+                  width: 24, height: 24, borderRadius: '50%', flexShrink: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  bgcolor: alpha(theme.palette.secondary.main, 0.15),
+                  mt: 0.25,
+                }}
+              >
+                <PersonRounded sx={{ fontSize: 13, color: theme.palette.secondary.main }} />
+              </Box>
+              <Box
+                sx={{
+                  maxWidth: '85%',
+                  px: 1.25, py: 0.75,
+                  borderRadius: '10px 10px 2px 10px',
+                  bgcolor: alpha(theme.palette.primary.main, isDark ? 0.15 : 0.08),
+                  border: `1px solid ${alpha(theme.palette.primary.main, 0.15)}`,
+                }}
+              >
+                <Typography sx={{ fontSize: '0.76rem', lineHeight: 1.6, color: theme.palette.text.primary, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  {pendingQuery}
+                </Typography>
+              </Box>
             </Box>
-            <Box
-              sx={{
-                px: 1.25, py: 0.75,
-                borderRadius: '10px 10px 10px 2px',
-                bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-                display: 'flex', alignItems: 'center', gap: 0.5,
-              }}
-            >
-              {[0, 1, 2].map((i) => (
-                <Box
-                  key={i}
-                  sx={{
-                    width: 6, height: 6, borderRadius: '50%',
-                    bgcolor: theme.palette.primary.main,
-                    opacity: 0.5,
-                    animation: 'typingBounce 1.2s ease-in-out infinite',
-                    animationDelay: `${i * 0.15}s`,
-                    '@keyframes typingBounce': {
-                      '0%, 60%, 100%': { transform: 'translateY(0)', opacity: 0.3 },
-                      '30%': { transform: 'translateY(-6px)', opacity: 1 },
-                    },
-                  }}
-                />
-              ))}
+
+            {/* AI response: live thinking + streaming answer */}
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+              <Box
+                sx={{
+                  width: 24, height: 24, borderRadius: '50%', flexShrink: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  bgcolor: alpha(theme.palette.primary.main, 0.12),
+                  mt: 0.25,
+                }}
+              >
+                <SmartToyRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
+              </Box>
+              <Box
+                sx={{
+                  maxWidth: '85%',
+                  px: 1.25, py: 0.75,
+                  borderRadius: '10px 10px 10px 2px',
+                  bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
+                  minWidth: 120,
+                }}
+              >
+                {/* Live thinking panel */}
+                {liveThinkingSteps.length > 0 && (
+                  <ThinkingPanel
+                    steps={liveThinkingSteps}
+                    isActive={isStreaming && !liveAnswer}
+                    defaultExpanded={true}
+                  />
+                )}
+
+                {/* Streaming answer text */}
+                {liveAnswer ? (
+                  <CitationContent content={liveAnswer} citations={latestCitations} />
+                ) : (
+                  /* Bouncing dots while waiting for answer */
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, py: 0.25 }}>
+                    {[0, 1, 2].map((i) => (
+                      <Box
+                        key={i}
+                        sx={{
+                          width: 6, height: 6, borderRadius: '50%',
+                          bgcolor: theme.palette.primary.main,
+                          opacity: 0.5,
+                          animation: 'typingBounce 1.2s ease-in-out infinite',
+                          animationDelay: `${i * 0.15}s`,
+                          '@keyframes typingBounce': {
+                            '0%, 60%, 100%': { transform: 'translateY(0)', opacity: 0.3 },
+                            '30%': { transform: 'translateY(-6px)', opacity: 1 },
+                          },
+                        }}
+                      />
+                    ))}
+                  </Box>
+                )}
+              </Box>
             </Box>
-          </Box>
+          </>
         )}
 
         <div ref={messagesEndRef} />

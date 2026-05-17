@@ -52,6 +52,8 @@ class BaseAgent(ABC):
 
     def __init__(self):
         self._gateway = LLMGateway.get_instance()
+        self._last_provider: str = ""   # Set by _llm_call after each LLM call
+        self._last_model: str = ""      # Set by _llm_call after each LLM call
 
     async def run(self, context: AgentContext) -> AgentContext:
         """
@@ -80,12 +82,14 @@ class BaseAgent(ABC):
 
             elapsed_ms = (time.perf_counter() - start) * 1000
 
-            # Record thinking step for the UI
+            # Record thinking step for the UI (with provider/model if an LLM call was made)
             context.add_thinking_step(
                 agent=self.role.value,
                 step=self._get_summary(context),
                 icon=self.icon,
                 elapsed_ms=round(elapsed_ms, 1),
+                provider=self._last_provider,
+                model=self._last_model,
             )
 
             logger.info(
@@ -156,6 +160,9 @@ class BaseAgent(ABC):
         The gateway handles key rotation, provider failover, and
         task-based model routing automatically.
 
+        After the call, self._last_provider and self._last_model are set
+        so the thinking step can include which provider/model was used.
+
         Args:
             prompt: The prompt to send.
             system_instruction: Optional system message.
@@ -165,8 +172,14 @@ class BaseAgent(ABC):
         from app.llm.task_router import TaskType
         tt = TaskType(task_type) if task_type else None
 
-        return await self._gateway.generate(
+        response = await self._gateway.generate_full(
             prompt=prompt,
             system_instruction=system_instruction,
             task_type=tt,
         )
+
+        # Store metadata for thinking trace
+        self._last_provider = response.provider.value if hasattr(response.provider, 'value') else str(response.provider)
+        self._last_model = response.model
+
+        return response.content
