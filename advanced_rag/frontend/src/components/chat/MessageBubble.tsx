@@ -1,21 +1,26 @@
 /**
  * MessageBubble — renders a single chat message (user or assistant).
  * - User: right-aligned, primary accent
- * - Assistant: left-aligned, with markdown and performance badges
+ * - Assistant: left-aligned, with markdown, performance badges, confidence score,
+ *              collapsed thinking steps, and follow-up suggestions
  */
 
 import { Box, Avatar, Typography, Chip, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { Person, SmartToy, Bolt, Psychology, Cached } from '@mui/icons-material';
 import MarkdownRenderer from '@/components/common/MarkdownRenderer';
+import ConfidenceBadge from '@/components/common/ConfidenceBadge';
+import ThinkingPanel from './ThinkingPanel';
+import FollowUpSuggestions from './FollowUpSuggestions';
 import { formatDuration } from '@/utils/formatters';
 import type { ChatMessage } from '@/types/chat';
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  onFollowUpSelect?: (text: string) => void;
 }
 
-export default function MessageBubble({ message }: MessageBubbleProps) {
+export default function MessageBubble({ message, onFollowUpSelect }: MessageBubbleProps) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
   const isUser = message.role === 'user';
@@ -71,6 +76,15 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
             }`,
           }}
         >
+          {/* Thinking steps (collapsed for past messages) */}
+          {!isUser && message.thinking_steps && message.thinking_steps.length > 0 && (
+            <ThinkingPanel
+              steps={message.thinking_steps}
+              isActive={false}
+              defaultExpanded={false}
+            />
+          )}
+
           {/* Message text */}
           {isUser ? (
             <Typography
@@ -85,7 +99,7 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
 
           {/* Performance badges (assistant only) */}
           {!isUser && (
-            <Box sx={{ display: 'flex', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
+            <Box sx={{ display: 'flex', gap: 0.75, mt: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
               {message.retrieval_time_ms != null && (
                 <Chip
                   icon={<Bolt sx={{ fontSize: 12 }} />}
@@ -114,7 +128,27 @@ export default function MessageBubble({ message }: MessageBubbleProps) {
                   sx={{ fontSize: '0.65rem', height: 20, '& .MuiChip-label': { px: 0.75 } }}
                 />
               )}
+              {/* Confidence badge — shown when backend provides score */}
+              {message.confidence_score != null &&
+                message.confidence_level != null &&
+                message.hallucination_risk != null && (
+                  <ConfidenceBadge
+                    score={message.confidence_score}
+                    level={message.confidence_level}
+                    hallucination_risk={message.hallucination_risk}
+                    reason={message.confidence_reason}
+                    compact
+                  />
+                )}
             </Box>
+          )}
+
+          {/* Follow-up suggestions */}
+          {!isUser && message.follow_up_suggestions && onFollowUpSelect && (
+            <FollowUpSuggestions
+              suggestions={message.follow_up_suggestions}
+              onSelect={onFollowUpSelect}
+            />
           )}
         </Box>
       </Box>

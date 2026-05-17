@@ -264,25 +264,26 @@ class ChatService:
         # Load conversation history
         history = await self.get_history(db, session_id)
 
-        # Rewrite the query with token-budgeted context
-        contextualized_query = self._contextualize_query(query, history)
+        # Build history string for LLM context (NOT used for retrieval)
+        history_context = self._build_history_context(history) if history else None
 
-        query_tokens = self._estimate_tokens(contextualized_query)
         logger.info(
-            f"💬 Chat ({len(history)} turns, ~{query_tokens} tokens, "
+            f"💬 Chat ({len(history)} turns, "
             f"{len(effective_doc_ids or [])} docs): {query[:60]}"
         )
 
         # Save user message
         await self._save_message(db, session_id, "user", query)
 
-        # Run the RAG pipeline with the contextualized query
+        # Run the RAG pipeline with the ORIGINAL query for retrieval
+        # History is passed separately so it doesn’t corrupt the search query
         response = await self.query_service.query(
-            query=contextualized_query,
+            query=query,
             document_ids=effective_doc_ids,
             top_k=top_k,
             use_reasoning=use_reasoning,
             use_cache=use_cache,
+            history_context=history_context,
         )
 
         # Save assistant response
@@ -308,47 +309,20 @@ class ChatService:
 
         return response
 
+    def _build_history_context_for_llm(self, history: list[ChatMessage]) -> str:
+        """Build conversation history string for the synthesis LLM."""
+        return self._build_history_context(history)
+
     def _contextualize_query(
         self, query: str, history: list[ChatMessage]
     ) -> str:
         """
-        Rewrite the query with token-budgeted conversation context.
-        
-        Token budget:
-        - History context: ≤ 2,000 tokens (~8,000 chars)
-        - Instruction overhead: ~80 tokens
-        - Current query: variable (usually <200 tokens)
-        - Total context sent to RAG: ≤ ~2,300 tokens
+        Build context string for the LLM synthesis step only.
+        The ORIGINAL query is always used for retrieval.
+        This string is stored in history_context, not used as the search query.
         """
         if not history:
-            return query
+            return ""
 
-        # Check if query uses referential language
-        referential_words = {
-            "it", "its", "this", "that", "these", "those", "them", "they",
-            "he", "she", "his", "her", "both", "same", "such", "above",
-            "previous", "earlier", "mentioned", "compare", "versus", "vs",
-            "more", "less", "also", "too", "another", "other",
-        }
-
-        query_words = set(query.lower().split())
-        needs_context = bool(query_words & referential_words) or len(query.split()) < 5
-
-        if not needs_context:
-            return query
-
-        # Build token-budgeted history
         history_context = self._build_history_context(history)
-
-        if not history_context:
-            return query
-
-        contextualized = (
-            f"Conversation history:\n"
-            f"{history_context}\n\n"
-            f"Current question: {query}\n\n"
-            f"Answer the current question using conversation context to "
-            f"resolve any references like 'it', 'that', 'both', etc."
-        )
-
-        return contextualized
+        return history_context

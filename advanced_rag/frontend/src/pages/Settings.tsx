@@ -1,5 +1,11 @@
-import { Box, Card, CardContent, Typography, Button, Grid, Chip, alpha } from '@mui/material';
-import { DeleteSweep } from '@mui/icons-material';
+import { Box, Card, CardContent, Typography, Button, Grid, Chip, alpha, Divider } from '@mui/material';
+import {
+  DeleteSweep,
+  DeleteForeverRounded,
+  StorageRounded,
+  InfoOutlined,
+  MemoryRounded,
+} from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
 import { useState } from 'react';
@@ -8,11 +14,14 @@ import ConfirmDialog from '@/components/common/ConfirmDialog';
 import LoadingSkeleton from '@/components/common/LoadingSkeleton';
 import { cacheApi } from '@/api/cache';
 import { healthApi } from '@/api/health';
+import { documentsApi } from '@/api/documents';
+import { useAnalyticsOverview, useQueryStats } from '@/hooks/useAnalytics';
 import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
 
 export default function Settings() {
   const [flushOpen, setFlushOpen] = useState(false);
+  const [purgeOpen, setPurgeOpen] = useState(false);
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const theme = useTheme();
@@ -28,6 +37,9 @@ export default function Settings() {
     queryFn: healthApi.readiness,
   });
 
+  const { data: overview } = useAnalyticsOverview();
+  const { data: qStats } = useQueryStats();
+
   const flushMutation = useMutation({
     mutationFn: cacheApi.flush,
     onSuccess: () => {
@@ -36,24 +48,48 @@ export default function Settings() {
     },
   });
 
+  const purgeMutation = useMutation({
+    mutationFn: documentsApi.purgeAll,
+    onSuccess: () => {
+      enqueueSnackbar('All documents purged', { variant: 'warning' });
+      queryClient.invalidateQueries({ queryKey: ['documents'] });
+      queryClient.invalidateQueries({ queryKey: ['analytics'] });
+    },
+    onError: (err: Error) => {
+      enqueueSnackbar(`Purge failed: ${err.message}`, { variant: 'error' });
+    },
+  });
+
   const sectionHeaderSx = {
     fontWeight: 700,
-    mb: 2.5,
-    pb: 1.5,
+    fontSize: '0.92rem',
+    mb: 2,
+    pb: 1.25,
     borderBottom: `1px solid ${theme.palette.divider}`,
+    display: 'flex',
+    alignItems: 'center',
+    gap: 1,
+  };
+
+  const cardSx = {
+    border: `1px solid ${theme.palette.divider}`,
+    bgcolor: isDark ? alpha(theme.palette.background.paper, 0.6) : '#fff',
+    boxShadow: isDark ? 'none' : '0 1px 3px rgba(0,0,0,0.06)',
+    borderRadius: '8px',
   };
 
   return (
-    <Box>
+    <Box sx={{ maxWidth: 900 }}>
       <PageHeader title="Settings" subtitle="System configuration and administration" />
 
       <Grid container spacing={2.5}>
-        {/* Cache Management */}
+        {/* ── Cache Management ── */}
         <Grid size={{ xs: 12, md: 6 }}>
-          <Card>
+          <Card sx={cardSx}>
             <CardContent sx={{ p: 3 }}>
               <Typography variant="h6" sx={sectionHeaderSx}>
-                Semantic Cache (CAG)
+                <StorageRounded sx={{ fontSize: 18, color: theme.palette.warning.main }} />
+                Semantic Cache
               </Typography>
               {cacheLoading ? (
                 <LoadingSkeleton rows={3} height={36} />
@@ -72,18 +108,27 @@ export default function Settings() {
                     label="Cache Size"
                     value={`${(cacheStats?.size_mb ?? 0).toFixed(2)} MB`}
                   />
+                  {qStats && (
+                    <>
+                      <InfoRow label="Hit Rate" value={`${Math.round(qStats.cache_hit_rate * 100)}%`} />
+                      <InfoRow label="Total Hits" value={qStats.cache_hit_count} />
+                    </>
+                  )}
                   <Box sx={{ mt: 3 }}>
                     <Button
                       variant="outlined"
-                      color="error"
+                      color="warning"
                       startIcon={<DeleteSweep />}
                       onClick={() => setFlushOpen(true)}
+                      size="small"
                       sx={{
-                        borderColor: alpha(theme.palette.error.main, 0.5),
+                        borderRadius: '6px',
+                        fontSize: '0.75rem',
+                        borderColor: alpha(theme.palette.warning.main, 0.5),
                         '&:hover': {
-                          bgcolor: alpha(theme.palette.error.main, 0.08),
-                          borderColor: theme.palette.error.main,
-                        }
+                          bgcolor: alpha(theme.palette.warning.main, 0.08),
+                          borderColor: theme.palette.warning.main,
+                        },
                       }}
                     >
                       Flush Cache
@@ -95,11 +140,12 @@ export default function Settings() {
           </Card>
         </Grid>
 
-        {/* System Info */}
+        {/* ── System Info ── */}
         <Grid size={{ xs: 12, md: 6 }}>
-          <Card>
+          <Card sx={cardSx}>
             <CardContent sx={{ p: 3 }}>
               <Typography variant="h6" sx={sectionHeaderSx}>
+                <InfoOutlined sx={{ fontSize: 18, color: theme.palette.info.main }} />
                 System Information
               </Typography>
               {healthLoading ? (
@@ -113,8 +159,7 @@ export default function Settings() {
                       size="small"
                       variant="outlined"
                       sx={{
-                        fontWeight: 700,
-                        fontSize: '0.7rem',
+                        fontWeight: 700, fontSize: '0.7rem',
                         bgcolor: isDark ? alpha(theme.palette.primary.main, 0.1) : alpha(theme.palette.primary.main, 0.06),
                         borderColor: alpha(theme.palette.primary.main, 0.3),
                         color: theme.palette.primary.main,
@@ -146,8 +191,66 @@ export default function Settings() {
             </CardContent>
           </Card>
         </Grid>
+
+        {/* ── Usage Summary ── */}
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Card sx={cardSx}>
+            <CardContent sx={{ p: 3 }}>
+              <Typography variant="h6" sx={sectionHeaderSx}>
+                <MemoryRounded sx={{ fontSize: 18, color: theme.palette.secondary.main }} />
+                Usage Summary
+              </Typography>
+              {overview ? (
+                <>
+                  <InfoRow label="Documents" value={overview.total_documents} />
+                  <InfoRow label="Indexed" value={overview.indexed_documents} />
+                  <InfoRow label="Total Chunks" value={overview.total_chunks} />
+                  <InfoRow label="Total Pages" value={overview.total_pages} />
+                  <InfoRow label="Chat Sessions" value={overview.total_chat_sessions} />
+                  <InfoRow label="Messages" value={overview.total_messages} />
+                </>
+              ) : (
+                <LoadingSkeleton rows={4} height={36} />
+              )}
+            </CardContent>
+          </Card>
+        </Grid>
+
+        {/* ── Danger Zone ── */}
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Card sx={{ ...cardSx, borderColor: alpha(theme.palette.error.main, 0.3) }}>
+            <CardContent sx={{ p: 3 }}>
+              <Typography variant="h6" sx={{ ...sectionHeaderSx, color: theme.palette.error.main, borderColor: alpha(theme.palette.error.main, 0.2) }}>
+                <DeleteForeverRounded sx={{ fontSize: 18 }} />
+                Danger Zone
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2, fontSize: '0.8rem', lineHeight: 1.6 }}>
+                Irreversible actions. Purging deletes all documents, vectors, and cached responses permanently.
+              </Typography>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteForeverRounded />}
+                onClick={() => setPurgeOpen(true)}
+                size="small"
+                sx={{
+                  borderRadius: '6px',
+                  fontSize: '0.75rem',
+                  borderColor: alpha(theme.palette.error.main, 0.5),
+                  '&:hover': {
+                    bgcolor: alpha(theme.palette.error.main, 0.08),
+                    borderColor: theme.palette.error.main,
+                  },
+                }}
+              >
+                Purge All Documents
+              </Button>
+            </CardContent>
+          </Card>
+        </Grid>
       </Grid>
 
+      {/* ── Dialogs ── */}
       <ConfirmDialog
         open={flushOpen}
         title="Flush Semantic Cache"
@@ -159,6 +262,18 @@ export default function Settings() {
           setFlushOpen(false);
         }}
         onCancel={() => setFlushOpen(false)}
+      />
+      <ConfirmDialog
+        open={purgeOpen}
+        title="Purge All Documents"
+        message="This will permanently delete ALL documents, their vector embeddings, and all cached responses. This action cannot be undone."
+        confirmLabel="Purge Everything"
+        severity="error"
+        onConfirm={() => {
+          purgeMutation.mutate();
+          setPurgeOpen(false);
+        }}
+        onCancel={() => setPurgeOpen(false)}
       />
     </Box>
   );
@@ -175,10 +290,10 @@ function InfoRow({ label, value, children }: { label: string; value?: string | n
       borderBottom: `1px solid ${theme.palette.divider}`,
       '&:last-child': { borderBottom: 'none' },
     }}>
-      <Typography variant="body2" color="text.secondary" sx={{ textTransform: 'capitalize', fontWeight: 500 }}>
+      <Typography variant="body2" color="text.secondary" sx={{ textTransform: 'capitalize', fontWeight: 500, fontSize: '0.82rem' }}>
         {label}
       </Typography>
-      {children || <Typography variant="body2" sx={{ fontWeight: 700 }}>{value}</Typography>}
+      {children || <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.82rem' }}>{value}</Typography>}
     </Box>
   );
 }

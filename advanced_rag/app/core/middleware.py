@@ -74,11 +74,48 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
     )
 
 
+class RateLimitHeadersMiddleware(BaseHTTPMiddleware):
+    """
+    Inject X-RateLimit-* headers on every response.
+    
+    Headers:
+      - X-RateLimit-Remaining: number of available LLM keys
+      - X-RateLimit-Total: total registered LLM keys
+      - X-RateLimit-Status: healthy | degraded | exhausted
+    
+    The frontend uses these to show warnings when keys are running low.
+    """
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        response = await call_next(request)
+
+        try:
+            from app.llm.gateway import LLMGateway
+            gateway = LLMGateway.get_instance()
+            available = gateway._key_pool.available_keys
+            total = gateway._key_pool.total_keys
+
+            response.headers["X-RateLimit-Remaining"] = str(available)
+            response.headers["X-RateLimit-Total"] = str(total)
+
+            if available == 0 and total > 0:
+                response.headers["X-RateLimit-Status"] = "exhausted"
+            elif available < total * 0.3:
+                response.headers["X-RateLimit-Status"] = "degraded"
+            else:
+                response.headers["X-RateLimit-Status"] = "healthy"
+        except Exception:
+            pass  # Don't break responses if gateway isn't ready
+
+        return response
+
+
 def register_middleware(app: FastAPI) -> None:
     """Register all middleware on the FastAPI app."""
     # Middleware executes in reverse registration order (last registered = first to run).
-    # Order: RequestID → Timing → Auth → Route handler
+    # Order: RequestID → Timing → RateLimit → Auth → Route handler
     app.add_middleware(TimingMiddleware)
+    app.add_middleware(RateLimitHeadersMiddleware)
     app.add_middleware(RequestIDMiddleware)
 
     # API key auth (only active when RAG_API_KEY is set)

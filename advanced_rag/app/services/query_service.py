@@ -1,17 +1,22 @@
 """
 Query Service — top-level orchestrator for all query operations.
-Cache check → Processing guard → Retrieval → Generation → Cache store.
+Cache check → Processing guard → Multi-Agent Pipeline → Cache store.
 Supports multi-document filtering via document_ids.
+
+NOW USES: Multi-agent Orchestrator (Router → Reasoning → Retrieval → Synthesis → Validator)
+BEFORE:   Monolithic GenerationPipeline (single step)
 """
 
 import time
+import json
 from typing import Optional, AsyncIterator
 
 from loguru import logger
 
-from app.pipelines.generation.pipeline import GenerationPipeline
+from app.agents.orchestrator import Orchestrator
+from app.agents.agent_context import AgentContext
 from app.cache.semantic_cache import SemanticCache
-from app.api.v1.schemas.response import RAGResponse
+from app.api.v1.schemas.response import RAGResponse, Citation
 
 
 class QueryService:
@@ -20,13 +25,13 @@ class QueryService:
 
     1. Check if queried documents are still processing → return status message
     2. Check semantic cache (CAG)
-    3. Run generation pipeline (reasoning → retrieve → generate)
+    3. Run multi-agent orchestrator (Router → Reasoning → Retrieval → Synthesis → Validator)
     4. Store result in cache
     5. Return response
     """
 
     def __init__(self):
-        self.generation_pipeline = GenerationPipeline()
+        self.orchestrator = Orchestrator()
         self.cache = SemanticCache()
 
     async def _check_documents_processing(
@@ -102,9 +107,10 @@ class QueryService:
         top_k: int = 10,
         use_reasoning: bool = True,
         use_cache: bool = True,
+        history_context: Optional[str] = None,
     ) -> RAGResponse:
         """
-        Execute a full RAG query with semantic caching.
+        Execute a full RAG query via the multi-agent orchestrator.
 
         Args:
             query: User's question.
@@ -140,7 +146,6 @@ class QueryService:
             )
 
         # ── Step 2: Check semantic cache ──────────────────────────────────
-        # For multi-doc, cache key uses sorted document_ids
         cache_doc_key = (
             ",".join(sorted(document_ids)) if document_ids else None
         )
@@ -153,15 +158,20 @@ class QueryService:
             except Exception as e:
                 logger.warning(f"Cache lookup failed, proceeding without cache: {e}")
 
-        # ── Step 3: Run generation pipeline ───────────────────────────────
-        response = await self.generation_pipeline.generate(
+        # ── Step 3: Run orchestrator ──────────────────────────────────────
+        context = await self.orchestrator.run(
             query=query,
             document_ids=document_ids,
             top_k=top_k,
             use_reasoning=use_reasoning,
+            use_cache=use_cache,
+            history_context=history_context,
         )
 
-        # ── Step 4: Store in cache ────────────────────────────────────────
+        # ── Step 4: Convert AgentContext → RAGResponse ────────────────────
+        response = self._context_to_response(context, query, document_ids)
+
+        # ── Step 5: Store in cache ────────────────────────────────────────
         if use_cache and response.answer:
             try:
                 await self.cache.store(query, cache_doc_key, response)
@@ -181,36 +191,75 @@ class QueryService:
         document_id: Optional[str] = None,
         document_ids: Optional[list[str]] = None,
         top_k: int = 10,
-    ) -> tuple[AsyncIterator[str], Optional["GenerationPipeline"]]:
+    ) -> AsyncIterator[dict]:
         """
-        Execute a streaming RAG query.
-        Also checks if documents are still processing before streaming.
+        Execute a streaming RAG query via the multi-agent orchestrator.
 
-        Returns:
-            Tuple of (text_stream, pipeline_ref).
-            After the stream is exhausted, pipeline_ref.last_stream_citations
-            and pipeline_ref.last_stream_retrieval_ms are populated.
+        Yields event dicts with types: "thinking", "text", "done".
+        The frontend can render thinking steps and stream the answer.
         """
         # Normalize: single → list
         if document_id and not document_ids:
             document_ids = [document_id]
 
-        # Guard check for streaming too
+        # Guard check for streaming
         processing_msg = await self._check_documents_processing(document_ids)
         if processing_msg:
-            async def _processing_stream():
-                yield processing_msg
-            return _processing_stream(), None
+            yield {"type": "text", "data": processing_msg}
+            yield {"type": "done", "data": {"status": "blocked"}}
+            return
 
-        pipeline = self.generation_pipeline
+        # Stream from orchestrator
+        async for event in self.orchestrator.run_stream(
+            query=query,
+            document_ids=document_ids,
+            top_k=top_k,
+        ):
+            yield event
 
-        async def _stream():
-            async for chunk in pipeline.generate_stream(
-                query=query,
-                document_ids=document_ids,
-                top_k=top_k,
-            ):
-                yield chunk
+    def _context_to_response(
+        self,
+        context: AgentContext,
+        query: str,
+        document_ids: Optional[list[str]],
+    ) -> RAGResponse:
+        """Convert an AgentContext to the existing RAGResponse format."""
+        # Build Citation objects from context citations
+        citations = []
+        for c in context.citations:
+            try:
+                citations.append(Citation(
+                    document_id=c.get("document_id", ""),
+                    document_name=c.get("document_name", "Unknown"),
+                    chunk_text=c.get("chunk_text", ""),
+                    page_number=c.get("page_number"),
+                    score=c.get("score", 0),
+                ))
+            except Exception:
+                pass
 
-        return _stream(), pipeline
+        # Build thinking steps for response metadata
+        thinking_steps = [
+            {
+                "agent": s.agent,
+                "step": s.step,
+                "icon": s.icon,
+                "elapsed_ms": s.elapsed_ms,
+            }
+            for s in context.thinking_steps
+        ]
 
+        return RAGResponse(
+            query=query,
+            answer=context.answer,
+            citations=citations,
+            retrieval_time_ms=round(context.retrieval_time_ms, 2),
+            generation_time_ms=round(context.generation_time_ms, 2),
+            total_time_ms=round(context.total_time_ms, 2),
+            from_cache=False,
+            document_id=document_ids[0] if document_ids and len(document_ids) == 1 else None,
+            document_ids=document_ids,
+            confidence_score=context.confidence_score,
+            confidence_level=context.confidence_level,
+            thinking_steps=thinking_steps,
+        )

@@ -115,6 +115,7 @@ Production-grade Retrieval-Augmented Generation backend.
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-RateLimit-Remaining", "X-RateLimit-Total", "X-RateLimit-Status", "X-Request-ID", "X-Process-Time-Ms"],
     )
 
     # ── GZip compression for responses > 1KB ─────────────────────────────

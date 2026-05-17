@@ -10,12 +10,13 @@ from pydantic import BaseModel
 class Citation(BaseModel):
     """Source attribution for a single retrieved chunk."""
 
-    document_id: str
-    document_name: str
-    chunk_id: str
+    document_id: str = ""
+    document_name: str = "Unknown"
+    chunk_id: str = ""
+    chunk_text: str = ""            # Full chunk text (new)
     page_number: Optional[int] = None
-    score: float
-    text_snippet: str
+    score: float = 0.0
+    text_snippet: str = ""          # Short snippet (legacy compat)
 
 
 class RAGResponse(BaseModel):
@@ -43,6 +44,9 @@ class RAGResponse(BaseModel):
     confidence_level: Optional[str] = None          # "high" | "medium" | "low"
     hallucination_risk: Optional[str] = None        # "low" | "medium" | "high"
     confidence_reason: Optional[str] = None         # human-readable explanation
+
+    # ── Agent thinking steps (for live thinking UI) ───────────────────────
+    thinking_steps: Optional[list[dict]] = None     # agent pipeline trace
 
 
 class CacheHit(BaseModel):

@@ -23,13 +23,19 @@ import {
   ArrowForward,
   CloudUpload,
   WarningAmber,
+  ChatBubbleOutlineRounded,
+  SpeedRounded,
+  CachedRounded,
+  QueryStatsRounded,
+  MenuBookRounded,
 } from '@mui/icons-material';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useTheme } from '@mui/material/styles';
 import { healthApi } from '@/api/health';
 import { documentsApi } from '@/api/documents';
-import { formatDate, formatFileSize } from '@/utils/formatters';
+import { useAnalyticsOverview, useQueryStats } from '@/hooks/useAnalytics';
+import { formatDate, formatFileSize, formatDuration } from '@/utils/formatters';
 
 // ─── Metric Card ────────────────────────────────────────────────────────────
 interface MetricCardProps {
@@ -202,9 +208,15 @@ export default function Dashboard() {
     queryFn: () => documentsApi.list(1, 8),
   });
 
-  const totalDocs = docs?.total ?? 0;
-  const totalChunks = docs?.documents.reduce((s, d) => s + (d.chunk_count ?? 0), 0) ?? 0;
+  const { data: overview, isLoading: overviewLoading } = useAnalyticsOverview();
+  const { data: qStats, isLoading: qStatsLoading } = useQueryStats();
+
+  const totalDocs = overview?.total_documents ?? docs?.total ?? 0;
+  const totalChunks = overview?.total_chunks ?? docs?.documents.reduce((s, d) => s + (d.chunk_count ?? 0), 0) ?? 0;
+  const totalPages = overview?.total_pages ?? 0;
+  const totalSessions = overview?.total_chat_sessions ?? 0;
   const failedDocs = docs?.documents.filter((d) => d.status === 'failed') ?? [];
+  const anyLoading = docsLoading || overviewLoading;
   const isHealthy = health?.status === 'healthy';
 
   const cardBg = isDark ? alpha(theme.palette.background.paper, 0.6) : '#fff';
@@ -267,7 +279,7 @@ export default function Dashboard() {
             value={totalDocs}
             icon={<Description sx={{ fontSize: 18 }} />}
             accent={theme.palette.primary.main}
-            loading={docsLoading}
+            loading={anyLoading}
           />
         </Grid>
         <Grid size={{ xs: 6, md: 3 }}>
@@ -276,16 +288,16 @@ export default function Dashboard() {
             value={totalChunks > 999 ? `${(totalChunks / 1000).toFixed(1)}k` : totalChunks}
             icon={<AccountTree sx={{ fontSize: 18 }} />}
             accent={theme.palette.secondary.main}
-            loading={docsLoading}
+            loading={anyLoading}
           />
         </Grid>
         <Grid size={{ xs: 6, md: 3 }}>
           <MetricCard
-            label="Cache"
-            value="Active"
-            icon={<Bolt sx={{ fontSize: 18 }} />}
-            accent={theme.palette.warning.main}
-            loading={false}
+            label="Pages"
+            value={totalPages}
+            icon={<MenuBookRounded sx={{ fontSize: 18 }} />}
+            accent={theme.palette.info.main}
+            loading={anyLoading}
           />
         </Grid>
         <Grid size={{ xs: 6, md: 3 }}>
@@ -302,6 +314,47 @@ export default function Dashboard() {
             }
             accent={isHealthy ? theme.palette.success.main : theme.palette.error.main}
             loading={healthLoading}
+          />
+        </Grid>
+      </Grid>
+
+      {/* ── Row 2: Query Performance ── */}
+      <SectionHeader title="Query Performance" />
+      <Grid container spacing={1.5} sx={{ mb: 3 }}>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <MetricCard
+            label="Total Queries"
+            value={qStats?.total_queries ?? 0}
+            icon={<QueryStatsRounded sx={{ fontSize: 18 }} />}
+            accent={theme.palette.primary.main}
+            loading={qStatsLoading}
+          />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <MetricCard
+            label="Avg Retrieval"
+            value={qStats?.avg_retrieval_ms != null ? formatDuration(qStats.avg_retrieval_ms) : '—'}
+            icon={<SpeedRounded sx={{ fontSize: 18 }} />}
+            accent={theme.palette.secondary.main}
+            loading={qStatsLoading}
+          />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <MetricCard
+            label="Cache Hit Rate"
+            value={qStats ? `${Math.round(qStats.cache_hit_rate * 100)}%` : '—'}
+            icon={<CachedRounded sx={{ fontSize: 18 }} />}
+            accent={theme.palette.warning.main}
+            loading={qStatsLoading}
+          />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <MetricCard
+            label="Chat Sessions"
+            value={totalSessions}
+            icon={<ChatBubbleOutlineRounded sx={{ fontSize: 18 }} />}
+            accent={'#8B5CF6'}
+            loading={anyLoading}
           />
         </Grid>
       </Grid>

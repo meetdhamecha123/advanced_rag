@@ -1,0 +1,405 @@
+"""
+LLM Gateway — unified interface to all LLM providers with automatic
+key rotation and failover.
+
+This is the single entry point for ALL LLM calls in the application.
+It replaces direct GeminiClient usage and provides:
+  - Round-robin key rotation across 21 API keys
+  - Automatic failover: Gemini → Groq → OpenRouter
+  - Rate-limit cooldown per key (60s default)
+  - Retry with next key on failure
+  - Health monitoring for all providers
+
+Usage:
+    gateway = LLMGateway.get_instance()
+    response = await gateway.generate(prompt="Hello", system_instruction="Be helpful")
+    # OR streaming:
+    async for chunk in gateway.generate_stream(prompt="Hello"):
+        print(chunk)
+"""
+
+from typing import Optional, AsyncIterator
+
+from loguru import logger
+
+from app.config.settings import get_settings
+from app.llm.key_pool import KeyPool
+from app.llm.providers.base import LLMProvider, LLMResponse, ProviderType
+from app.llm.providers.gemini import GeminiProvider
+from app.llm.providers.groq import GroqProvider
+from app.llm.providers.openrouter import OpenRouterProvider
+from app.llm.providers.opencode import OpenCodeProvider
+from app.llm.circuit_breaker import CircuitBreaker, CircuitState
+from app.llm.metrics import MetricsCollector
+from app.core.exceptions import LLMError, LLMRateLimitError
+
+
+class LLMGateway:
+    """
+    Unified LLM Gateway with multi-provider failover.
+
+    Singleton — initialized once, reused across the entire application.
+    On each LLM call, the gateway:
+      1. Gets the next available key from the KeyPool
+      2. Dispatches to the appropriate provider
+      3. On success → reports success to the pool
+      4. On rate-limit → reports to pool, retries with next key
+      5. Repeats up to max_retries times
+    """
+
+    _instance: Optional["LLMGateway"] = None
+
+    def __new__(cls) -> "LLMGateway":
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+            cls._instance._initialized = False
+        return cls._instance
+
+    def __init__(self):
+        if self._initialized:
+            return
+        self._initialized = True
+
+        self.settings = get_settings()
+
+        # Initialize providers
+        self._providers: dict[ProviderType, LLMProvider] = {
+            ProviderType.GEMINI: GeminiProvider(),
+            ProviderType.GROQ: GroqProvider(),
+            ProviderType.OPENROUTER: OpenRouterProvider(),
+            ProviderType.OPENCODE: OpenCodeProvider(),
+        }
+
+        # Initialize key pool
+        self._key_pool = self._build_key_pool()
+
+        # Initialize circuit breakers (one per provider)
+        self._breakers: dict[ProviderType, CircuitBreaker] = {
+            ProviderType.GEMINI: CircuitBreaker(name="gemini"),
+            ProviderType.GROQ: CircuitBreaker(name="groq"),
+            ProviderType.OPENROUTER: CircuitBreaker(name="openrouter"),
+            ProviderType.OPENCODE: CircuitBreaker(name="opencode"), 
+        }
+
+        # Initialize metrics collector
+        self._metrics = MetricsCollector.get_instance()
+
+        logger.info(
+            f"🌐 LLM Gateway initialized — "
+            f"{self._key_pool.total_keys} keys across "
+            f"{len(self._providers)} providers "
+            f"(circuit breakers + metrics enabled)"
+        )
+
+    def _build_key_pool(self) -> KeyPool:
+        """Build the key pool from settings."""
+        # Parse provider priority
+        priority_str = getattr(self.settings, "llm_provider_priority", "gemini,groq,openrouter")
+        priority = []
+        for p in priority_str.split(","):
+            p = p.strip().lower()
+            if p == "gemini":
+                priority.append(ProviderType.GEMINI)
+            elif p == "groq":
+                priority.append(ProviderType.GROQ)
+            elif p == "openrouter":
+                priority.append(ProviderType.OPENROUTER)
+            elif p == "opencode":
+                priority.append(ProviderType.OPENCODE)
+
+        cooldown = getattr(self.settings, "llm_key_cooldown_seconds", 60)
+
+        pool = KeyPool(cooldown_seconds=cooldown, provider_priority=priority)
+
+        # Register Gemini keys
+        gemini_keys = self._collect_keys("gemini_api_key")
+        if gemini_keys:
+            pool.add_provider(
+                ProviderType.GEMINI,
+                self.settings.gemini_model,
+                gemini_keys,
+            )
+
+        # Register Groq keys
+        groq_keys = self._collect_keys("groq_api_key")
+        groq_model = getattr(self.settings, "groq_model", "llama-3.3-70b-versatile")
+        if groq_keys:
+            pool.add_provider(ProviderType.GROQ, groq_model, groq_keys)
+
+        # Register OpenRouter keys
+        openrouter_keys = self._collect_keys("openrouter_api_key")
+        openrouter_model = getattr(
+            self.settings, "openrouter_model", "google/gemma-4-31b-it:free"
+        )
+        if openrouter_keys:
+            pool.add_provider(ProviderType.OPENROUTER, openrouter_model, openrouter_keys)
+        
+        # Register OpenCode Zen key(s)
+        opencode_keys = self._collect_keys("opencode_api_key")
+        opencode_model = getattr(
+            self.settings, "opencode_model", "minimax-m2-5-free"
+        )
+        if opencode_keys:
+            pool.add_provider(ProviderType.OPENCODE, opencode_model, opencode_keys)
+
+        return pool
+
+    def _collect_keys(self, prefix: str) -> list[str]:
+        """
+        Collect API keys from settings.
+
+        Checks for:
+          - {prefix}1, {prefix}2, ... {prefix}7  (numbered keys)
+          - {prefix} (single legacy key, e.g. GEMINI_API_KEY)
+        """
+        keys = []
+
+        # Check numbered keys: gemini_api_key1, gemini_api_key2, etc.
+        for i in range(1, 8):
+            attr = f"{prefix}{i}"
+            val = getattr(self.settings, attr, "")
+            if val and val.strip():
+                keys.append(val.strip())
+
+        # Fallback: check the un-numbered key (backward compat)
+        if not keys:
+            val = getattr(self.settings, prefix, "")
+            if val and val.strip():
+                keys.append(val.strip())
+
+        return keys
+
+    async def generate(
+        self,
+        prompt: str,
+        system_instruction: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> str:
+        """
+        Generate a response using the next available LLM key/provider.
+
+        Automatically retries with different keys on rate-limit errors.
+
+        Args:
+            prompt: User prompt / full prompt with context.
+            system_instruction: Optional system message.
+            temperature: Override temperature (uses provider default if None).
+            max_tokens: Override max tokens (uses provider default if None).
+
+        Returns:
+            Generated text string.
+
+        Raises:
+            LLMError: If all retries are exhausted.
+        """
+        max_retries = getattr(self.settings, "llm_max_retries_per_request", 5)
+        temp = temperature if temperature is not None else self.settings.gemini_temperature
+        tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
+
+        last_error = None
+
+        for attempt in range(max_retries):
+            try:
+                provider_type, api_key, model = await self._key_pool.get_next_key()
+
+                # Circuit breaker check
+                breaker = self._breakers.get(provider_type)
+                if breaker and not breaker.is_allowed:
+                    logger.debug(f"⛔ Circuit breaker OPEN for {provider_type.value}, skipping")
+                    continue
+
+                provider = self._providers[provider_type]
+                self._metrics.record_request(provider_type.value)
+
+                import time as _time
+                t0 = _time.perf_counter()
+
+                response = await provider.generate(
+                    api_key=api_key,
+                    prompt=prompt,
+                    model=model,
+                    system_instruction=system_instruction,
+                    temperature=temp,
+                    max_tokens=tokens,
+                )
+
+                latency_ms = (_time.perf_counter() - t0) * 1000
+
+                await self._key_pool.report_success(provider_type, api_key)
+                self._metrics.record_success(provider_type.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+
+                logger.debug(
+                    f"✅ LLM response via {provider_type.value} "
+                    f"(attempt {attempt + 1}, {latency_ms:.0f}ms)"
+                )
+                return response.content
+
+            except LLMRateLimitError:
+                logger.warning(
+                    f"🔄 Rate limit on attempt {attempt + 1}/{max_retries} — "
+                    f"rotating to next key"
+                )
+                await self._key_pool.report_rate_limit(provider_type, api_key)
+                self._metrics.record_rate_limit(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = LLMRateLimitError()
+
+            except LLMError as e:
+                logger.warning(
+                    f"⚠️ LLM error on attempt {attempt + 1}/{max_retries}: {e.message}"
+                )
+                await self._key_pool.report_error(provider_type, api_key)
+                self._metrics.record_failure(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = e
+
+            except Exception as e:
+                logger.error(
+                    f"❌ Unexpected error on attempt {attempt + 1}/{max_retries}: {e}"
+                )
+                await self._key_pool.report_error(provider_type, api_key)
+                self._metrics.record_failure(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = LLMError(
+                    message=f"LLM generation failed: {str(e)}", detail=str(e)
+                )
+
+        # All retries exhausted — try graceful fallback to cache
+        raise last_error or LLMError(
+            message="All LLM retries exhausted",
+            detail=f"Tried {max_retries} keys across all providers",
+        )
+
+    async def generate_stream(
+        self,
+        prompt: str,
+        system_instruction: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> AsyncIterator[str]:
+        """
+        Stream a response using the next available LLM key/provider.
+
+        For streaming, we attempt once (no mid-stream retry). If the
+        initial key fails, we retry with the next key before streaming starts.
+
+        Yields:
+            Text chunks as they arrive from the API.
+        """
+        max_retries = getattr(self.settings, "llm_max_retries_per_request", 5)
+        temp = temperature if temperature is not None else self.settings.gemini_temperature
+        tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
+
+        # Find a working key (retry on initial connection failures)
+        for attempt in range(max_retries):
+            try:
+                provider_type, api_key, model = await self._key_pool.get_next_key()
+
+                # Circuit breaker check
+                breaker = self._breakers.get(provider_type)
+                if breaker and not breaker.is_allowed:
+                    logger.debug(f"⛔ Circuit breaker OPEN for {provider_type.value}, skipping (stream)")
+                    continue
+
+                provider = self._providers[provider_type]
+                self._metrics.record_request(provider_type.value)
+
+                import time as _time
+                t0 = _time.perf_counter()
+
+                logger.debug(
+                    f"🌊 Streaming via {provider_type.value} "
+                    f"(attempt {attempt + 1})"
+                )
+
+                async for chunk in provider.generate_stream(
+                    api_key=api_key,
+                    prompt=prompt,
+                    model=model,
+                    system_instruction=system_instruction,
+                    temperature=temp,
+                    max_tokens=tokens,
+                ):
+                    yield chunk
+
+                # Stream completed successfully
+                latency_ms = (_time.perf_counter() - t0) * 1000
+                await self._key_pool.report_success(provider_type, api_key)
+                self._metrics.record_success(provider_type.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+                return
+
+            except LLMRateLimitError:
+                logger.warning(
+                    f"🔄 Rate limit on stream attempt {attempt + 1} — rotating"
+                )
+                await self._key_pool.report_rate_limit(provider_type, api_key)
+                self._metrics.record_rate_limit(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+
+            except Exception as e:
+                logger.warning(
+                    f"⚠️ Stream error on attempt {attempt + 1}: {e}"
+                )
+                await self._key_pool.report_error(provider_type, api_key)
+                self._metrics.record_failure(provider_type.value)
+                if breaker:
+                    breaker.record_failure()
+
+        raise LLMError(
+            message="Streaming failed after all retries",
+            detail=f"Tried {max_retries} keys across all providers",
+        )
+
+    @property
+    def is_available(self) -> bool:
+        """Check if at least one LLM key is available."""
+        return self._key_pool.available_keys > 0
+
+    @property
+    def total_keys(self) -> int:
+        """Total registered keys across all providers."""
+        return self._key_pool.total_keys
+
+    def get_health_status(self) -> dict:
+        """Get detailed health status with circuit breaker info."""
+        pool_health = self._key_pool.get_health_status()
+
+        # Enrich with circuit breaker status
+        for ptype, breaker in self._breakers.items():
+            pname = ptype.value
+            if pname in pool_health:
+                pool_health[pname]["circuit_breaker"] = breaker.get_status()
+
+                # Check if circuit breaker should trip based on key cooldowns
+                available = pool_health[pname].get("available_keys", 0)
+                total = pool_health[pname].get("total_keys", 0)
+                breaker.check_cooldown_ratio(available, total)
+
+        return {
+            "total_keys": self._key_pool.total_keys,
+            "available_keys": self._key_pool.available_keys,
+            "providers": pool_health,
+        }
+
+    def get_metrics(self) -> dict:
+        """Get performance metrics for all providers."""
+        return self._metrics.get_metrics()
+
+    @classmethod
+    def get_instance(cls) -> "LLMGateway":
+        """Get or create the singleton instance."""
+        return cls()
+
+    @classmethod
+    def reset(cls) -> None:
+        """Reset the singleton (for testing)."""
+        cls._instance = None

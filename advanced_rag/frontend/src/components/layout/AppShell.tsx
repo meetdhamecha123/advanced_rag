@@ -1,5 +1,5 @@
 /**
- * AppShell — root layout: responsive sidebar + topbar + animated page content.
+ * AppShell — root layout: ActivityBar + SidePanel + TopBar + page content.
  *
  * Height chain (critical for Viewer full-height):
  *   html/body → 100vh
@@ -10,44 +10,32 @@
  *   <Page />  → flex: 1 + minHeight: 0
  */
 
-import { useEffect } from 'react';
-import { Box, useMediaQuery } from '@mui/material';
+import { Box } from '@mui/material';
 import { Outlet, useLocation } from 'react-router-dom';
-import { useTheme } from '@mui/material/styles';
-import Sidebar from './Sidebar';
+import ActivityBar from './ActivityBar';
+import SidePanel from './SidePanel';
 import TopBar from './TopBar';
 import PageTransition from '@/components/common/PageTransition';
-import { useUIStore } from '@/stores/useUIStore';
 import { useKeyboardShortcuts } from '@/hooks/useKeyboardShortcuts';
 
-const SIDEBAR_WIDTH = 260;
-
 export default function AppShell() {
-  const theme = useTheme();
-  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const location = useLocation();
-
-  const sidebarOpen = useUIStore((s) => s.sidebarOpen);
-  const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
 
   useKeyboardShortcuts();
 
-  useEffect(() => {
-    if (isMobile) setSidebarOpen(false);
-  }, [location.pathname, isMobile, setSidebarOpen]);
-
-  useEffect(() => {
-    if (!isMobile && !sidebarOpen) setSidebarOpen(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMobile]);
-
   const isViewer = location.pathname === '/viewer';
+  const isWorkspace = location.pathname === '/';
+  const isFullWidth = isViewer || isWorkspace;
 
   return (
-    // height:100vh (not minHeight) so flex children can fill exact viewport
     <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', bgcolor: 'background.default' }}>
-      <Sidebar width={SIDEBAR_WIDTH} isMobile={isMobile} />
+      {/* Icon rail — always visible */}
+      <ActivityBar />
 
+      {/* Contextual side panel — hidden on workspace (has its own sidebar) */}
+      {!isWorkspace && <SidePanel />}
+
+      {/* Main content area */}
       <Box
         component="main"
         sx={{
@@ -56,23 +44,23 @@ export default function AppShell() {
           flexDirection: 'column',
           minWidth: 0,
           minHeight: 0,
-          height: '100%',       // fill the 100vh parent
+          height: '100%',
           overflow: 'hidden',
         }}
       >
         <TopBar />
 
-        {/* Content area — no padding on Viewer route so split-panel fills everything */}
+        {/* Content area */}
         <Box
           sx={{
             flex: 1,
             minHeight: 0,
             display: 'flex',
             flexDirection: 'column',
-            px: isViewer ? 0 : { xs: 1.5, sm: 3 },
-            pt: isViewer ? 0 : 1.5,
-            pb: isViewer ? 0 : 4,
-            overflow: isViewer ? 'hidden' : 'auto',
+            px: isFullWidth ? 0 : { xs: 1.5, sm: 3 },
+            pt: isFullWidth ? 0 : 1.5,
+            pb: isFullWidth ? 0 : 4,
+            overflow: isFullWidth ? 'hidden' : 'auto',
           }}
         >
           <PageTransition>

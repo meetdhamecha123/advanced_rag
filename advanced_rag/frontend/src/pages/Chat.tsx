@@ -1,10 +1,10 @@
 /**
- * Chat Page — full-width RAG chat using the session-based message endpoint.
+ * Chat Page — full-width RAG chat with session-based messaging.
  *
- * Multi-document support:
- *   - Users select multiple documents via checkboxes (DocumentSelector)
- *   - Selected document_ids are sent with each message
- *   - Retrieval is filtered to only selected documents
+ * Architecture (Phase 2):
+ *   - Chat sessions are managed via the ChatPanel in the side panel
+ *   - Document scope is selected via an inline DocumentSelector above the input
+ *   - No sidebar clutter — clean chat-focused layout
  *
  * Send flow:
  *   1. Auto-create a session if none is active
@@ -12,11 +12,15 @@
  *   3. On success, invalidate the history query → messages re-fetch & render
  */
 
-import { useState, useCallback } from 'react';
-import { Box, alpha, Typography } from '@mui/material';
+import { useState, useCallback, useEffect } from 'react';
+import { Box, Typography, Chip, Popover, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
+import {
+  DescriptionOutlined,
+  KeyboardArrowDown,
+} from '@mui/icons-material';
 
 import { useUIStore } from '@/stores/useUIStore';
 import { useCreateSession, SESSIONS_KEY } from '@/hooks/useChatSessions';
@@ -26,6 +30,7 @@ import { chatApi } from '@/api/chat';
 
 import MessageThread from '@/components/chat/MessageThread';
 import ChatInput from '@/components/chat/ChatInput';
+import DocumentSelector from '@/components/chat/DocumentSelector';
 
 export default function Chat() {
   const theme = useTheme();
@@ -36,10 +41,18 @@ export default function Chat() {
   // ── UI State ─────────────────────────────────────────────────────────────────
   const [input, setInput] = useState('');
   const [isSendingMsg, setIsSendingMsg] = useState(false);
+  const [docAnchor, setDocAnchor] = useState<HTMLElement | null>(null);
 
   const activeChatId = useUIStore((s) => s.activeChatId);
   const setActiveChatId = useUIStore((s) => s.setActiveChatId);
   const selectedDocIds = useUIStore((s) => s.selectedDocIds);
+  const setSelectedDocIds = useUIStore((s) => s.setSelectedDocIds);
+  const setActivePanel = useUIStore((s) => s.setActivePanel);
+
+  // ── Auto-open Chat panel on mount ──────────────────────────────────────────
+  useEffect(() => {
+    setActivePanel('chat');
+  }, [setActivePanel]);
 
   // ── Server Data ───────────────────────────────────────────────────────────────
   const { data: historyData } = useChatHistory(activeChatId);
@@ -48,7 +61,6 @@ export default function Chat() {
   const createSession = useCreateSession();
 
   // ── Send Message Mutation ─────────────────────────────────────────────────────
-  // Uses the dedicated session-chat endpoint which saves messages to DB history
   const sendMessage = useMutation({
     mutationFn: ({ sessionId, query }: { sessionId: string; query: string }) =>
       chatApi.sendMessage(sessionId, {
@@ -58,7 +70,6 @@ export default function Chat() {
         use_cache: true,
       }),
     onSuccess: (_response, { sessionId }) => {
-      // Invalidate history so the new user + assistant messages appear
       queryClient.invalidateQueries({ queryKey: historyKey(sessionId) });
       queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
     },
@@ -76,7 +87,6 @@ export default function Chat() {
 
     try {
       if (!activeChatId) {
-        // Auto-create session first, then send
         createSession.mutate(
           {
             title: query.slice(0, 60),
@@ -112,7 +122,7 @@ export default function Chat() {
       sx={{
         display: 'flex',
         flexDirection: 'column',
-        height: 'calc(100vh - 68px)',
+        height: 'calc(100vh - 56px)',
         borderRadius: '8px',
         border: `1px solid ${theme.palette.divider}`,
         bgcolor: isDark
@@ -121,23 +131,69 @@ export default function Chat() {
         overflow: 'hidden',
       }}
     >
-      {/* Selected context strip */}
-      {selectedDocIds.length > 0 && (
-        <Box
-          sx={{
-            px: 2, py: 0.5,
-            borderBottom: `1px solid ${theme.palette.divider}`,
-            bgcolor: isDark ? alpha(theme.palette.primary.main, 0.06) : alpha(theme.palette.primary.main, 0.03),
-            display: 'flex', alignItems: 'center', gap: 1,
-          }}
-        >
-          <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: theme.palette.primary.main, flexShrink: 0 }} />
-          <Typography sx={{ fontSize: '0.68rem', color: theme.palette.primary.main, fontWeight: 500 }}>
-            Searching across {selectedDocIds.length} selected document{selectedDocIds.length !== 1 ? 's' : ''}
-          </Typography>
-        </Box>
-      )}
-      {/* ── Scrollable message area ───────────────────────────────────── */}
+      {/* ── Document scope strip (click to open selector popover) ──── */}
+      <Box
+        onClick={(e) => setDocAnchor(e.currentTarget)}
+        sx={{
+          px: 2, py: 0.65,
+          borderBottom: `1px solid ${theme.palette.divider}`,
+          bgcolor: isDark ? alpha('#fff', 0.015) : alpha(theme.palette.primary.main, 0.015),
+          display: 'flex', alignItems: 'center', gap: 1,
+          cursor: 'pointer',
+          transition: 'background 0.12s',
+          '&:hover': {
+            bgcolor: isDark ? alpha('#fff', 0.03) : alpha(theme.palette.primary.main, 0.035),
+          },
+        }}
+      >
+        <DescriptionOutlined sx={{ fontSize: 14, color: theme.palette.text.disabled }} />
+        <Typography sx={{ fontSize: '0.72rem', color: theme.palette.text.secondary, flex: 1 }}>
+          {selectedDocIds.length === 0
+            ? 'Searching all documents'
+            : `Searching ${selectedDocIds.length} selected document${selectedDocIds.length !== 1 ? 's' : ''}`
+          }
+        </Typography>
+        {selectedDocIds.length > 0 && (
+          <Chip
+            label={`${selectedDocIds.length}`}
+            size="small"
+            color="primary"
+            sx={{ height: 18, fontSize: '0.62rem', fontWeight: 700, '& .MuiChip-label': { px: 0.75 } }}
+          />
+        )}
+        <KeyboardArrowDown sx={{ fontSize: 16, color: theme.palette.text.disabled }} />
+      </Box>
+
+      {/* ── Document selector popover ──── */}
+      <Popover
+        open={Boolean(docAnchor)}
+        anchorEl={docAnchor}
+        onClose={() => setDocAnchor(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+        slotProps={{
+          paper: {
+            sx: {
+              width: 380,
+              maxHeight: 420,
+              bgcolor: isDark ? '#0D1117' : '#fff',
+              border: `1px solid ${theme.palette.divider}`,
+              borderRadius: 2,
+              boxShadow: isDark
+                ? '0 8px 32px rgba(0,0,0,0.6)'
+                : '0 8px 32px rgba(0,0,0,0.12)',
+            },
+          },
+        }}
+      >
+        <DocumentSelector
+          documents={indexedDocs}
+          selectedIds={selectedDocIds}
+          onSelectionChange={setSelectedDocIds}
+        />
+      </Popover>
+
+      {/* ── Scrollable message area ──────────────────────────────────── */}
       <MessageThread
         messages={messages}
         streamingText=""
@@ -146,7 +202,7 @@ export default function Chat() {
         hasSession={!!activeChatId}
       />
 
-      {/* ── Pinned input bar ───────────────────── */}
+      {/* ── Pinned input bar ────────────────────────────────────────── */}
       <ChatInput
         value={input}
         onChange={setInput}

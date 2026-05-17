@@ -1,6 +1,9 @@
 /**
  * MessageThread — scrollable list of chat messages.
- * Handles: empty state, history messages, streaming bubble, "thinking" indicator, auto-scroll.
+ * Handles: empty state, history messages, thinking panel, streaming bubble, auto-scroll.
+ *
+ * NEW: Includes ThinkingPanel above the streaming message to show
+ * real-time agent pipeline steps (like Claude's "Thinking..." UI).
  */
 
 import { useEffect, useRef } from 'react';
@@ -9,6 +12,8 @@ import { useTheme } from '@mui/material/styles';
 import { SmartToy } from '@mui/icons-material';
 import MessageBubble from './MessageBubble';
 import StreamingMessage from './StreamingMessage';
+import ThinkingPanel from './ThinkingPanel';
+import type { ThinkingStep } from './ThinkingPanel';
 import EmptyChat from './EmptyChat';
 import type { ChatMessage } from '@/types/chat';
 
@@ -19,6 +24,10 @@ interface MessageThreadProps {
   /** True while waiting for the backend response (non-streaming) */
   isSending?: boolean;
   hasSession: boolean;
+  /** Real-time thinking steps from the agent pipeline */
+  thinkingSteps?: ThinkingStep[];
+  /** True while agents are still processing (before answer streams) */
+  isThinking?: boolean;
 }
 
 export default function MessageThread({
@@ -27,6 +36,8 @@ export default function MessageThread({
   isStreaming,
   isSending = false,
   hasSession,
+  thinkingSteps = [],
+  isThinking = false,
 }: MessageThreadProps) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
@@ -35,7 +46,7 @@ export default function MessageThread({
   // Auto-scroll to bottom whenever messages change or thinking starts
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streamingText, isStreaming, isSending]);
+  }, [messages, streamingText, isStreaming, isSending, thinkingSteps.length]);
 
   // Show welcome empty state only when no session is active AND no messages
   const showEmpty = !hasSession && messages.length === 0;
@@ -54,8 +65,8 @@ export default function MessageThread({
             />
           ))}
 
-          {/* Live streaming bubble (SSE) */}
-          {isStreaming && (
+          {/* Live streaming bubble with thinking panel (SSE) */}
+          {(isStreaming || isThinking) && (
             <Box sx={{ display: 'flex', gap: 1.5, mb: 3, alignItems: 'flex-start' }}>
               <Avatar
                 sx={{
@@ -80,22 +91,31 @@ export default function MessageThread({
                   border: `1px solid ${theme.palette.divider}`,
                 }}
               >
+                {/* Thinking panel — shows agent steps */}
+                {thinkingSteps.length > 0 && (
+                  <ThinkingPanel
+                    steps={thinkingSteps}
+                    isActive={isThinking}
+                  />
+                )}
+
+                {/* Streaming text or thinking dots */}
                 {streamingText ? (
                   <StreamingMessage text={streamingText} />
-                ) : (
+                ) : isThinking ? (
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <CircularProgress size={14} />
                     <Typography variant="body2" color="text.secondary" sx={{ fontSize: '0.85rem' }}>
-                      Thinking…
+                      Agents working…
                     </Typography>
                   </Box>
-                )}
+                ) : null}
               </Box>
             </Box>
           )}
 
-          {/* "Thinking" indicator for non-streaming sends */}
-          {isSending && !isStreaming && (
+          {/* "Thinking" indicator for non-streaming sends (fallback) */}
+          {isSending && !isStreaming && !isThinking && (
             <Box sx={{ display: 'flex', gap: 1.5, mb: 3, alignItems: 'flex-start' }}>
               <Avatar
                 sx={{
@@ -136,7 +156,7 @@ export default function MessageThread({
           )}
 
           {/* Empty session selected but no messages yet (not sending) */}
-          {hasSession && messages.length === 0 && !isSending && !isStreaming && (
+          {hasSession && messages.length === 0 && !isSending && !isStreaming && !isThinking && (
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', opacity: 0.5 }}>
               <Typography variant="body2" color="text.secondary">
                 Send a message to start the conversation

@@ -55,11 +55,37 @@ async def readiness() -> HealthResponse:
         components["qdrant"] = f"error: {str(e)}"
         overall = "degraded"
 
-    # ── Check Gemini (API key present) ────────────────────────────────────
-    if settings.gemini_api_key:
-        components["gemini"] = "configured"
-    else:
-        components["gemini"] = "warning: GEMINI_API_KEY not set"
+    # ── Check LLM Gateway ──────────────────────────────────────────────────
+    try:
+        from app.llm.gateway import LLMGateway
+        gateway = LLMGateway.get_instance()
+        gw_health = gateway.get_health_status()
+
+        available = gw_health.get("available_keys", 0)
+        total = gw_health.get("total_keys", 0)
+
+        if total == 0:
+            components["llm_gateway"] = "warning: no API keys configured"
+            if overall == "healthy":
+                overall = "degraded"
+        elif available == 0:
+            components["llm_gateway"] = f"unhealthy: 0/{total} keys available"
+            overall = "degraded"
+        else:
+            components["llm_gateway"] = f"ok: {available}/{total} keys available"
+
+        # Report circuit breaker status
+        for pname, pinfo in gw_health.get("providers", {}).items():
+            cb = pinfo.get("circuit_breaker", {})
+            cb_state = cb.get("state", "unknown")
+            if cb_state == "open":
+                components[f"circuit_{pname}"] = f"OPEN (tripped {cb.get('total_trips', 0)}x)"
+            else:
+                components[f"circuit_{pname}"] = cb_state
+
+    except Exception as e:
+        logger.warning(f"LLM Gateway check failed: {e}")
+        components["llm_gateway"] = f"error: {str(e)}"
         if overall == "healthy":
             overall = "degraded"
 

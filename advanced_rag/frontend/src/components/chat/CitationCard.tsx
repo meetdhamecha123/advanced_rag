@@ -1,10 +1,10 @@
 /**
  * CitationCard — expandable source attribution card shown below AI messages.
- * Shows: document name, page number, relevance score, and a text snippet.
+ * Shows: document name, page number, relevance score bar, and a text snippet.
  */
 
 import { useState } from 'react';
-import { Box, Typography, Chip, Collapse, IconButton, alpha } from '@mui/material';
+import { Box, Typography, Chip, Collapse, IconButton, LinearProgress, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { Description, ExpandMore, ExpandLess } from '@mui/icons-material';
 import type { Citation } from '@/types/query';
@@ -31,6 +31,7 @@ export default function CitationCard({ citation, index }: CitationCardProps) {
     theme.palette.warning.main,
     theme.palette.error.main,
   );
+  const pct = Math.round(citation.score * 100);
 
   return (
     <Box
@@ -45,70 +46,38 @@ export default function CitationCard({ citation, index }: CitationCardProps) {
     >
       {/* Header row */}
       <Box
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 1,
-          px: 1.5,
-          py: 1,
-          cursor: 'pointer',
-        }}
+        sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 1.5, py: 1, cursor: 'pointer' }}
         onClick={() => setExpanded((v) => !v)}
       >
         {/* Citation number badge */}
         <Box
           sx={{
-            width: 20,
-            height: 20,
-            borderRadius: '50%',
+            width: 20, height: 20, borderRadius: '50%',
             bgcolor: alpha(color, 0.15),
             border: `1px solid ${alpha(color, 0.4)}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
           }}
         >
-          <Typography sx={{ fontSize: '0.6rem', fontWeight: 700, color }}>
-            {index + 1}
-          </Typography>
+          <Typography sx={{ fontSize: '0.6rem', fontWeight: 700, color }}>{index + 1}</Typography>
         </Box>
 
         <Description sx={{ fontSize: 14, color: theme.palette.text.disabled, flexShrink: 0 }} />
 
         <Typography
           variant="body2"
-          sx={{
-            flexGrow: 1,
-            fontWeight: 600,
-            fontSize: '0.78rem',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
+          sx={{ flexGrow: 1, fontWeight: 600, fontSize: '0.78rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
         >
           {citation.document_name}
         </Typography>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0 }}>
           {citation.page_number != null && (
-            <Chip
-              label={`p.${citation.page_number}`}
-              size="small"
-              sx={{ fontSize: '0.62rem', height: 18, '& .MuiChip-label': { px: 0.75 } }}
-            />
+            <Chip label={`p.${citation.page_number}`} size="small"
+              sx={{ fontSize: '0.62rem', height: 18, '& .MuiChip-label': { px: 0.75 } }} />
           )}
           <Chip
-            label={`${Math.round(citation.score * 100)}%`}
-            size="small"
-            sx={{
-              fontSize: '0.62rem',
-              height: 18,
-              bgcolor: alpha(color, 0.15),
-              color,
-              fontWeight: 700,
-              '& .MuiChip-label': { px: 0.75 },
-            }}
+            label={`${pct}%`} size="small"
+            sx={{ fontSize: '0.62rem', height: 18, bgcolor: alpha(color, 0.15), color, fontWeight: 700, '& .MuiChip-label': { px: 0.75 } }}
           />
           <IconButton size="small" sx={{ p: 0.25 }}>
             {expanded ? <ExpandLess sx={{ fontSize: 14 }} /> : <ExpandMore sx={{ fontSize: 14 }} />}
@@ -116,23 +85,21 @@ export default function CitationCard({ citation, index }: CitationCardProps) {
         </Box>
       </Box>
 
+      {/* Relevance score progress bar */}
+      <LinearProgress
+        variant="determinate"
+        value={pct}
+        sx={{ height: 2, bgcolor: alpha(color, 0.1), '& .MuiLinearProgress-bar': { bgcolor: color } }}
+      />
+
       {/* Expanded snippet */}
       <Collapse in={expanded}>
-        <Box
-          sx={{
-            px: 1.5,
-            pb: 1.5,
-            borderTop: `1px solid ${alpha(color, 0.15)}`,
-            pt: 1,
-          }}
-        >
+        <Box sx={{ px: 1.5, pb: 1.5, borderTop: `1px solid ${alpha(color, 0.15)}`, pt: 1 }}>
           <Typography
             variant="body2"
             color="text.secondary"
             sx={{
-              fontSize: '0.8rem',
-              lineHeight: 1.65,
-              fontStyle: 'italic',
+              fontSize: '0.8rem', lineHeight: 1.65, fontStyle: 'italic',
               '&::before': { content: '"\\201C"' },
               '&::after': { content: '"\\201D"' },
             }}

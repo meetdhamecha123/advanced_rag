@@ -1,8 +1,15 @@
 /**
  * useStreamingChat — SSE streaming hook for the query/stream endpoint.
  *
+ * Handles two SSE event types emitted by the backend:
+ *   - `data: <text>`          → answer token (appended to streamingText)
+ *   - `event: citations`      → JSON payload with citations + confidence
+ *   - `data: [DONE]`          → stream complete
+ *
  * Returns:
  *   streamingText  — live accumulated text while streaming
+ *   streamCitations — citations received via `event: citations` SSE event
+ *   streamMeta     — confidence score + timing received post-stream
  *   isStreaming    — true while tokens are arriving
  *   startStream    — call with QueryRequest to begin streaming
  *   stopStream     — call to abort the in-flight stream
@@ -10,21 +17,44 @@
 
 import { useState, useRef, useCallback } from 'react';
 import { API_BASE } from '@/api/client';
-import type { QueryRequest, RAGResponse } from '@/types/query';
+import type { QueryRequest, RAGResponse, Citation, CitationsSSEEvent, ConfidenceLevel, HallucinationRisk } from '@/types/query';
+
+export interface StreamMeta {
+  retrieval_time_ms: number | null;
+  generation_time_ms: number | null;
+  total_time_ms: number | null;
+  confidence_score: number | null;
+  confidence_level: ConfidenceLevel | null;
+  hallucination_risk: HallucinationRisk | null;
+  confidence_reason: string | null;
+  from_cache: boolean;
+}
 
 interface UseStreamingChatReturn {
   streamingText: string;
+  streamCitations: Citation[];
+  streamMeta: StreamMeta | null;
   isStreaming: boolean;
   streamError: string | null;
   startStream: (req: QueryRequest) => Promise<RAGResponse | null>;
   stopStream: () => void;
+  resetStream: () => void;
 }
 
 export function useStreamingChat(): UseStreamingChatReturn {
   const [streamingText, setStreamingText] = useState('');
+  const [streamCitations, setStreamCitations] = useState<Citation[]>([]);
+  const [streamMeta, setStreamMeta] = useState<StreamMeta | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const resetStream = useCallback(() => {
+    setStreamingText('');
+    setStreamCitations([]);
+    setStreamMeta(null);
+    setStreamError(null);
+  }, []);
 
   const stopStream = useCallback(() => {
     abortRef.current?.abort();
@@ -38,8 +68,7 @@ export function useStreamingChat(): UseStreamingChatReturn {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setStreamingText('');
-      setStreamError(null);
+      resetStream();
       setIsStreaming(true);
 
       try {
@@ -59,31 +88,87 @@ export function useStreamingChat(): UseStreamingChatReturn {
         let accumulated = '';
         let finalResponse: RAGResponse | null = null;
 
+        // SSE parsing state
+        let currentEventType = 'message'; // default SSE event type
+        let buffer = '';
+
         // eslint-disable-next-line no-constant-condition
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
 
-          const text = decoder.decode(value, { stream: true });
-          const lines = text.split('\n');
+          buffer += decoder.decode(value, { stream: true });
 
-          for (const line of lines) {
-            if (!line.startsWith('data: ')) continue;
-            const payload = line.slice(6).trim();
+          // Split on double newline (SSE event boundaries)
+          const events = buffer.split('\n\n');
+          buffer = events.pop() ?? ''; // keep incomplete event in buffer
 
-            if (payload === '[DONE]') break;
+          for (const eventBlock of events) {
+            const lines = eventBlock.split('\n');
+            currentEventType = 'message'; // reset per event
+
+            let dataPayload = '';
+
+            for (const line of lines) {
+              if (line.startsWith('event: ')) {
+                currentEventType = line.slice(7).trim();
+              } else if (line.startsWith('data: ')) {
+                dataPayload = line.slice(6).trim();
+              }
+            }
+
+            if (!dataPayload) continue;
+
+            // ── Handle `event: citations` ──────────────────────────────
+            if (currentEventType === 'citations') {
+              try {
+                const payload = JSON.parse(dataPayload) as CitationsSSEEvent;
+                setStreamCitations(payload.citations ?? []);
+                setStreamMeta({
+                  retrieval_time_ms: payload.retrieval_time_ms ?? null,
+                  generation_time_ms: payload.generation_time_ms ?? null,
+                  total_time_ms: payload.total_time_ms ?? null,
+                  confidence_score: payload.confidence_score ?? null,
+                  confidence_level: payload.confidence_level ?? null,
+                  hallucination_risk: payload.hallucination_risk ?? null,
+                  confidence_reason: payload.confidence_reason ?? null,
+                  from_cache: false,
+                });
+              } catch {
+                // Malformed citations payload — ignore
+              }
+              continue;
+            }
+
+            // ── Handle default `data:` answer tokens ───────────────────
+            if (dataPayload === '[DONE]') break;
 
             // Try to parse as JSON (final metadata event from backend)
-            if (payload.startsWith('{')) {
+            if (dataPayload.startsWith('{')) {
               try {
-                finalResponse = JSON.parse(payload) as RAGResponse;
+                finalResponse = JSON.parse(dataPayload) as RAGResponse;
+                // Also populate citations from final response if not already set
+                if (finalResponse.citations?.length) {
+                  setStreamCitations(finalResponse.citations);
+                }
+                if (finalResponse.confidence_score !== null) {
+                  setStreamMeta({
+                    retrieval_time_ms: finalResponse.retrieval_time_ms,
+                    generation_time_ms: finalResponse.generation_time_ms,
+                    total_time_ms: finalResponse.total_time_ms,
+                    confidence_score: finalResponse.confidence_score,
+                    confidence_level: finalResponse.confidence_level,
+                    hallucination_risk: finalResponse.hallucination_risk,
+                    confidence_reason: finalResponse.confidence_reason,
+                    from_cache: finalResponse.from_cache,
+                  });
+                }
               } catch {
-                // Not JSON — treat as plain text token
-                accumulated += payload;
+                accumulated += dataPayload;
                 setStreamingText(accumulated);
               }
             } else {
-              accumulated += payload;
+              accumulated += dataPayload;
               setStreamingText(accumulated);
             }
           }
@@ -99,8 +184,8 @@ export function useStreamingChat(): UseStreamingChatReturn {
         setIsStreaming(false);
       }
     },
-    [],
+    [resetStream],
   );
 
-  return { streamingText, isStreaming, streamError, startStream, stopStream };
+  return { streamingText, streamCitations, streamMeta, isStreaming, streamError, startStream, stopStream, resetStream };
 }

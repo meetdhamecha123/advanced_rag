@@ -21,6 +21,7 @@ python-dotenv>=1.0.0
 
 # ── LLM ───────────────────────────────────────────────────────
 openai>=1.60.0
+groq>=0.11.0
 
 # ── Vector Store ──────────────────────────────────────────────
 qdrant-client>=1.11.0
@@ -57,3 +58,11 @@ diskcache>=5.6.0
 # ── Utilities ─────────────────────────────────────────────────
 httpx>=0.27.0
 numpy>=1.26.0
+
+# ── LangChain / LangGraph (Phase 1+) ─────────────────────────────────
+langchain>=0.3.0
+langchain-core>=0.3.0
+langgraph>=0.2.0
+langchain-google-genai>=2.0.0
+langchain-groq>=0.2.0
+langchain-openai>=0.2.0

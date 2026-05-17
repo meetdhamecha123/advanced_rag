@@ -31,6 +31,20 @@ export interface ChatMessage {
   generation_time_ms: number | null;
   from_cache: number;
   created_at: string;
+  // Phase 3 confidence fields
+  confidence_score: number | null;
+  confidence_level: 'high' | 'medium' | 'low' | null;
+  hallucination_risk: 'low' | 'medium' | 'high' | null;
+  confidence_reason: string | null;
+  // Phase 5 — agent thinking steps
+  thinking_steps?: Array<{
+    agent: string;
+    step: string;
+    icon: string;
+    elapsed_ms?: number;
+  }> | null;
+  // Phase 5 — follow-up suggestions
+  follow_up_suggestions?: string[] | null;
 }
 
 export interface ChatHistoryResponse {

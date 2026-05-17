@@ -86,6 +86,17 @@ export default function Documents() {
     },
   });
 
+  const batchUploadMutation = useMutation({
+    mutationFn: (files: File[]) => documentsApi.batchUpload(files),
+    onSuccess: (results) => {
+      enqueueSnackbar(`Uploaded ${results.length} files`, { variant: 'success' });
+      queryClient.invalidateQueries({ queryKey: ['documents'] });
+    },
+    onError: (err: Error) => {
+      enqueueSnackbar(`Batch upload failed: ${err.message}`, { variant: 'error' });
+    },
+  });
+
   const deleteMutation = useMutation({
     mutationFn: (id: string) => documentsApi.delete(id),
     onSuccess: () => {
@@ -107,9 +118,14 @@ export default function Documents() {
 
   const onDrop = useCallback(
     (files: File[]) => {
-      files.forEach((f) => uploadMutation.mutate(f));
+      if (files.length === 0) return;
+      if (files.length === 1) {
+        uploadMutation.mutate(files[0]);
+      } else {
+        batchUploadMutation.mutate(files);
+      }
     },
-    [uploadMutation],
+    [uploadMutation, batchUploadMutation],
   );
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
@@ -198,7 +214,7 @@ export default function Documents() {
           <Typography variant="body2" color="text.secondary">
             PDF, DOCX, XLSX, PPTX, DOC, XLS, CSV, TXT, MD, PNG, JPG, TIFF, WEBP — up to 100MB each
           </Typography>
-          {uploadMutation.isPending && (
+          {(uploadMutation.isPending || batchUploadMutation.isPending) && (
             <LinearProgress sx={{ width: '50%', mt: 1.5, borderRadius: 2, height: 4 }} />
           )}
         </CardContent>

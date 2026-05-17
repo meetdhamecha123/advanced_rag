@@ -197,6 +197,52 @@ class IngestionPipeline:
                 f"({total_upserted}/{total_chunks} chunks stored)"
             )
 
+        # ── Step 8: Generate hierarchical summaries (async, best-effort) ────
+        try:
+            from app.agents.strategies.hierarchical_summary import HierarchicalSummarizer
+            summarizer = HierarchicalSummarizer()
+
+            # Build chunk dicts for the summarizer
+            chunk_dicts = [
+                {"content": c.content, "page_number": c.page_number}
+                for c in chunks
+            ]
+
+            summary_data = await summarizer.summarize_document(
+                document_id=document_id,
+                document_name=filename,
+                chunks=chunk_dicts,
+                total_pages=pages_stored,
+            )
+            logger.info(
+                f"📊 Hierarchical summaries generated: "
+                f"{summary_data.total_sections} sections"
+            )
+        except Exception as e:
+            logger.warning(f"Hierarchical summarization failed (non-fatal): {e}")
+
+        # ── Step 9: Extract knowledge graph (async, best-effort) ──────────
+        try:
+            from app.agents.strategies.knowledge_graph import KnowledgeGraphExtractor
+            kg_extractor = KnowledgeGraphExtractor()
+
+            chunk_dicts = [
+                {"content": c.content, "page_number": c.page_number}
+                for c in chunks
+            ]
+
+            kg = await kg_extractor.extract_from_document(
+                document_id=document_id,
+                document_name=filename,
+                chunks=chunk_dicts,
+            )
+            logger.info(
+                f"🕸️ Knowledge graph: {len(kg.entities)} entities, "
+                f"{len(kg.relationships)} relationships"
+            )
+        except Exception as e:
+            logger.warning(f"Knowledge graph extraction failed (non-fatal): {e}")
+
         result = {
             "document_id": document_id,
             "chunks": total_chunks,
@@ -213,9 +259,23 @@ class IngestionPipeline:
         return result
 
     async def delete_document(self, document_id: str) -> dict:
-        """Remove a document from all stores (Qdrant + PageIndex)."""
+        """Remove a document from all stores (Qdrant + PageIndex + Summaries + KG)."""
         deleted_vectors = await self.qdrant_manager.delete_by_document(document_id)
         deleted_pages = self.page_indexer.delete_document(document_id)
+
+        # Clean up hierarchical summaries
+        try:
+            from app.agents.strategies.hierarchical_summary import HierarchicalSummarizer
+            HierarchicalSummarizer().delete_summary(document_id)
+        except Exception:
+            pass
+
+        # Clean up knowledge graph
+        try:
+            from app.agents.strategies.knowledge_graph import KnowledgeGraphExtractor
+            KnowledgeGraphExtractor().delete_graph(document_id)
+        except Exception:
+            pass
 
         return {
             "document_id": document_id,

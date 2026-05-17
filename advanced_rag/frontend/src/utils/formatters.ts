@@ -11,9 +11,18 @@ export function formatFileSize(bytes: number): string {
 
 /**
  * Format ISO date string to relative or absolute display.
+ * Backend sends UTC timestamps (sometimes without trailing 'Z').
+ * We normalize by appending 'Z' if no timezone indicator is present,
+ * so JavaScript always interprets the string as UTC.
  */
 export function formatDate(iso: string): string {
-  const d = new Date(iso);
+  // Ensure the timestamp is treated as UTC
+  let normalized = iso;
+  if (!iso.endsWith('Z') && !iso.includes('+') && !/\d{2}:\d{2}$/.test(iso.slice(-5))) {
+    normalized = iso + 'Z';
+  }
+
+  const d = new Date(normalized);
   const now = new Date();
   const diffMs = now.getTime() - d.getTime();
   const diffMin = Math.floor(diffMs / 60_000);

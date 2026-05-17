@@ -772,6 +772,13 @@ async def delete_document(
     except Exception as e:
         logger.warning(f"Cache invalidation error: {e}")
 
+    # Evict from warm cache
+    try:
+        from app.cache.warm_cache import DocumentWarmCache
+        DocumentWarmCache().evict(document_id)
+    except Exception:
+        pass
+
     # Remove from DB
     await db.delete(doc)
     await db.commit()
@@ -785,6 +792,59 @@ async def delete_document(
     logger.info(f"🗑️  Deleted: {doc.name} [{document_id[:8]}]")
 
     return DocumentDeleteResponse(document_id=document_id)
+
+
+# ── Document Pre-Warming ──────────────────────────────────────────────────────
+
+@router.post(
+    "/{document_id}/warm",
+    summary="Pre-warm document for fast retrieval",
+    description=(
+        "Pre-loads all chunks for a document into memory cache. "
+        "Call this when the user selects a document — subsequent queries "
+        "will use fast in-memory search (~10ms) instead of Qdrant (~1000ms). "
+        "Cache auto-expires after 30 minutes of inactivity."
+    ),
+)
+async def warm_document(document_id: str, db: AsyncSession = Depends(get_db)):
+    """
+    Pre-warm a document's chunks into the in-memory warm cache.
+
+    This is called by the frontend when a user selects a document
+    for chatting. It pre-fetches all chunks from Qdrant and
+    pre-computes embeddings so queries are near-instant.
+    """
+    # Verify document exists and is indexed
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    if doc.status != DocumentStatus.INDEXED:
+        return {
+            "status": "not_ready",
+            "document_id": document_id,
+            "message": f"Document is {doc.status}, cannot warm yet.",
+        }
+
+    # Warm the document
+    from app.cache.warm_cache import DocumentWarmCache
+    cache = DocumentWarmCache()
+    warm_result = await cache.warm(document_id)
+
+    return warm_result
+
+
+@router.get(
+    "/warm/status",
+    summary="Get warm cache status",
+    description="Returns which documents are currently warmed in memory.",
+)
+async def warm_cache_status():
+    """Get the current warm cache status."""
+    from app.cache.warm_cache import DocumentWarmCache
+    return DocumentWarmCache().stats()
 
 
 @router.delete(

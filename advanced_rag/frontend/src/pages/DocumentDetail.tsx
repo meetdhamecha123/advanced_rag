@@ -32,6 +32,7 @@ import { documentsApi } from '@/api/documents';
 import { getMimeInfo } from '@/utils/mimeIcons';
 import { formatFileSize, formatDate } from '@/utils/formatters';
 import { useTheme, type Theme } from '@mui/material/styles';
+import { useDocumentAnalytics } from '@/hooks/useAnalytics';
 import DocumentViewer from '@/components/viewer/DocumentViewer';
 
 const STATUS_CONFIG: Record<string, { color: string; icon: typeof CheckCircleOutlined; label: string }> = {
@@ -91,6 +92,58 @@ function PageList({
           </Box>
         </Box>
       ))}
+    </Box>
+  );
+}
+
+// ── Usage Analytics sub-component ─────────────────────────────────────────────
+function UsageAnalytics({
+  documentId,
+  theme,
+  isDark,
+  dividerColor,
+}: {
+  documentId: string;
+  theme: Theme;
+  isDark: boolean;
+  dividerColor: string;
+}) {
+  const { data: analytics, isLoading } = useDocumentAnalytics(documentId);
+
+  if (isLoading) return <LoadingSkeleton rows={1} height={48} />;
+  if (!analytics) return null;
+
+  const items = [
+    { label: 'Chat Sessions', value: analytics.chat_sessions_using },
+    { label: 'Total Queries', value: analytics.total_queries },
+  ];
+
+  return (
+    <Box sx={{ mb: 3 }}>
+      <Typography sx={{ fontSize: '0.72rem', fontWeight: 700, color: theme.palette.text.disabled, textTransform: 'uppercase', letterSpacing: '0.07em', mb: 1 }}>
+        Usage Analytics
+      </Typography>
+      <Box sx={{ display: 'flex', gap: 1.5 }}>
+        {items.map((item) => (
+          <Box
+            key={item.label}
+            sx={{
+              flex: 1,
+              px: 2, py: 1.5,
+              borderRadius: '8px',
+              border: `1px solid ${dividerColor}`,
+              bgcolor: isDark ? alpha('#fff', 0.02) : alpha('#000', 0.01),
+            }}
+          >
+            <Typography sx={{ fontSize: '0.6rem', fontWeight: 600, color: theme.palette.text.disabled, textTransform: 'uppercase', letterSpacing: '0.07em', mb: 0.5 }}>
+              {item.label}
+            </Typography>
+            <Typography sx={{ fontSize: '1.1rem', fontWeight: 700, color: theme.palette.text.primary }}>
+              {item.value}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
     </Box>
   );
 }
@@ -251,6 +304,11 @@ export default function DocumentDetail() {
           <ErrorOutlined sx={{ fontSize: 16, color: theme.palette.error.main, flexShrink: 0 }} />
           <Typography sx={{ fontSize: '0.8rem', color: theme.palette.error.main }}>{doc.error_message}</Typography>
         </Box>
+      )}
+
+      {/* ── Usage Analytics ── */}
+      {doc.status === 'indexed' && (
+        <UsageAnalytics documentId={doc.id} theme={theme} isDark={isDark} dividerColor={dividerColor} />
       )}
 
       {/* ── Extracted Text ── */}

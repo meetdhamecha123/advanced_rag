@@ -19,6 +19,9 @@ export interface Citation {
   text_snippet: string;
 }
 
+export type ConfidenceLevel = 'high' | 'medium' | 'low';
+export type HallucinationRisk = 'low' | 'medium' | 'high';
+
 export interface RAGResponse {
   answer: string;
   citations: Citation[];
@@ -32,4 +35,35 @@ export interface RAGResponse {
   total_time_ms: number | null;
   reasoning_trace: string[] | null;
   sub_queries: string[] | null;
+  // Phase 3 confidence scoring
+  confidence_score: number | null;
+  confidence_level: ConfidenceLevel | null;
+  hallucination_risk: HallucinationRisk | null;
+  confidence_reason: string | null;
+  // Phase 5 — agent thinking steps
+  thinking_steps?: Array<{
+    agent: string;
+    step: string;
+    icon: string;
+    elapsed_ms?: number;
+  }> | null;
 }
+
+/** Emitted by the backend as `event: citations` SSE event */
+export interface CitationsSSEEvent {
+  citations: Citation[];
+  retrieval_time_ms?: number | null;
+  generation_time_ms?: number | null;
+  total_time_ms?: number | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | null;
+  hallucination_risk?: HallucinationRisk | null;
+  confidence_reason?: string | null;
+  thinking_steps?: Array<{
+    agent: string;
+    step: string;
+    icon: string;
+    elapsed_ms?: number;
+  }> | null;
+}
+

@@ -2,24 +2,30 @@
  * useKeyboardShortcuts — global keyboard shortcut handler.
  *
  * Shortcuts:
- *   Ctrl+B  → Toggle sidebar
+ *   Ctrl+B  → Toggle side panel
  *   Ctrl+N  → Navigate to /chat (new chat)
  *   Ctrl+D  → Navigate to /documents
  *   Ctrl+,  → Navigate to /settings
- *   ?       → Print shortcut help to console (dev only)
  */
 
 import { useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useUIStore } from '@/stores/useUIStore';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { useUIStore, type PanelId } from '@/stores/useUIStore';
+
+const ROUTE_TO_PANEL: Record<string, PanelId> = {
+  chat: 'chat',
+  documents: 'documents',
+  viewer: 'viewer',
+};
 
 export function useKeyboardShortcuts() {
   const navigate = useNavigate();
-  const toggleSidebar = useUIStore((s) => s.toggleSidebar);
+  const location = useLocation();
+  const togglePanel = useUIStore((s) => s.togglePanel);
+  const activePanelId = useUIStore((s) => s.activePanelId);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      // Ignore if focus is inside an input / textarea / contenteditable
       const target = e.target as HTMLElement;
       if (
         target.tagName === 'INPUT' ||
@@ -33,7 +39,10 @@ export function useKeyboardShortcuts() {
 
       if (ctrl && e.key === 'b') {
         e.preventDefault();
-        toggleSidebar();
+        // Toggle panel for current route, or fallback to chat
+        const basePath = location.pathname.split('/')[1] || '';
+        const panelId = ROUTE_TO_PANEL[basePath] ?? activePanelId ?? 'chat';
+        togglePanel(panelId);
       } else if (ctrl && e.key === 'n') {
         e.preventDefault();
         navigate('/chat');
@@ -48,5 +57,6 @@ export function useKeyboardShortcuts() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [navigate, toggleSidebar]);
+  }, [navigate, location.pathname, togglePanel, activePanelId]);
 }
+

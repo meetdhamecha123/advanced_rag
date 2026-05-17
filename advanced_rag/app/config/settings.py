@@ -40,13 +40,58 @@ class Settings(BaseSettings):
     auth_excluded_paths: list[str] = ["/api/v1/health", "/api/v1/health/ready", "/docs", "/redoc", "/openapi.json"]
 
     # ── LLM (OpenAI SDK → Gemini base URL) ────────────────────────────────
-    gemini_api_key: str = Field(default="", description="Gemini API key")
+    gemini_api_key: str = Field(default="", description="Gemini API key (legacy single key)")
+    gemini_api_key1: str = Field(default="", description="Gemini API key #1")
+    gemini_api_key2: str = Field(default="", description="Gemini API key #2")
+    gemini_api_key3: str = Field(default="", description="Gemini API key #3")
+    gemini_api_key4: str = Field(default="", description="Gemini API key #4")
+    gemini_api_key5: str = Field(default="", description="Gemini API key #5")
+    gemini_api_key6: str = Field(default="", description="Gemini API key #6")
+    gemini_api_key7: str = Field(default="", description="Gemini API key #7")
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-2.0-flash"
     gemini_temperature: float = 0.3
-    gemini_max_tokens: int = 4096
-    gemini_timeout: int = 60
+    gemini_max_tokens: int = 1024
+    gemini_timeout: int = 30
     gemini_max_retries: int = 3
+
+    # ── Groq LLM ─────────────────────────────────────────────────────────
+    groq_api_key1: str = Field(default="", description="Groq API key #1")
+    groq_api_key2: str = Field(default="", description="Groq API key #2")
+    groq_api_key3: str = Field(default="", description="Groq API key #3")
+    groq_api_key4: str = Field(default="", description="Groq API key #4")
+    groq_api_key5: str = Field(default="", description="Groq API key #5")
+    groq_api_key6: str = Field(default="", description="Groq API key #6")
+    groq_api_key7: str = Field(default="", description="Groq API key #7")
+    groq_model: str = "llama-3.1-8b-instant"
+
+    # ── OpenRouter LLM ────────────────────────────────────────────────────
+    openrouter_api_key1: str = Field(default="", description="OpenRouter API key #1")
+    openrouter_api_key2: str = Field(default="", description="OpenRouter API key #2")
+    openrouter_api_key3: str = Field(default="", description="OpenRouter API key #3")
+    openrouter_api_key4: str = Field(default="", description="OpenRouter API key #4")
+    openrouter_api_key5: str = Field(default="", description="OpenRouter API key #5")
+    openrouter_api_key6: str = Field(default="", description="OpenRouter API key #6")
+    openrouter_api_key7: str = Field(default="", description="OpenRouter API key #7")
+    openrouter_model: str = "google/gemma-3-12b-it:free"
+
+    # ── OpenCode Zen LLM (free models via OpenAI-compatible API) ──────────
+    opencode_api_key: str = Field(default="", description="OpenCode Zen API key")
+    opencode_base_url: str = "https://opencode.ai/zen/v1"
+    opencode_model: str = "deepseek-v4-flash-free"
+
+
+    # ── LLM Gateway ───────────────────────────────────────────────────────
+    llm_provider_priority: str = "groq,gemini,openrouter,opencode"   # Groq first — fastest
+    llm_key_cooldown_seconds: int = 60
+    llm_max_retries_per_request: int = 3
+
+    # ── Quality Strategies ────────────────────────────────────────────────
+    moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
+    moa_min_providers: int = 2         # Min providers needed to activate MoA
+    moa_max_providers: int = 3         # Max providers to query in parallel
+    self_reflection_enabled: bool = True  # Self-critique and rewrite loop
+    quality_strategies_query_types: str = "analytical,multi_hop,summary"  # Query types that use strategies
 
     # Qdrant connection — local file (dev) or remote server (Docker/prod)
     qdrant_host: Optional[str] = None        # Set to 'qdrant' in Docker

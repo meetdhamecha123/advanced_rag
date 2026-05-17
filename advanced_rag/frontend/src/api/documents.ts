@@ -31,6 +31,16 @@ export const documentsApi = {
     return data;
   },
 
+  batchUpload: async (files: File[]) => {
+    const form = new FormData();
+    files.forEach((f) => form.append('files', f));
+    const { data } = await client.post<DocumentUploadResponse[]>('/documents/batch', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 600_000,
+    });
+    return data;
+  },
+
   delete: async (id: string) => {
     const { data } = await client.delete<DocumentDeleteResponse>(`/documents/${id}`);
     return data;
@@ -63,6 +73,18 @@ export const documentsApi = {
     const { data } = await client.delete('/documents/all/purge', {
       params: { confirm: true },
     });
+    return data;
+  },
+
+  /** Pre-warm a document's chunks into memory for fast retrieval */
+  warm: async (id: string) => {
+    const { data } = await client.post(`/documents/${id}/warm`);
+    return data;
+  },
+
+  /** Get warm cache status */
+  warmStatus: async () => {
+    const { data } = await client.get('/documents/warm/status');
     return data;
   },
 };
