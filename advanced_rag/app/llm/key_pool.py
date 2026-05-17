@@ -67,6 +67,25 @@ class ProviderPool:
         """Total keys in this pool."""
         return len(self.keys)
 
+    def get_available_key(self) -> Optional["KeyState"]:
+        """
+        Get the next available key from this specific provider (for task routing).
+
+        Used by the gateway's preferred-provider logic to pull a key from a
+        chosen provider instead of going through global round-robin.
+
+        Returns:
+            A KeyState if an available key exists, otherwise None.
+        """
+        for _ in range(self.total_count):
+            key_state = self.keys[self._index]
+            self._index = (self._index + 1) % self.total_count
+            if key_state.is_available:
+                key_state.last_used = time.time()
+                key_state.total_requests += 1
+                return key_state
+        return None
+
 
 class KeyPool:
     """

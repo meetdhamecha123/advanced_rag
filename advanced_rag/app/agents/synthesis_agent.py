@@ -50,6 +50,7 @@ class SynthesisAgent(BaseAgent):
             answer = await self._llm_call(
                 prompt=user_prompt,
                 system_instruction=_SYSTEM_PROMPT,
+                task_type="synthesize",
             )
 
             # Strip any [Source N] or [Source N, p.X] markers the LLM still emits

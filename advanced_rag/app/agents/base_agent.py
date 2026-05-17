@@ -147,14 +147,26 @@ class BaseAgent(ABC):
         self,
         prompt: str,
         system_instruction: Optional[str] = None,
+        task_type: Optional[str] = None,
     ) -> str:
         """
         Convenience method for making LLM calls through the gateway.
 
         All agents should use this instead of creating their own clients.
-        The gateway handles key rotation and provider failover automatically.
+        The gateway handles key rotation, provider failover, and
+        task-based model routing automatically.
+
+        Args:
+            prompt: The prompt to send.
+            system_instruction: Optional system message.
+            task_type: Optional task category for model routing.
+                       One of: "classify", "synthesize", "code", "reason", "general".
         """
+        from app.llm.task_router import TaskType
+        tt = TaskType(task_type) if task_type else None
+
         return await self._gateway.generate(
             prompt=prompt,
             system_instruction=system_instruction,
+            task_type=tt,
         )

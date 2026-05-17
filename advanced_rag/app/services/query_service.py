@@ -13,7 +13,7 @@ from typing import Optional, AsyncIterator
 
 from loguru import logger
 
-from app.agents.orchestrator import Orchestrator
+from app.graph.rag_graph import RAGGraphRunner
 from app.agents.agent_context import AgentContext
 from app.cache.semantic_cache import SemanticCache
 from app.api.v1.schemas.response import RAGResponse, Citation
@@ -31,7 +31,7 @@ class QueryService:
     """
 
     def __init__(self):
-        self.orchestrator = Orchestrator()
+        self.orchestrator = RAGGraphRunner()
         self.cache = SemanticCache()
 
     async def _check_documents_processing(
@@ -171,7 +171,7 @@ class QueryService:
         # ── Step 4: Convert AgentContext → RAGResponse ────────────────────
         response = self._context_to_response(context, query, document_ids)
 
-        # ── Step 5: Store in cache ────────────────────────────────────────
+        # ── Step 5: Store in cache  ────────────────────────────────────────
         if use_cache and response.answer:
             try:
                 await self.cache.store(query, cache_doc_key, response)

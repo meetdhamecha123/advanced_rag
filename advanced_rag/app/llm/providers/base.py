@@ -8,7 +8,7 @@ failover across different LLM backends.
 
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Optional, AsyncIterator
+from typing import Optional, AsyncIterator, AsyncGenerator
 from dataclasses import dataclass
 
 
@@ -80,7 +80,7 @@ class LLMProvider(ABC):
         system_instruction: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str, None]:
         """
         Stream a response from the LLM chunk by chunk.
 

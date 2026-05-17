@@ -30,6 +30,7 @@ from app.llm.providers.groq import GroqProvider
 from app.llm.providers.openrouter import OpenRouterProvider
 from app.llm.providers.opencode import OpenCodeProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
+from app.llm.task_router import TaskType, resolve_model
 from app.llm.metrics import MetricsCollector
 from app.core.exceptions import LLMError, LLMRateLimitError
 
@@ -175,30 +176,94 @@ class LLMGateway:
         system_instruction: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        task_type: Optional[TaskType] = None,
     ) -> str:
         """
         Generate a response using the next available LLM key/provider.
-
-        Automatically retries with different keys on rate-limit errors.
-
+        If task_type is provided, tries preferred providers first,
+        then falls back to round-robin across all providers.
         Args:
             prompt: User prompt / full prompt with context.
             system_instruction: Optional system message.
             temperature: Override temperature (uses provider default if None).
             max_tokens: Override max tokens (uses provider default if None).
-
+            task_type: Optional task category for model routing.
         Returns:
             Generated text string.
-
         Raises:
             LLMError: If all retries are exhausted.
         """
         max_retries = getattr(self.settings, "llm_max_retries_per_request", 5)
         temp = temperature if temperature is not None else self.settings.gemini_temperature
         tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
-
         last_error = None
 
+        # ── Phase 1: Try preferred providers for this task type ────────────
+        preferences = resolve_model(task_type)
+        for pref in preferences:
+            try:
+                pool = self._key_pool._pools.get(pref.provider)
+                if not pool or not pool.has_available_keys:
+                    continue
+
+                breaker = self._breakers.get(pref.provider)
+                if breaker and not breaker.is_allowed:
+                    continue
+
+                # Get a key from the preferred provider
+                key_state = pool.get_available_key()
+                if not key_state:
+                    continue
+
+                provider = self._providers[pref.provider]
+                self._metrics.record_request(pref.provider.value)
+
+                import time as _time
+                t0 = _time.perf_counter()
+
+                response = await provider.generate(
+                    api_key=key_state.key,
+                    prompt=prompt,
+                    model=pref.model,
+                    system_instruction=system_instruction,
+                    temperature=temp,
+                    max_tokens=tokens,
+                )
+
+                latency_ms = (_time.perf_counter() - t0) * 1000
+                await self._key_pool.report_success(pref.provider, key_state.key)
+                self._metrics.record_success(pref.provider.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+
+                logger.debug(
+                    f"✅ LLM response via {pref.provider.value} "
+                    f"[task={task_type.value if task_type else 'none'}] "
+                    f"(preferred, {latency_ms:.0f}ms)"
+                )
+                return response.content
+
+            except LLMRateLimitError:
+                logger.warning(
+                    f"🔄 Rate limit on preferred {pref.provider.value} — trying next"
+                )
+                await self._key_pool.report_rate_limit(pref.provider, key_state.key)
+                self._metrics.record_rate_limit(pref.provider.value)
+                if breaker:
+                    breaker.record_failure()
+                last_error = LLMRateLimitError()
+
+            except (LLMError, Exception) as e:
+                logger.debug(
+                    f"⚠️ Preferred {pref.provider.value} failed: {str(e)[:80]}"
+                )
+                if 'key_state' in locals():
+                    await self._key_pool.report_error(pref.provider, key_state.key)
+                last_error = e if isinstance(e, LLMError) else LLMError(
+                    message=f"LLM generation failed: {str(e)}", detail=str(e)
+                )
+
+        # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
             try:
                 provider_type, api_key, model = await self._key_pool.get_next_key()
@@ -282,6 +347,7 @@ class LLMGateway:
         system_instruction: Optional[str] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
+        task_type: Optional[TaskType] = None,
     ) -> AsyncIterator[str]:
         """
         Stream a response using the next available LLM key/provider.

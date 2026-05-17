@@ -4,7 +4,7 @@ OpenCode Zen provides free LLM models (MiniMax, DeepSeek, Nemotron)
 via an OpenAI-compatible API endpoint.
 """
 
-from typing import Optional, AsyncIterator
+from typing import Optional, AsyncIterator, AsyncGenerator
 
 from loguru import logger
 
@@ -76,6 +76,40 @@ class OpenCodeProvider(LLMProvider):
             raise
         except Exception as e:
             self._handle_error(e)
+
+    async def generate_stream(
+        self,
+        api_key: str,
+        prompt: str,
+        model: str,
+        system_instruction: Optional[str] = None,
+        temperature: float = 0.3,
+        max_tokens: int = 4096,
+    ) -> AsyncGenerator[str, None]:
+        """Stream a response via OpenCode Zen API."""
+        client = self._get_client(api_key)
+        messages = []
+        if system_instruction:
+            messages.append({"role": "system", "content": system_instruction})
+        messages.append({"role": "user", "content": prompt})
+        try:
+            stream = await client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                stream=True,
+            )
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
+        except Exception as e:
+            logger.error(f"OpenCode Zen streaming failed: {e}")
+            self._handle_error(e)
+
+    def validate_key(self, api_key: str) -> bool:
+        """Check if key looks like a valid OpenCode Zen API key."""
+        return bool(api_key and api_key.startswith("sk-") and len(api_key) > 20)
 
     @staticmethod
     def _handle_error(e: Exception) -> None:
