@@ -242,9 +242,11 @@ export default function Workspace() {
   // React to citation-driven page scrolling
   useEffect(() => {
     if (scrollToPage && activeDocument) {
-      setPdfPage(scrollToPage);
-      setIframeKey((k) => k + 1); // Force iframe reload with new page
-      setScrollToPage(null); // Clear after consuming
+      queueMicrotask(() => {
+        setPdfPage(scrollToPage);
+        setIframeKey((k) => k + 1); // Force iframe reload with new page
+        setScrollToPage(null); // Clear after consuming
+      });
     }
   }, [scrollToPage, activeDocument, setScrollToPage]);
 

@@ -5,7 +5,7 @@
  * Slides in/out with a smooth animation.
  */
 
-import { Box, alpha } from '@mui/material';
+import { Box } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useUIStore } from '@/stores/useUIStore';
 import ChatPanel from '@/components/panels/ChatPanel';

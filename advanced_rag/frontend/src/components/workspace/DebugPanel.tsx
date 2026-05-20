@@ -13,7 +13,6 @@ import {
   DataObject,
   Close,
 } from '@mui/icons-material';
-import { useWorkspaceStore } from '@/stores/useWorkspaceStore';
 import type { Citation } from '@/types/query';
 
 interface DebugPanelProps {

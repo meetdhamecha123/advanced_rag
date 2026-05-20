@@ -3,7 +3,7 @@
  * Shows: upload shortcut + document list with status badges.
  */
 
-import { Box, Typography, Button, Chip, alpha } from '@mui/material';
+import { Box, Typography, Button, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
   CloudUploadOutlined,

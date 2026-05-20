@@ -17,7 +17,6 @@ import {
 import {
   Description,
   AccountTree,
-  Bolt,
   FiberManualRecord,
   Refresh,
   ArrowForward,

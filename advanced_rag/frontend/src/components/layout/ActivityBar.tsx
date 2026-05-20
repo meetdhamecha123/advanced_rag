@@ -17,6 +17,7 @@ import {
   AutoAwesome as LogoIcon,
   WorkspacesRounded as WorkspaceIcon,
   MonitorHeartRounded as MonitorIcon,
+  StorageRounded as DatabaseIcon,
   DarkMode,
   LightMode,
 } from '@mui/icons-material';
@@ -40,6 +41,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'documents',  path: '/documents',   label: 'Documents',   icon: DocsIcon,       panelId: null },
   { id: 'viewer',     path: '/viewer',      label: 'Viewer',      icon: ViewerIcon,     panelId: null },
   { id: 'monitoring', path: '/monitoring',  label: 'Monitoring',  icon: MonitorIcon,    panelId: null },
+  { id: 'database',   path: '/database',    label: 'Database',    icon: DatabaseIcon,   panelId: null },
 ];
 
 export { ACTIVITY_BAR_WIDTH };

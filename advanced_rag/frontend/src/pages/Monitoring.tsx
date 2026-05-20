@@ -5,7 +5,6 @@
  * Auto-refreshes every 5 seconds for near-real-time data.
  */
 
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Box, Typography, Chip, alpha, LinearProgress, Tooltip,
@@ -22,14 +21,11 @@ import {
   WarningAmber,
   ElectricBoltRounded,
   TimerRounded,
-  TrendingUpRounded,
   ShieldRounded,
   CloudQueueRounded,
 } from '@mui/icons-material';
 import {
   monitoringApi,
-  type MetricsResponse,
-  type LLMHealthResponse,
   type ProviderHealth,
   type ProviderMetrics,
 } from '@/api/monitoring';

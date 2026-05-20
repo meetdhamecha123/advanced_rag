@@ -1,0 +1,186 @@
+/**
+ * database.ts — API client for /api/v1/db/* endpoints (Phase 4 backend)
+ */
+
+import { API_BASE } from './client';
+
+export interface ConnectionCreateRequest {
+  name: string;
+  connector_type: string;
+  file_path?: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  password?: string;
+  ssl?: boolean;
+}
+
+export interface ConnectionResponse {
+  id: string;
+  name: string;
+  connector_type: string;
+  created_at: string;
+  file_path?: string;
+  host?: string;
+  port?: number;
+  database?: string;
+  username?: string;
+  ssl: boolean;
+  is_active: boolean;
+}
+
+export interface ColumnSchema {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  is_primary_key: boolean;
+  default_value?: string;
+  foreign_key?: string;
+}
+
+export interface TableSchema {
+  name: string;
+  columns: ColumnSchema[];
+  row_count?: number;
+}
+
+export interface SchemaResponse {
+  connection_id: string;
+  database_name?: string;
+  connector_type?: string;
+  tables: TableSchema[];
+}
+
+export interface QueryResultResponse {
+  columns: string[];
+  rows: unknown[][];
+  row_count: number;
+  total_rows?: number;
+  execution_time_ms: number;
+  query: string;
+  page: number;
+  page_size: number;
+}
+
+async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export const databaseApi = {
+  listConnections: () =>
+    apiFetch<{ connections: ConnectionResponse[]; total: number }>('/db/connections'),
+
+  createConnection: (req: ConnectionCreateRequest) =>
+    apiFetch<ConnectionResponse>('/db/connections', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  testConnection: (id: string) =>
+    apiFetch<{ success: boolean; message: string }>(`/db/connections/${id}/test`, {
+      method: 'POST',
+    }),
+
+  deleteConnection: (id: string) =>
+    apiFetch<{ message: string }>(`/db/connections/${id}`, { method: 'DELETE' }),
+
+  getSchema: (id: string) =>
+    apiFetch<SchemaResponse>(`/db/connections/${id}/schema`),
+
+  getTableData: (
+    id: string,
+    table: string,
+    params: { page?: number; page_size?: number; sort_column?: string; sort_order?: string; filter_expr?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.page) qs.set('page', String(params.page));
+    if (params.page_size) qs.set('page_size', String(params.page_size));
+    if (params.sort_column) qs.set('sort_column', params.sort_column);
+    if (params.sort_order) qs.set('sort_order', params.sort_order);
+    if (params.filter_expr) qs.set('filter_expr', params.filter_expr);
+    return apiFetch<QueryResultResponse>(`/db/connections/${id}/tables/${table}/data?${qs}`);
+  },
+
+  executeQuery: (req: { connection_id: string; query: string; page?: number; page_size?: number }) =>
+    apiFetch<QueryResultResponse>('/db/query', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+
+  uploadFile: async (file: File, name?: string): Promise<{
+    connection_id: string; name: string; connector_type: string;
+    tables: TableSchema[]; message: string;
+  }> => {
+    const form = new FormData();
+    form.append('file', file);
+    if (name) form.append('name', name);
+    const res = await fetch(`${API_BASE}/db/upload`, { method: 'POST', body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  /** Stream NL-to-SQL query via SSE. Returns a ReadableStream of parsed events. */
+  nlQueryStream: async (
+    question: string,
+    connectionIds: string[],
+    onEvent: (event: { type: string; data: unknown }) => void,
+  ): Promise<void> => {
+    const res = await fetch(`${API_BASE}/db/nl-query/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question, connection_ids: connectionIds }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('No response body');
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          try {
+            const event = JSON.parse(line.slice(6));
+            onEvent(event);
+          } catch { /* skip malformed */ }
+        }
+      }
+    }
+  },
+
+  /** Non-streaming NL-to-SQL query. */
+  nlQuery: (question: string, connectionIds: string[]) =>
+    apiFetch<{
+      answer: string;
+      sql: string;
+      results: { columns: string[]; rows: unknown[][]; row_count: number };
+      thinking_steps: { agent: string; step: string; icon: string }[];
+      execution_time_ms: number;
+    }>('/db/nl-query', {
+      method: 'POST',
+      body: JSON.stringify({ question, connection_ids: connectionIds }),
+    }),
+};

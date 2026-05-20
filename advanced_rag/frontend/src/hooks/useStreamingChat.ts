@@ -92,7 +92,6 @@ export function useStreamingChat(): UseStreamingChatReturn {
         let currentEventType = 'message'; // default SSE event type
         let buffer = '';
 
-        // eslint-disable-next-line no-constant-condition
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -143,10 +142,36 @@ export function useStreamingChat(): UseStreamingChatReturn {
             // ── Handle default `data:` answer tokens ───────────────────
             if (dataPayload === '[DONE]') break;
 
-            // Try to parse as JSON (final metadata event from backend)
+            if (currentEventType === 'done') {
+              try {
+                const payload = JSON.parse(dataPayload);
+                setStreamCitations(payload.citations ?? []);
+                setStreamMeta({
+                  retrieval_time_ms: payload.retrieval_time_ms ?? null,
+                  generation_time_ms: payload.generation_time_ms ?? null,
+                  total_time_ms: payload.total_time_ms ?? null,
+                  confidence_score: payload.confidence_score ?? null,
+                  confidence_level: payload.confidence_level ?? null,
+                  hallucination_risk: payload.hallucination_risk ?? null,
+                  confidence_reason: payload.confidence_reason ?? null,
+                  from_cache: false,
+                });
+              } catch {
+                // Ignore malformed done payloads
+              }
+              continue;
+            }
+
+            // Try to parse as JSON (text chunks or final metadata)
             if (dataPayload.startsWith('{')) {
               try {
-                finalResponse = JSON.parse(dataPayload) as RAGResponse;
+                const parsed = JSON.parse(dataPayload) as Partial<RAGResponse> & { text?: string };
+                if (parsed.text) {
+                  accumulated += parsed.text;
+                  setStreamingText(accumulated);
+                  continue;
+                }
+                finalResponse = parsed as RAGResponse;
                 // Also populate citations from final response if not already set
                 if (finalResponse.citations?.length) {
                   setStreamCitations(finalResponse.citations);

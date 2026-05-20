@@ -10,8 +10,8 @@
 
 import { useState, useCallback, useEffect, useRef } from 'react';
 import {
-  Box, Typography, Button, Chip, IconButton, Tooltip,
-  alpha, CircularProgress, Popover,
+  Box, Typography, Chip, IconButton, Tooltip,
+  alpha, Popover,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
@@ -252,7 +252,7 @@ export default function WorkspaceChat() {
     }
 
     handleStreamSend(sessionId, fullQuery);
-  }, [input, activeChatId, activeDocument, selectedText, selectedDocIds, createSession, handleStreamSend, setActiveChatId, setSelectedText, getEffectiveDocIds, isStreaming]);
+  }, [input, activeChatId, activeDocument, selectedText, createSession, handleStreamSend, setActiveChatId, setSelectedText, getEffectiveDocIds, isStreaming]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -262,14 +262,12 @@ export default function WorkspaceChat() {
   };
 
   const isSending = isStreaming || createSession.isPending;
-  const effectiveDocIds = getEffectiveDocIds();
   const contextLabel = selectedDocIds.length > 0
     ? `${selectedDocIds.length} doc${selectedDocIds.length !== 1 ? 's' : ''} selected`
     : activeDocument
       ? activeDocument.name
       : 'All documents';
 
-  const bg = isDark ? '#0D1117' : '#FAFBFC';
   const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
 
   // Auto-scroll when messages change or when sending
@@ -652,7 +650,6 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
 /* ── Inline Citation Rendering ────────────────────────────────────────────── */
 function CitationContent({ content, citations }: { content: string; citations: Citation[] }) {
   const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
   const parts = parseContentWithCitations(content);
 
   return (

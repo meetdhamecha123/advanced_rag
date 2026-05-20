@@ -33,7 +33,6 @@ import { getMimeInfo } from '@/utils/mimeIcons';
 import { formatFileSize, formatDate } from '@/utils/formatters';
 import { useTheme, type Theme } from '@mui/material/styles';
 import { useDocumentAnalytics } from '@/hooks/useAnalytics';
-import DocumentViewer from '@/components/viewer/DocumentViewer';
 
 const STATUS_CONFIG: Record<string, { color: string; icon: typeof CheckCircleOutlined; label: string }> = {
   indexed:    { color: '#10B981', icon: CheckCircleOutlined, label: 'Indexed' },
@@ -487,4 +486,3 @@ export default function DocumentDetail() {
     </Box>
   );
 }
-

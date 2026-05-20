@@ -25,7 +25,8 @@ export default function AppShell() {
 
   const isViewer = location.pathname === '/viewer';
   const isWorkspace = location.pathname === '/';
-  const isFullWidth = isViewer || isWorkspace;
+  const isDatabase = location.pathname === '/database';
+  const isFullWidth = isViewer || isWorkspace || isDatabase;
 
   return (
     <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', bgcolor: 'background.default' }}>

@@ -3,7 +3,7 @@
  * Shows: New Chat button + recent session list.
  */
 
-import { Box, Typography, Button, IconButton, Tooltip, alpha } from '@mui/material';
+import { Box, Typography, Button, IconButton, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
   Add,

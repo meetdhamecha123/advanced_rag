@@ -42,7 +42,14 @@ export const queryApi = {
               controller.close();
               return;
             }
-            controller.enqueue(content);
+            try {
+              const parsed = JSON.parse(content);
+              if (typeof parsed.text === 'string') {
+                controller.enqueue(parsed.text);
+              }
+            } catch {
+              controller.enqueue(content);
+            }
           }
         }
       },
