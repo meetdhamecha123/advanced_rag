@@ -11,7 +11,8 @@ Handles:
   - Iterative retrieval for multi-hop queries (search → reason → re-search)
   - Strategy-based search parameter tuning (top_k, search type, thresholds)
 
-Replaces: Direct calls to RetrievalPipeline in GenerationPipeline
+Tool resolution: Uses ToolRegistry to dynamically resolve the RetrievalTool
+instead of a hardcoded import — first step of the Phase 1 tool registry upgrade.
 """
 
 import time
@@ -22,9 +23,9 @@ from loguru import logger
 
 from app.agents.base_agent import BaseAgent, AgentRole
 from app.agents.agent_context import AgentContext
-from app.agents.tools.retrieval_tool import RetrievalTool
 from app.agents.strategies.adaptive_retrieval import AdaptiveRetrieval, RetrievalConfig
 from app.pipelines.retrieval.hybrid_retriever import RetrievedChunk
+from app.tools.tool_registry import ToolRegistry
 
 
 class RetrievalAgent(BaseAgent):
@@ -41,7 +42,10 @@ class RetrievalAgent(BaseAgent):
 
     def __init__(self):
         super().__init__()
-        self._retrieval_tool = RetrievalTool()
+        # Resolve the retrieval tool via the ToolRegistry instead of a
+        # hardcoded import — makes it easy to swap or extend in the future.
+        registry = ToolRegistry()
+        self._retrieval_tool = registry.resolve("RETRIEVE_DOCUMENTS", "qdrant")
         self._adaptive = AdaptiveRetrieval()
 
     async def execute(self, context: AgentContext) -> None:
@@ -80,6 +84,8 @@ class RetrievalAgent(BaseAgent):
                 query=context.query,
                 top_k=config.top_k,
                 document_ids=context.document_ids,
+                use_page_index=config.use_page_index,
+                use_reranker=config.use_reranker,
                 use_query_expansion=config.use_query_expansion,
             )
 
@@ -114,6 +120,8 @@ class RetrievalAgent(BaseAgent):
         tasks = [
             self._retrieval_tool.search(
                 query=q, top_k=config.top_k, document_ids=document_ids,
+                use_page_index=config.use_page_index,
+                use_reranker=config.use_reranker,
                 use_query_expansion=config.use_query_expansion,
             )
             for q in queries
@@ -126,7 +134,7 @@ class RetrievalAgent(BaseAgent):
         merged = []
 
         for result in results:
-            if isinstance(result, Exception):
+            if isinstance(result, BaseException):
                 logger.warning(f"Sub-query retrieval failed: {result}")
                 continue
             for chunk in result:
@@ -162,6 +170,8 @@ class RetrievalAgent(BaseAgent):
             query=context.query,
             top_k=config.top_k,
             document_ids=context.document_ids,
+            use_page_index=config.use_page_index,
+            use_reranker=config.use_reranker,
             use_query_expansion=config.use_query_expansion,
         )
         for chunk in round1:
@@ -177,6 +187,8 @@ class RetrievalAgent(BaseAgent):
                 query=refined_query,
                 top_k=config.top_k,
                 document_ids=context.document_ids,
+                use_page_index=config.use_page_index,
+                use_reranker=config.use_reranker,
             )
             for chunk in round2:
                 chunk_id = getattr(chunk, "id", None) or id(chunk)

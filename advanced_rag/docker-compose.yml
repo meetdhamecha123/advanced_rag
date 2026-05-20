@@ -29,7 +29,7 @@ services:
     environment:
       - QDRANT__LOG_LEVEL=WARN
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/health || exit 1"]
+      test: ["CMD-SHELL", "grep -q ':18BD' /proc/net/tcp /proc/net/tcp6 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5

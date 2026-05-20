@@ -6,7 +6,7 @@ single API. We use it as the third fallback provider, primarily
 targeting free models like Gemma 4 31B.
 """
 
-from typing import Optional, AsyncIterator
+from typing import Optional, AsyncIterator, NoReturn
 
 from loguru import logger
 
@@ -129,7 +129,7 @@ class OpenRouterProvider(LLMProvider):
         return bool(api_key and len(api_key) > 10)
 
     @staticmethod
-    def _handle_error(e: Exception) -> None:
+    def _handle_error(e: Exception) -> NoReturn:
         """Convert provider-specific exceptions to our exception hierarchy."""
         error_str = str(e).lower()
         if "429" in error_str or "rate" in error_str or "quota" in error_str:

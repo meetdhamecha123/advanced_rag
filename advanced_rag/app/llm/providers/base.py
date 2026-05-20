@@ -17,7 +17,7 @@ class ProviderType(str, Enum):
     GEMINI = "gemini"
     GROQ = "groq"
     OPENROUTER = "openrouter"
-    OPENCODE = "opencode"   
+    NVIDIA = "nvidia"
 
 
 @dataclass
@@ -72,7 +72,7 @@ class LLMProvider(ABC):
         ...
 
     @abstractmethod
-    async def generate_stream(
+    def generate_stream(
         self,
         api_key: str,
         prompt: str,
@@ -80,12 +80,13 @@ class LLMProvider(ABC):
         system_instruction: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
-    ) -> AsyncGenerator[str, None]:
+    ) -> AsyncIterator[str]:
         """
         Stream a response from the LLM chunk by chunk.
 
-        Args:
-            Same as generate().
+        Note: Implementations MUST be async generator functions (async def + yield).
+        This abstract stub is intentionally non-async so Pyright correctly matches
+        the AsyncIterator[str] return type of async generator overrides.
 
         Yields:
             Text chunks as they arrive from the API.

@@ -108,6 +108,13 @@ class AgentContext:
     # ── Metadata (extra data any agent can attach) ────────────────────
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    # ── Intent Parser output (Phase 1) ────────────────────────────────
+    # Populated by IntentParserAgent before the Router runs.
+    # For simple queries: single ParsedTask (backward-compatible).
+    # For complex queries: multiple ParsedTasks with dependencies.
+    parsed_tasks: list = field(default_factory=list)   # list[ParsedTask]
+    is_multi_task: bool = False                        # True if > 1 task extracted
+
     def add_thinking_step(
         self,
         agent: str,

@@ -64,7 +64,7 @@ class ValidatorAgent(BaseAgent):
 
         # Build validation input
         chunk_text = "\n".join(
-            getattr(c, "text", str(c))[:300]
+            getattr(c, "content", getattr(c, "text", str(c)))[:300]
             for c in context.retrieved_chunks[:5]
         )
 

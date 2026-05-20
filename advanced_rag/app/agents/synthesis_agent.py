@@ -57,6 +57,7 @@ class SynthesisAgent(BaseAgent):
             answer = self._strip_citations(answer.strip())
 
             context.answer = answer
+            self._build_citations(context)
             context.generation_time_ms = (time.perf_counter() - start) * 1000
 
             logger.info(
@@ -131,7 +132,39 @@ class SynthesisAgent(BaseAgent):
 
     def _build_citations(self, context: AgentContext) -> None:
         """No inline citations — keep citations list empty."""
-        context.citations = []
+        citations = []
+        seen = set()
+
+        for chunk in context.retrieved_chunks[:8]:
+            chunk_id = getattr(chunk, "chunk_id", "") or getattr(chunk, "id", "")
+            document_id = getattr(chunk, "document_id", "")
+            page_number = getattr(chunk, "page_number", None)
+            key = (chunk_id, document_id, page_number)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            text = getattr(chunk, "content", getattr(chunk, "text", "")) or ""
+            metadata = getattr(chunk, "metadata", {}) or {}
+            document_name = (
+                metadata.get("document_name")
+                or metadata.get("filename")
+                or metadata.get("source")
+                or document_id
+                or "Unknown"
+            )
+
+            citations.append({
+                "document_id": document_id,
+                "document_name": document_name,
+                "chunk_id": str(chunk_id),
+                "chunk_text": text,
+                "text_snippet": text[:300],
+                "page_number": page_number,
+                "score": float(getattr(chunk, "score", 0) or 0),
+            })
+
+        context.citations = citations
 
     def _get_summary(self, context: AgentContext) -> str:
         return (

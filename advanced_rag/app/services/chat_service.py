@@ -287,14 +287,39 @@ class ChatService:
 
         # Run the RAG pipeline with the ORIGINAL query for retrieval
         # History is passed separately so it doesn’t corrupt the search query
-        response = await self.query_service.query(
-            query=query,
-            document_ids=effective_doc_ids,
-            top_k=top_k,
-            use_reasoning=use_reasoning,
-            use_cache=use_cache,
-            history_context=history_context,
-        )
+        try:
+            response = await self.query_service.query(
+                query=query,
+                document_ids=effective_doc_ids,
+                top_k=top_k,
+                use_reasoning=use_reasoning,
+                use_cache=use_cache,
+                history_context=history_context,
+            )
+        except Exception as e:
+            logger.error(f"Chat query failed: {e}")
+            response = RAGResponse(
+                query=query,
+                answer=(
+                    "I could not complete that request because an internal "
+                    "service failed. Your message was saved, so you can retry."
+                ),
+                citations=[],
+                retrieval_time_ms=0,
+                generation_time_ms=0,
+                total_time_ms=0,
+                from_cache=False,
+                document_ids=effective_doc_ids,
+                confidence_score=0.0,
+                confidence_level="LOW",
+                hallucination_risk="unknown",
+                confidence_reason=str(e)[:200],
+                thinking_steps=[{
+                    "agent": "chat",
+                    "step": f"Pipeline failed: {str(e)[:100]}",
+                    "icon": "❌",
+                }],
+            )
 
         # Save assistant response
         citations_json = json.dumps(

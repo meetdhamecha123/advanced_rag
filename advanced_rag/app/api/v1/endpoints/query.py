@@ -5,7 +5,9 @@ Supports multi-document filtering via document_ids.
 """
 
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+import json
+
+from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 
 from app.api.v1.schemas.query import QueryRequest, StreamQueryRequest
@@ -15,6 +17,41 @@ from app.llm.streaming_handler import StreamingHandler
 from app.core.exceptions import LLMError
 
 router = APIRouter(prefix="/query", tags=["Query"])
+
+
+def _agent_event_to_sse(event: dict) -> str:
+    event_type = event.get("type", "message")
+    data = event.get("data")
+
+    if event_type == "thinking":
+        return f"event: thinking\ndata: {json.dumps(data)}\n\n"
+    if event_type == "text":
+        return f"data: {json.dumps({'text': data})}\n\n"
+    if event_type == "done":
+        return f"event: done\ndata: {json.dumps(data)}\n\n"
+    if event_type == "error":
+        return f"event: error\ndata: {json.dumps(data)}\n\n"
+    return f"event: {event_type}\ndata: {json.dumps(data)}\n\n"
+
+
+def _streaming_response(events):
+    async def sse_generator():
+        try:
+            async for event in events:
+                yield _agent_event_to_sse(event)
+        except Exception as e:
+            logger.error(f"SSE query stream error: {e}")
+            yield f"event: error\ndata: {json.dumps({'error': str(e)[:200]})}\n\n"
+
+    return StreamingResponse(
+        sse_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post(
@@ -42,30 +79,13 @@ async def query(request: QueryRequest):
 
     # Streaming mode
     if request.stream:
-        stream, pipeline = await service.query_stream(
+        events = service.query_stream(
             query=request.query,
             document_ids=request.document_ids,
             top_k=request.top_k,
+            use_reasoning=request.use_reasoning,
         )
-
-        # Build a callback that returns citations after streaming completes
-        def get_citations():
-            if pipeline and hasattr(pipeline, "last_stream_citations"):
-                return {
-                    "citations": pipeline.last_stream_citations,
-                    "retrieval_time_ms": pipeline.last_stream_retrieval_ms,
-                }
-            return None
-
-        return await StreamingHandler.create_sse_response(
-            stream=stream,
-            metadata={
-                "query": request.query,
-                "document_ids": request.document_ids,
-                "mode": "streaming",
-            },
-            citations_fn=get_citations,
-        )
+        return _streaming_response(events)
 
     # Standard mode
     response = await service.query(
@@ -89,27 +109,10 @@ async def query_stream(request: StreamQueryRequest):
     """Dedicated streaming endpoint for SSE clients."""
     service = QueryService()
 
-    stream, pipeline = await service.query_stream(
+    events = service.query_stream(
         query=request.query,
         document_ids=request.document_ids,
         top_k=request.top_k,
+        use_reasoning=request.use_reasoning,
     )
-
-    # Build a callback that returns citations after streaming completes
-    def get_citations():
-        if pipeline and hasattr(pipeline, "last_stream_citations"):
-            return {
-                "citations": pipeline.last_stream_citations,
-                "retrieval_time_ms": pipeline.last_stream_retrieval_ms,
-            }
-        return None
-
-    return await StreamingHandler.create_sse_response(
-        stream=stream,
-        metadata={
-            "query": request.query,
-            "document_ids": request.document_ids,
-            "mode": "streaming",
-        },
-        citations_fn=get_citations,
-    )
+    return _streaming_response(events)

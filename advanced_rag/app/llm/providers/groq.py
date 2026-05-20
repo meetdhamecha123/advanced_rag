@@ -6,7 +6,7 @@ like Llama 3.3 70B. The native SDK has better streaming support
 than using OpenAI compatibility mode.
 """
 
-from typing import Optional, AsyncIterator
+from typing import Optional, AsyncIterator, NoReturn
 
 from loguru import logger
 
@@ -122,7 +122,7 @@ class GroqProvider(LLMProvider):
         return bool(api_key and api_key.startswith("gsk_") and len(api_key) > 20)
 
     @staticmethod
-    def _handle_error(e: Exception) -> None:
+    def _handle_error(e: Exception) -> NoReturn:
         """Convert provider-specific exceptions to our exception hierarchy."""
         error_str = str(e).lower()
         if "429" in error_str or "rate" in error_str or "quota" in error_str:

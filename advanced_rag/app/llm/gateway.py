@@ -28,7 +28,7 @@ from app.llm.providers.base import LLMProvider, LLMResponse, ProviderType
 from app.llm.providers.gemini import GeminiProvider
 from app.llm.providers.groq import GroqProvider
 from app.llm.providers.openrouter import OpenRouterProvider
-from app.llm.providers.opencode import OpenCodeProvider
+from app.llm.providers.nvidia import NvidiaProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
 from app.llm.task_router import TaskType, resolve_model
 from app.llm.metrics import MetricsCollector
@@ -68,7 +68,7 @@ class LLMGateway:
             ProviderType.GEMINI: GeminiProvider(),
             ProviderType.GROQ: GroqProvider(),
             ProviderType.OPENROUTER: OpenRouterProvider(),
-            ProviderType.OPENCODE: OpenCodeProvider(),
+            ProviderType.NVIDIA: NvidiaProvider(),
         }
 
         # Initialize key pool
@@ -79,7 +79,7 @@ class LLMGateway:
             ProviderType.GEMINI: CircuitBreaker(name="gemini"),
             ProviderType.GROQ: CircuitBreaker(name="groq"),
             ProviderType.OPENROUTER: CircuitBreaker(name="openrouter"),
-            ProviderType.OPENCODE: CircuitBreaker(name="opencode"), 
+            ProviderType.NVIDIA: CircuitBreaker(name="nvidia"),
         }
 
         # Initialize metrics collector
@@ -105,8 +105,8 @@ class LLMGateway:
                 priority.append(ProviderType.GROQ)
             elif p == "openrouter":
                 priority.append(ProviderType.OPENROUTER)
-            elif p == "opencode":
-                priority.append(ProviderType.OPENCODE)
+            elif p == "nvidia":
+                priority.append(ProviderType.NVIDIA)
 
         cooldown = getattr(self.settings, "llm_key_cooldown_seconds", 60)
 
@@ -135,13 +135,11 @@ class LLMGateway:
         if openrouter_keys:
             pool.add_provider(ProviderType.OPENROUTER, openrouter_model, openrouter_keys)
         
-        # Register OpenCode Zen key(s)
-        opencode_keys = self._collect_keys("opencode_api_key")
-        opencode_model = getattr(
-            self.settings, "opencode_model", "minimax-m2-5-free"
-        )
-        if opencode_keys:
-            pool.add_provider(ProviderType.OPENCODE, opencode_model, opencode_keys)
+        # Register NVIDIA key
+        nvidia_key = getattr(self.settings, "nvidia_api_key", "")
+        nvidia_model = getattr(self.settings, "nvidia_model", "moonshotai/kimi-k2.6")
+        if nvidia_key and nvidia_key.strip():
+            pool.add_provider(ProviderType.NVIDIA, nvidia_model, [nvidia_key.strip()])
 
         return pool
 
@@ -201,6 +199,7 @@ class LLMGateway:
         # ── Phase 1: Try preferred providers for this task type ────────────
         preferences = resolve_model(task_type)
         for pref in preferences:
+            key_state = None  # reset each iteration — prevents stale value leaking into except handlers
             try:
                 pool = self._key_pool._pools.get(pref.provider)
                 if not pool or not pool.has_available_keys:
@@ -247,7 +246,8 @@ class LLMGateway:
                 logger.warning(
                     f"🔄 Rate limit on preferred {pref.provider.value} — trying next"
                 )
-                await self._key_pool.report_rate_limit(pref.provider, key_state.key)
+                if key_state is not None:
+                    await self._key_pool.report_rate_limit(pref.provider, key_state.key)
                 self._metrics.record_rate_limit(pref.provider.value)
                 if breaker:
                     breaker.record_failure()
@@ -257,7 +257,7 @@ class LLMGateway:
                 logger.debug(
                     f"⚠️ Preferred {pref.provider.value} failed: {str(e)[:80]}"
                 )
-                if 'key_state' in locals():
+                if key_state is not None:
                     await self._key_pool.report_error(pref.provider, key_state.key)
                 last_error = e if isinstance(e, LLMError) else LLMError(
                     message=f"LLM generation failed: {str(e)}", detail=str(e)
@@ -368,6 +368,7 @@ class LLMGateway:
         # Phase 1: Try preferred providers
         preferences = resolve_model(task_type)
         for pref in preferences:
+            key_state = None  # reset each iteration — prevents stale value leaking into except handlers
             try:
                 pool = self._key_pool._pools.get(pref.provider)
                 if not pool or not pool.has_available_keys:
@@ -397,9 +398,9 @@ class LLMGateway:
                 return response
 
             except (LLMRateLimitError, LLMError, Exception) as e:
-                if isinstance(e, LLMRateLimitError) and 'key_state' in locals():
+                if isinstance(e, LLMRateLimitError) and key_state is not None:
                     await self._key_pool.report_rate_limit(pref.provider, key_state.key)
-                elif 'key_state' in locals():
+                elif key_state is not None:
                     await self._key_pool.report_error(pref.provider, key_state.key)
                 if breaker:
                     breaker.record_failure()

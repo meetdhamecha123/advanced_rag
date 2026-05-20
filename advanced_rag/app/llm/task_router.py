@@ -49,18 +49,18 @@ TASK_PREFERENCES: dict[TaskType, list[ModelPreference]] = {
     TaskType.SYNTHESIZE: [
         # Synthesis needs quality. Gemini produces best answers.
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
+        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
         ModelPreference(ProviderType.OPENROUTER, "google/gemma-3-12b-it:free"),
-        ModelPreference(ProviderType.OPENCODE, "deepseek-v4-flash-free"),
     ],
     TaskType.CODE: [
-        # Code/SQL generation. DeepSeek is purpose-built for code.
-        ModelPreference(ProviderType.OPENCODE, "deepseek-v4-flash-free"),
+        # Code/SQL generation. NVIDIA Kimi-K2 is strong at code.
+        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
     ],
     TaskType.REASON: [
-        # Deep reasoning. Gemini 2.0 Flash has strong reasoning.
+        # Deep reasoning. Kimi-K2 excels at multi-hop reasoning.
+        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.OPENCODE, "deepseek-v4-flash-free"),
     ],
     TaskType.GENERAL: [
         # No preference — Gateway will use normal round-robin.

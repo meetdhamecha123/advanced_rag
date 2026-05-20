@@ -75,16 +75,19 @@ class Settings(BaseSettings):
     openrouter_api_key7: str = Field(default="", description="OpenRouter API key #7")
     openrouter_model: str = "google/gemma-3-12b-it:free"
 
-    # ── OpenCode Zen LLM (free models via OpenAI-compatible API) ──────────
-    opencode_api_key: str = Field(default="", description="OpenCode Zen API key")
-    opencode_base_url: str = "https://opencode.ai/zen/v1"
-    opencode_model: str = "deepseek-v4-flash-free"
+    # ── NVIDIA NIM LLM ────────────────────────────────────────────────────
+    nvidia_api_key: str = Field(default="", description="NVIDIA API key (nvapi-...)")
+    nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nvidia_model: str = "moonshotai/kimi-k2.6"
 
 
     # ── LLM Gateway ───────────────────────────────────────────────────────
-    llm_provider_priority: str = "groq,gemini,openrouter,opencode"   # Groq first — fastest
+    llm_provider_priority: str = "groq,gemini,openrouter,nvidia"   # Groq first — fastest
     llm_key_cooldown_seconds: int = 60
     llm_max_retries_per_request: int = 3
+
+    # ── Database Communicator ─────────────────────────────────────────────
+    db_encryption_key: str = Field(default="", description="Fernet key for encrypting DB credentials. Generate with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'")
 
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)

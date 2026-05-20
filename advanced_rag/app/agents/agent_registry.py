@@ -62,7 +62,11 @@ class AgentRegistry:
     def _lazy_load(self, role: AgentRole) -> None:
         """Lazy-load an agent class by role."""
         try:
-            if role == AgentRole.ROUTER:
+            if role == AgentRole.INTENT_PARSER:
+                from app.agents.intent_parser import IntentParserAgent
+                self.register(IntentParserAgent())
+
+            elif role == AgentRole.ROUTER:
                 from app.agents.router_agent import RouterAgent
                 self.register(RouterAgent())
 

@@ -1,0 +1,249 @@
+import json
+import shutil
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from loguru import logger
+
+from app.config.settings import get_settings
+from app.database_comm.connection_manager import ConnectionManager
+from app.database_comm.security import QuerySanitizer
+from app.api.v1.schemas.database import (
+    ConnectionCreateRequest, ConnectionResponse, ConnectionListResponse,
+    ConnectionTestResponse, SchemaResponse, TableSchema, ColumnSchema,
+    QueryRequest, QueryResultResponse, FileUploadResponse,
+)
+
+router = APIRouter(prefix="/db", tags=["Database"])
+settings = get_settings()
+
+_db_storage_dir = str(Path(settings.upload_dir).parent / "db_connections")
+_encryption_key = getattr(settings, "db_encryption_key", None) or None
+_conn_manager = ConnectionManager(storage_dir=_db_storage_dir, encryption_key=_encryption_key)
+
+
+def _cfg_to_resp(config, active_ids):
+    return ConnectionResponse(
+        id=config.id, name=config.name, connector_type=config.connector_type,
+        created_at=config.created_at, file_path=config.file_path,
+        host=config.host, port=config.port, database=config.database,
+        username=config.username, ssl=config.ssl, is_active=config.id in active_ids,
+    )
+
+
+@router.post("/connections", response_model=ConnectionResponse, status_code=201)
+async def create_connection(request: ConnectionCreateRequest):
+    try:
+        config = await _conn_manager.create_connection(
+            name=request.name, connector_type=request.connector_type,
+            file_path=request.file_path, host=request.host, port=request.port,
+            database=request.database, username=request.username,
+            password=request.password, ssl=request.ssl,
+        )
+        return _cfg_to_resp(config, set(_conn_manager._active_connectors))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/connections", response_model=ConnectionListResponse)
+async def list_connections():
+    cfgs = _conn_manager.list_connections()
+    active = set(_conn_manager._active_connectors)
+    return ConnectionListResponse(connections=[_cfg_to_resp(c, active) for c in cfgs], total=len(cfgs))
+
+
+@router.post("/connections/{connection_id}/test", response_model=ConnectionTestResponse)
+async def test_connection(connection_id: str):
+    if not _conn_manager.get_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        ok = await _conn_manager.test_connection(connection_id)
+        return ConnectionTestResponse(connection_id=connection_id, success=ok,
+                                      message="Connection successful" if ok else "Connection failed")
+    except Exception as e:
+        return ConnectionTestResponse(connection_id=connection_id, success=False, message=str(e))
+
+
+@router.delete("/connections/{connection_id}")
+async def delete_connection(connection_id: str):
+    if not await _conn_manager.delete_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    return {"message": "Connection deleted", "connection_id": connection_id}
+
+
+@router.get("/connections/{connection_id}/schema", response_model=SchemaResponse)
+async def get_schema(connection_id: str):
+    if not _conn_manager.get_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        schema = await _conn_manager.get_schema(connection_id)
+        return SchemaResponse(
+            connection_id=connection_id,
+            database_name=schema.database_name,
+            connector_type=schema.connector_type,
+            tables=[
+                TableSchema(
+                    name=t.name, row_count=t.row_count,
+                    columns=[ColumnSchema(name=c.name, data_type=c.data_type, nullable=c.nullable,
+                                         is_primary_key=c.is_primary_key, default_value=c.default_value,
+                                         foreign_key=c.foreign_key) for c in t.columns],
+                )
+                for t in schema.tables
+            ],
+        )
+    except Exception as e:
+        logger.error(f"Schema error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/connections/{connection_id}/tables/{table_name}/data", response_model=QueryResultResponse)
+async def get_table_data(
+    connection_id: str, table_name: str,
+    page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=500),
+    sort_column: Optional[str] = None,
+    sort_order: str = Query("asc", pattern="^(asc|desc)$"),
+    filter_expr: Optional[str] = None,
+):
+    if not _conn_manager.get_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        r = await _conn_manager.get_table_data(
+            conn_id=connection_id, table_name=table_name,
+            page=page, page_size=page_size,
+            sort_column=sort_column, sort_order=sort_order, filter_expr=filter_expr,
+        )
+        return QueryResultResponse(columns=r.columns, rows=r.rows, row_count=r.row_count,
+                                   total_rows=r.total_rows, execution_time_ms=r.execution_time_ms,
+                                   query=r.query, page=page, page_size=page_size)
+    except Exception as e:
+        logger.error(f"Table data error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/query", response_model=QueryResultResponse)
+async def execute_query(request: QueryRequest):
+    if not _conn_manager.get_connection(request.connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    try:
+        sanitized = QuerySanitizer.sanitize(request.query, read_only=True)
+        r = await _conn_manager.execute_query(conn_id=request.connection_id, sql=sanitized,
+                                              page=request.page, page_size=request.page_size)
+        return QueryResultResponse(columns=r.columns, rows=r.rows, row_count=r.row_count,
+                                   total_rows=r.total_rows, execution_time_ms=r.execution_time_ms,
+                                   query=r.query, page=request.page, page_size=request.page_size)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Query error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/upload", response_model=FileUploadResponse)
+async def upload_database_file(file: UploadFile = File(...), name: Optional[str] = Form(None)):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="No filename")
+    ext = Path(file.filename).suffix.lower()
+    type_map = {".db":"sqlite",".sqlite":"sqlite",".sqlite3":"sqlite",
+                ".csv":"csv",".tsv":"csv",".xlsx":"excel",".xls":"excel",
+                ".parquet":"parquet",".json":"json"}
+    connector_type = type_map.get(ext)
+    if not connector_type:
+        raise HTTPException(status_code=400, detail=f"Unsupported: {ext}")
+
+    upload_dir = Path(_db_storage_dir) / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    file_path = upload_dir / file.filename
+
+    with open(file_path, "wb") as f:
+        shutil.copyfileobj(file.file, f)
+
+    display_name = name or Path(file.filename).stem
+    try:
+        config = await _conn_manager.create_connection(name=display_name,
+                                                        connector_type=connector_type,
+                                                        file_path=str(file_path))
+        schema = await _conn_manager.get_schema(config.id)
+        return FileUploadResponse(
+            connection_id=config.id, name=display_name, connector_type=connector_type,
+            tables=[TableSchema(name=t.name, row_count=t.row_count,
+                                columns=[ColumnSchema(name=c.name, data_type=c.data_type) for c in t.columns])
+                    for t in schema.tables],
+            message=f"'{file.filename}' uploaded successfully",
+        )
+    except Exception as e:
+        if file_path.exists(): file_path.unlink()
+        logger.error(f"Upload error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── NL-to-SQL Agent (SSE streaming) ──────────────────────────────────────────
+
+class NLQueryRequest(BaseModel):
+    question: str
+    connection_ids: list[str]
+
+
+@router.post("/nl-query/stream")
+async def nl_query_stream(request: NLQueryRequest):
+    """
+    Natural language database query with SSE streaming.
+    Uses the ReAct DB agent to: Analyze Schema → Generate SQL → Validate → Execute → Summarize.
+    Streams thinking steps, SQL, results, and answer via Server-Sent Events.
+    """
+    for conn_id in request.connection_ids:
+        if not _conn_manager.get_connection(conn_id):
+            raise HTTPException(status_code=404, detail=f"Connection not found: {conn_id}")
+
+    from app.database_comm.db_agent import DBAgent
+    agent = DBAgent(conn_manager=_conn_manager)
+
+    async def event_stream():
+        try:
+            async for event in agent.run_stream(
+                question=request.question,
+                connection_ids=request.connection_ids,
+            ):
+                yield f"data: {json.dumps(event)}\n\n"
+        except Exception as e:
+            logger.error(f"NL query stream error: {e}")
+            yield f"data: {json.dumps({'type': 'error', 'data': str(e)})}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/nl-query")
+async def nl_query(request: NLQueryRequest):
+    """Non-streaming NL-to-SQL query. Returns full result at once."""
+    for conn_id in request.connection_ids:
+        if not _conn_manager.get_connection(conn_id):
+            raise HTTPException(status_code=404, detail=f"Connection not found: {conn_id}")
+
+    from app.database_comm.db_agent import DBAgent
+    agent = DBAgent(conn_manager=_conn_manager)
+
+    state = await agent.run(
+        question=request.question,
+        connection_ids=request.connection_ids,
+    )
+
+    if state.error:
+        raise HTTPException(status_code=500, detail=state.error)
+
+    return {
+        "answer": state.answer,
+        "sql": state.generated_sql,
+        "results": state.results,
+        "thinking_steps": state.thinking_steps,
+        "execution_time_ms": state.execution_time_ms,
+    }

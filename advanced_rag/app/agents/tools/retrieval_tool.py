@@ -27,6 +27,8 @@ class RetrievalTool:
         query: str,
         top_k: int = 10,
         document_ids: Optional[list[str]] = None,
+        use_page_index: bool = True,
+        use_reranker: bool = True,
         use_query_expansion: bool = False,
     ) -> list[RetrievedChunk]:
         """
@@ -46,6 +48,8 @@ class RetrievalTool:
                 query=query,
                 top_k=top_k,
                 document_ids=document_ids,
+                use_page_index=use_page_index,
+                use_reranker=use_reranker,
                 use_query_expansion=use_query_expansion,
             )
             logger.debug(

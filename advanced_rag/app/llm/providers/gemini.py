@@ -6,7 +6,7 @@ the provider pattern. The OpenAI SDK works with Gemini's endpoint by
 simply changing the base_url.
 """
 
-from typing import Optional, AsyncIterator
+from typing import Optional, AsyncIterator, NoReturn
 
 from loguru import logger
 
@@ -123,7 +123,7 @@ class GeminiProvider(LLMProvider):
         return bool(api_key and api_key.startswith("AIza") and len(api_key) > 20)
 
     @staticmethod
-    def _handle_error(e: Exception) -> None:
+    def _handle_error(e: Exception) -> NoReturn:
         """Convert provider-specific exceptions to our exception hierarchy."""
         error_str = str(e).lower()
         if "429" in error_str or "rate" in error_str or "quota" in error_str:

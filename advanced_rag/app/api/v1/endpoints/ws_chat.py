@@ -75,35 +75,37 @@ async def websocket_chat(websocket: WebSocket):
 
             try:
                 service = QueryService()
-                stream, pipeline = await service.query_stream(
+                async for event in service.query_stream(
                     query=query,
                     document_ids=document_ids,
                     top_k=top_k,
-                )
-
-                # Stream answer chunks
-                async for chunk in stream:
-                    if chunk:
+                    use_reasoning=message.get("use_reasoning", True),
+                ):
+                    event_type = event.get("type")
+                    data = event.get("data")
+                    if event_type == "text" and data:
                         await websocket.send_json({
                             "type": "chunk",
-                            "text": chunk,
+                            "text": data,
                         })
-
-                # Send citations after stream completes
-                if pipeline and hasattr(pipeline, "last_stream_citations"):
-                    await websocket.send_json({
-                        "type": "citations",
-                        "data": pipeline.last_stream_citations,
-                    })
-
-                    # Send confidence if available
-                    if hasattr(pipeline, "confidence_scorer"):
-                        # Score based on retrieved chunks (stored on pipeline)
+                    elif event_type == "thinking":
                         await websocket.send_json({
-                            "type": "retrieval_info",
+                            "type": "thinking",
+                            "data": data,
+                        })
+                    elif event_type == "done":
+                        await websocket.send_json({
+                            "type": "citations",
+                            "data": data.get("citations", []) if isinstance(data, dict) else [],
+                        })
+                        await websocket.send_json({
+                            "type": "confidence",
                             "data": {
-                                "retrieval_time_ms": pipeline.last_stream_retrieval_ms,
-                            },
+                                "confidence_score": data.get("confidence_score"),
+                                "confidence_level": data.get("confidence_level"),
+                                "hallucination_risk": data.get("hallucination_risk"),
+                                "confidence_reason": data.get("confidence_reason"),
+                            } if isinstance(data, dict) else {},
                         })
 
                 total_ms = (time.perf_counter() - total_start) * 1000

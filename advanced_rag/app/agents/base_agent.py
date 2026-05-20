@@ -23,6 +23,7 @@ from app.llm.gateway import LLMGateway
 
 class AgentRole(str, Enum):
     """Defines the roles available in the multi-agent system."""
+    INTENT_PARSER = "intent_parser"   # Phase 1 — extracts structured actions from prompts
     ROUTER = "router"
     REASONING = "reasoning"
     DECOMPOSITION = "decomposition"

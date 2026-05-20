@@ -1,0 +1,52 @@
+{
+  "tools": [
+    {
+      "tool_id": "rag_retrieval",
+      "action": "RETRIEVE_DOCUMENTS",
+      "service": "qdrant",
+      "description": "Search document chunks via hybrid vector search (dense + BM25) with reranking",
+      "module": "app.agents.tools.retrieval_tool",
+      "class": "RetrievalTool",
+      "entry_method": "search",
+      "tags": ["search", "retrieval", "documents", "rag", "vector", "semantic"],
+      "auth_required": false,
+      "timeout_ms": 10000
+    },
+    {
+      "tool_id": "semantic_cache_lookup",
+      "action": "CACHE_LOOKUP",
+      "service": "cache",
+      "description": "Check semantic cache for previously answered queries — instant cache hits",
+      "module": "app.agents.tools.cache_tool",
+      "class": "CacheTool",
+      "entry_method": "lookup",
+      "tags": ["cache", "lookup", "fast", "semantic"],
+      "auth_required": false,
+      "timeout_ms": 1000
+    },
+    {
+      "tool_id": "web_search",
+      "action": "SEARCH_WEB",
+      "service": "web",
+      "description": "Quick hybrid vector search without reranking — for fast exploratory searches",
+      "module": "app.agents.tools.search_tool",
+      "class": "SearchTool",
+      "entry_method": "quick_search",
+      "tags": ["web", "search", "quick", "exploratory"],
+      "auth_required": false,
+      "timeout_ms": 15000
+    },
+    {
+      "tool_id": "nl_database_query",
+      "action": "QUERY_DATABASE",
+      "service": "database",
+      "description": "Execute natural language questions against connected databases (SQLite, CSV, Excel) using NL-to-SQL",
+      "module": "app.agents.tools.db_tool",
+      "class": "DBTool",
+      "entry_method": "query",
+      "tags": ["database", "sql", "query", "table", "data", "nl2sql", "sqlite", "csv"],
+      "auth_required": false,
+      "timeout_ms": 30000
+    }
+  ]
+}

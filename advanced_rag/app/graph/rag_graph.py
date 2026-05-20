@@ -1,6 +1,9 @@
 """
 RAG Graph — LangGraph StateGraph that replaces the custom Orchestrator.
 
+
+RAG Graph — LangGraph StateGraph that replaces the custom Orchestrator.
+
 Pipeline: Router → Retrieval → Synthesis → END
 
 Compile once, reuse for every query. The compiled graph is a LangChain
@@ -14,7 +17,15 @@ from loguru import logger
 from langgraph.graph import StateGraph, START, END
 
 from app.graph.states import RAGState
-from app.graph.nodes import arouter_node, aretrieval_node, asynthesis_node
+from app.graph.nodes import (
+    aintent_parser_node,
+    arouter_node,
+    areasoning_node,
+    adecomposition_node,
+    aretrieval_node,
+    asynthesis_node,
+    avalidator_node,
+)
 from app.agents.agent_context import AgentContext
 
 
@@ -22,21 +33,34 @@ def build_rag_graph() -> StateGraph:
     """
     Build the RAG StateGraph.
 
-    Graph structure:
-        START → router → retrieval → synthesis → END
+    Graph structure (Phase 2):
+        START → intent_parser → router → reasoning → decomposition
+              → retrieval → synthesis → validator → END
+
+    The intent_parser node runs first and sets context.parsed_tasks.
+    For multi-task queries the RAGGraphRunner._run_dag() path takes over
+    AFTER the graph returns — the graph itself always runs linearly.
     """
     graph = StateGraph(RAGState)
 
     # Add nodes
+    graph.add_node("intent_parser", aintent_parser_node)   # Phase 2
     graph.add_node("router", arouter_node)
+    graph.add_node("reasoning", areasoning_node)
+    graph.add_node("decomposition", adecomposition_node)
     graph.add_node("retrieval", aretrieval_node)
     graph.add_node("synthesis", asynthesis_node)
+    graph.add_node("validator", avalidator_node)
 
-    # Add edges (linear pipeline for now)
-    graph.add_edge(START, "router")
-    graph.add_edge("router", "retrieval")
+    # Add edges — intent_parser runs first, then linear pipeline
+    graph.add_edge(START, "intent_parser")
+    graph.add_edge("intent_parser", "router")
+    graph.add_edge("router", "reasoning")
+    graph.add_edge("reasoning", "decomposition")
+    graph.add_edge("decomposition", "retrieval")
     graph.add_edge("retrieval", "synthesis")
-    graph.add_edge("synthesis", END)
+    graph.add_edge("synthesis", "validator")
+    graph.add_edge("validator", END)
 
     return graph
 
@@ -65,7 +89,7 @@ class RAGGraphRunner:
         use_cache: bool = True,
         history_context: Optional[str] = None,
     ) -> AgentContext:
-        """Execute the RAG graph: Route → Retrieve → Synthesize."""
+        """Execute the RAG graph: IntentParse → Route → Retrieve → Synthesize."""
         context = AgentContext(
             query=query,
             document_ids=document_ids,
@@ -93,6 +117,13 @@ class RAGGraphRunner:
         try:
             result = await _compiled_graph.ainvoke(initial_state)
             context = result["context"]
+
+            # Phase 2: if the intent parser found multiple tasks,
+            # run the DAG executor to fill retrieved_chunks properly
+            if context.is_multi_task and context.parsed_tasks:
+                logger.info(f"⚡ Multi-task detected ({len(context.parsed_tasks)} tasks) — switching to DAG")
+                context = await self._run_dag(context)
+
         except Exception as e:
             logger.error(f"❌ RAG Graph failed: {e}")
             await self._handle_error(context, e, query, document_ids)
@@ -138,7 +169,28 @@ class RAGGraphRunner:
             "from_cache": False,
         }
 
-        # ── Step 1: Route ─────────────────────────────────────
+        # Run intent parser first to detect multi-task queries
+        from app.graph.nodes import aintent_parser_node as _ip_node
+        try:
+            result = await _ip_node(state)
+            state["context"] = result["context"]
+            context = state["context"]
+            if context.thinking_steps:
+                yield self._thinking_event(context.thinking_steps[-1])
+        except Exception as e:
+            logger.warning(f"IntentParser failed in stream: {e}")
+
+        # Phase 2: branch to DAG for multi-task queries
+        if context.is_multi_task and context.parsed_tasks:
+            logger.info(f"⚡ Stream: multi-task DAG ({len(context.parsed_tasks)} tasks)")
+            async for event in self._run_dag_stream(context):
+                yield event
+            return
+
+        # Single-task: use the existing linear streaming pipeline
+        async for event in self._run_stream_v2(state):
+            yield event
+        return
         try:
             result = await arouter_node(state)
             state["context"] = result["context"]
@@ -235,6 +287,262 @@ class RAGGraphRunner:
                         "elapsed_ms": s.elapsed_ms,
                         "provider": s.provider,
                         "model": s.model,
+                    }
+                    for s in context.thinking_steps
+                ],
+            },
+        }
+
+    async def _run_stream_v2(self, state: RAGState) -> AsyncIterator[dict]:
+        """Streaming version of the full agent workflow."""
+        context = state["context"]
+
+        for node_name, node_fn in (
+            ("router", arouter_node),
+            ("reasoning", areasoning_node),
+            ("decomposition", adecomposition_node),
+            ("retrieval", aretrieval_node),
+        ):
+            try:
+                result = await node_fn(state)
+                state["context"] = result["context"]
+                context = state["context"]
+                if context.thinking_steps:
+                    yield self._thinking_event(context.thinking_steps[-1])
+            except Exception as e:
+                yield {"type": "thinking", "data": {
+                    "agent": node_name,
+                    "step": f"{node_name.title()} failed: {str(e)[:80]}",
+                    "icon": "⚠️",
+                }}
+
+        yield {"type": "thinking", "data": {
+            "agent": "synthesis",
+            "step": "Generating answer...",
+            "icon": "✍️",
+        }}
+
+        if context.retrieved_chunks:
+            from app.agents.synthesis_agent import SynthesisAgent, _SYSTEM_PROMPT
+            from app.llm.gateway import LLMGateway
+
+            gateway = LLMGateway.get_instance()
+            synth = SynthesisAgent()
+            chunk_context = synth._format_chunks(context)
+            user_prompt = synth._build_user_prompt(context, chunk_context)
+            full_answer: list[str] = []
+
+            try:
+                async for chunk in gateway.generate_stream(
+                    prompt=user_prompt,
+                    system_instruction=_SYSTEM_PROMPT,
+                ):
+                    full_answer.append(chunk)
+                    yield {"type": "text", "data": chunk}
+
+                context.answer = synth._strip_citations("".join(full_answer).strip())
+                synth._build_citations(context)
+            except Exception as e:
+                context.answer = f"Generation failed: {str(e)[:100]}"
+                yield {"type": "text", "data": context.answer}
+        else:
+            context.answer = (
+                "I couldn't find relevant information in the uploaded "
+                "documents to answer your question."
+            )
+            yield {"type": "text", "data": context.answer}
+
+        try:
+            result = await avalidator_node(state)
+            state["context"] = result["context"]
+            context = state["context"]
+            if context.thinking_steps:
+                yield self._thinking_event(context.thinking_steps[-1])
+        except Exception as e:
+            context.confidence_score = context.confidence_score or 0.5
+            context.confidence_level = context.confidence_level or "MEDIUM"
+            context.hallucination_risk = context.hallucination_risk or "unknown"
+            context.confidence_reason = (
+                context.confidence_reason
+                or "Validation was unavailable; answer returned with caution."
+            )
+            yield {"type": "thinking", "data": {
+                "agent": "validator",
+                "step": f"Validation unavailable: {str(e)[:80]}",
+                "icon": "⚠️",
+            }}
+
+        context.finalize()
+        yield {
+            "type": "done",
+            "data": {
+                "confidence_score": context.confidence_score,
+                "confidence_level": context.confidence_level,
+                "hallucination_risk": context.hallucination_risk,
+                "confidence_reason": context.confidence_reason,
+                "retrieval_time_ms": round(context.retrieval_time_ms, 1),
+                "generation_time_ms": round(context.generation_time_ms, 1),
+                "total_time_ms": round(context.total_time_ms, 1),
+                "chunks_used": len(context.retrieved_chunks),
+                "citations": context.citations,
+                "thinking_steps": [
+                    {
+                        "agent": s.agent,
+                        "step": s.step,
+                        "icon": s.icon,
+                        "elapsed_ms": s.elapsed_ms,
+                        "provider": s.provider,
+                        "model": s.model,
+                    }
+                    for s in context.thinking_steps
+                ],
+            },
+        }
+
+    # ── Phase 2: DAG execution ────────────────────────────────────────────
+
+    async def _run_dag(self, context: AgentContext) -> AgentContext:
+        """
+        Execute parsed tasks as a DAG with parallel wave execution.
+
+        Called by run() when context.is_multi_task is True.
+        Merges results back into context.retrieved_chunks for synthesis.
+
+        Returns the updated context, ready for synthesis.
+        """
+        from app.orchestration.task_planner import TaskPlanner
+        from app.orchestration.result_store import ResultStore
+        from app.orchestration.executor import WaveExecutor
+
+        planner = TaskPlanner()
+        graph = planner.build_graph(context.parsed_tasks)
+
+        executor = WaveExecutor()
+        result_store = ResultStore()
+        await executor.execute_graph(graph, result_store, context)
+
+        # Merge parallel results back into context
+        context.retrieved_chunks = result_store.get_all_chunks()
+
+        # Attach DB results as metadata for synthesis to use
+        db_results = result_store.get_db_results()
+        if db_results:
+            context.metadata["db_results"] = db_results
+            # Build a combined answer from DB results for synthesis context
+            db_answers = "\n\n".join(
+                f"[DB Query {i+1}]: {r.answer}"
+                for i, r in enumerate(db_results)
+                if r.answer
+            )
+            if db_answers:
+                context.metadata["db_answer_context"] = db_answers
+
+        summary = result_store.summary()
+        logger.info(
+            f"⚡ DAG complete: {summary['success']}/{summary['total']} tasks succeeded, "
+            f"{len(context.retrieved_chunks)} chunks collected"
+        )
+        return context
+
+    async def _run_dag_stream(self, context: AgentContext) -> AsyncIterator[dict]:
+        """
+        Streaming DAG execution path for multi-task queries.
+
+        Yields thinking events as waves execute, then streams the synthesized answer.
+        """
+        from app.orchestration.task_planner import TaskPlanner
+        from app.orchestration.result_store import ResultStore
+        from app.orchestration.executor import WaveExecutor
+
+        planner = TaskPlanner()
+        graph = planner.build_graph(context.parsed_tasks)
+        result_store = ResultStore()
+        executor = WaveExecutor()
+
+        # execute_graph adds thinking steps to context — yield them as we go
+        prev_step_count = len(context.thinking_steps)
+        await executor.execute_graph(graph, result_store, context)
+
+        # Yield all new thinking steps added during DAG execution
+        for step in context.thinking_steps[prev_step_count:]:
+            yield self._thinking_event(step)
+
+        # Merge results
+        context.retrieved_chunks = result_store.get_all_chunks()
+        db_results = result_store.get_db_results()
+        if db_results:
+            context.metadata["db_results"] = db_results
+            db_answers = "\n\n".join(
+                f"[DB Query {i+1}]: {r.answer}"
+                for i, r in enumerate(db_results)
+                if r.answer
+            )
+            if db_answers:
+                context.metadata["db_answer_context"] = db_answers
+
+        # Stream synthesis using the merged results
+        yield {"type": "thinking", "data": {
+            "agent": "synthesis",
+            "step": f"Synthesizing answer from {len(context.retrieved_chunks)} chunks "
+                    f"+ {len(db_results)} DB results...",
+            "icon": "✍️",
+        }}
+
+        if context.retrieved_chunks or db_results:
+            from app.agents.synthesis_agent import SynthesisAgent, _SYSTEM_PROMPT
+            from app.llm.gateway import LLMGateway
+
+            gateway = LLMGateway.get_instance()
+            synth = SynthesisAgent()
+            chunk_context = synth._format_chunks(context)
+
+            # Append DB answers to synthesis context if available
+            db_ctx = context.metadata.get("db_answer_context", "")
+            if db_ctx:
+                chunk_context = f"{chunk_context}\n\nDatabase Query Results:\n{db_ctx}"
+
+            user_prompt = synth._build_user_prompt(context, chunk_context)
+            full_answer: list[str] = []
+
+            try:
+                async for chunk in gateway.generate_stream(
+                    prompt=user_prompt,
+                    system_instruction=_SYSTEM_PROMPT,
+                ):
+                    full_answer.append(chunk)
+                    yield {"type": "text", "data": chunk}
+
+                context.answer = synth._strip_citations("".join(full_answer).strip())
+                synth._build_citations(context)
+            except Exception as e:
+                context.answer = f"Generation failed: {str(e)[:100]}"
+                yield {"type": "text", "data": context.answer}
+        else:
+            context.answer = (
+                "I couldn't find relevant information to answer your question. "
+                "Please try rephrasing or uploading relevant documents."
+            )
+            yield {"type": "text", "data": context.answer}
+
+        context.finalize()
+        yield {
+            "type": "done",
+            "data": {
+                "confidence_score": context.confidence_score or 0.8,
+                "confidence_level": context.confidence_level or "HIGH",
+                "hallucination_risk": context.hallucination_risk or "low",
+                "retrieval_time_ms": round(context.retrieval_time_ms, 1),
+                "total_time_ms": round(context.total_time_ms, 1),
+                "chunks_used": len(context.retrieved_chunks),
+                "citations": context.citations,
+                "thinking_steps": [
+                    {
+                        "agent": s.agent,
+                        "step": s.step,
+                        "icon": s.icon,
+                        "elapsed_ms": s.elapsed_ms,
+                        "provider": getattr(s, "provider", ""),
+                        "model": getattr(s, "model", ""),
                     }
                     for s in context.thinking_steps
                 ],
