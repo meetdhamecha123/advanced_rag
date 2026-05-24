@@ -1,9 +1,6 @@
 """
 RAG Graph — LangGraph StateGraph that replaces the custom Orchestrator.
 
-
-RAG Graph — LangGraph StateGraph that replaces the custom Orchestrator.
-
 Pipeline: Router → Retrieval → Synthesis → END
 
 Compile once, reuse for every query. The compiled graph is a LangChain
@@ -27,6 +24,7 @@ from app.graph.nodes import (
     avalidator_node,
 )
 from app.agents.agent_context import AgentContext
+from app.llm.task_router import TaskType
 
 
 def build_rag_graph() -> StateGraph:
@@ -190,108 +188,6 @@ class RAGGraphRunner:
         # Single-task: use the existing linear streaming pipeline
         async for event in self._run_stream_v2(state):
             yield event
-        return
-        try:
-            result = await arouter_node(state)
-            state["context"] = result["context"]
-            context = state["context"]
-            if context.thinking_steps:
-                yield self._thinking_event(context.thinking_steps[-1])
-        except Exception as e:
-            yield {"type": "thinking", "data": {
-                "agent": "router",
-                "step": f"Route failed: {str(e)[:80]}",
-                "icon": "❌",
-            }}
-
-        # ── Step 2: Retrieve ──────────────────────────────────
-        try:
-            result = await aretrieval_node(state)
-            state["context"] = result["context"]
-            context = state["context"]
-            if context.thinking_steps:
-                yield self._thinking_event(context.thinking_steps[-1])
-        except Exception as e:
-            yield {"type": "thinking", "data": {
-                "agent": "retrieval",
-                "step": f"Retrieval failed: {str(e)[:80]}",
-                "icon": "❌",
-            }}
-
-        # ── Step 3: Stream synthesis ──────────────────────────
-        yield {"type": "thinking", "data": {
-            "agent": "synthesis",
-            "step": "Generating answer...",
-            "icon": "✍️",
-        }}
-
-        if context.retrieved_chunks:
-            from app.llm.gateway import LLMGateway
-            from app.agents.synthesis_agent import SynthesisAgent
-
-            gateway = LLMGateway.get_instance()
-            synth = SynthesisAgent()
-            chunk_context = synth._format_chunks(context)
-            system_prompt = synth._build_system_prompt(context) if hasattr(synth, '_build_system_prompt') else None
-            user_prompt = synth._build_user_prompt(context, chunk_context)
-
-            # Use the system prompt from the module constant if method doesn't exist
-            if system_prompt is None:
-                from app.agents.synthesis_agent import _SYSTEM_PROMPT
-                system_prompt = _SYSTEM_PROMPT
-
-            full_answer = []
-            try:
-                async for chunk in gateway.generate_stream(
-                    prompt=user_prompt,
-                    system_instruction=system_prompt,
-                ):
-                    full_answer.append(chunk)
-                    yield {"type": "text", "data": chunk}
-
-                context.answer = "".join(full_answer)
-                synth._build_citations(context)
-            except Exception as e:
-                error_msg = f"Generation failed: {str(e)[:100]}"
-                context.answer = error_msg
-                yield {"type": "text", "data": error_msg}
-        else:
-            no_docs_msg = (
-                "I couldn't find relevant information in the uploaded "
-                "documents to answer your question."
-            )
-            context.answer = no_docs_msg
-            yield {"type": "text", "data": no_docs_msg}
-
-        # ── Done ──────────────────────────────────────────────
-        context.confidence_score = 0.85
-        context.confidence_level = "HIGH"
-        context.is_valid = True
-        context.finalize()
-
-        yield {
-            "type": "done",
-            "data": {
-                "confidence_score": context.confidence_score,
-                "confidence_level": context.confidence_level,
-                "hallucination_risk": "low",
-                "retrieval_time_ms": round(context.retrieval_time_ms, 1),
-                "total_time_ms": round(context.total_time_ms, 1),
-                "chunks_used": len(context.retrieved_chunks),
-                "citations": context.citations,
-                "thinking_steps": [
-                    {
-                        "agent": s.agent,
-                        "step": s.step,
-                        "icon": s.icon,
-                        "elapsed_ms": s.elapsed_ms,
-                        "provider": s.provider,
-                        "model": s.model,
-                    }
-                    for s in context.thinking_steps
-                ],
-            },
-        }
 
     async def _run_stream_v2(self, state: RAGState) -> AsyncIterator[dict]:
         """Streaming version of the full agent workflow."""
@@ -323,8 +219,9 @@ class RAGGraphRunner:
         }}
 
         if context.retrieved_chunks:
-            from app.agents.synthesis_agent import SynthesisAgent, _SYSTEM_PROMPT
+            from app.agents.synthesis_agent import SynthesisAgent
             from app.llm.gateway import LLMGateway
+            from app.llm.prompt_templates.synthesis import SYNTHESIS_SYSTEM_PROMPT
 
             gateway = LLMGateway.get_instance()
             synth = SynthesisAgent()
@@ -335,7 +232,8 @@ class RAGGraphRunner:
             try:
                 async for chunk in gateway.generate_stream(
                     prompt=user_prompt,
-                    system_instruction=_SYSTEM_PROMPT,
+                    system_instruction=SYNTHESIS_SYSTEM_PROMPT,
+                    task_type=TaskType.SYNTHESIZE,
                 ):
                     full_answer.append(chunk)
                     yield {"type": "text", "data": chunk}
@@ -489,8 +387,9 @@ class RAGGraphRunner:
         }}
 
         if context.retrieved_chunks or db_results:
-            from app.agents.synthesis_agent import SynthesisAgent, _SYSTEM_PROMPT
+            from app.agents.synthesis_agent import SynthesisAgent
             from app.llm.gateway import LLMGateway
+            from app.llm.prompt_templates.synthesis import SYNTHESIS_SYSTEM_PROMPT
 
             gateway = LLMGateway.get_instance()
             synth = SynthesisAgent()
@@ -507,7 +406,8 @@ class RAGGraphRunner:
             try:
                 async for chunk in gateway.generate_stream(
                     prompt=user_prompt,
-                    system_instruction=_SYSTEM_PROMPT,
+                    system_instruction=SYNTHESIS_SYSTEM_PROMPT,
+                    task_type=TaskType.SYNTHESIZE,
                 ):
                     full_answer.append(chunk)
                     yield {"type": "text", "data": chunk}

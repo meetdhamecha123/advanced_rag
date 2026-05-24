@@ -31,7 +31,7 @@ class SemanticCache:
 
     def __init__(self):
         self.settings = get_settings()
-        self.store = CacheStore()
+        self._cache_store = CacheStore()
         self.embedder = Embedder()
         self.threshold = self.settings.cache_similarity_threshold
         self._embedding_cache_key = "___embeddings_index___"
@@ -88,7 +88,7 @@ class SemanticCache:
 
         # Check if best match exceeds threshold
         if best_key and best_score >= self.threshold:
-            cached = self.store.get(best_key)
+            cached = self._cache_store.get(best_key)
             if cached and "response" in cached:
                 logger.info(
                     f"Cache HIT (score={best_score:.4f}, {elapsed_ms:.1f}ms)",
@@ -105,7 +105,7 @@ class SemanticCache:
         )
         return None
 
-    async def store(
+    async def cache_response(
         self,
         query: str,
         document_id: Optional[str],
@@ -135,7 +135,7 @@ class SemanticCache:
             "document_id": document_id,
             "response": response.model_dump(),
         }
-        stored = self.store.set(cache_key, cache_entry)
+        stored = self._cache_store.set(cache_key, cache_entry)
 
         if stored:
             # Update embeddings index
@@ -164,7 +164,7 @@ class SemanticCache:
                 keys_to_delete.append(cache_key)
 
         for key in keys_to_delete:
-            self.store.delete(key)
+            self._cache_store.delete(key)
             if key in index:
                 del index[key]
 
@@ -193,7 +193,7 @@ class SemanticCache:
 
     def _get_embedding_index(self) -> dict:
         """Load the embeddings index from cache."""
-        entry = self.store.get(self._embedding_cache_key)
+        entry = self._cache_store.get(self._embedding_cache_key)
         if entry and "index" in entry:
             return entry["index"]
         return {}
@@ -215,7 +215,7 @@ class SemanticCache:
 
     def _save_embedding_index(self, index: dict) -> None:
         """Persist the embeddings index."""
-        self.store.set(
+        self._cache_store.set(
             self._embedding_cache_key,
             {"index": index},
             ttl=86400 * 30,  # 30-day TTL on the index itself

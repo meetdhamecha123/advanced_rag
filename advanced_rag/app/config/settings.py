@@ -30,7 +30,12 @@ class Settings(BaseSettings):
 
     # ── API ──────────────────────────────────────────────────────────────
     api_v1_prefix: str = "/api/v1"
-    cors_origins: list[str] = ["*"]
+    cors_origins: list[str] = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ]
 
     # ── Authentication ───────────────────────────────────────────────────
     # Set RAG_API_KEY to enable API key authentication on all endpoints.
@@ -78,7 +83,7 @@ class Settings(BaseSettings):
     # ── NVIDIA NIM LLM ────────────────────────────────────────────────────
     nvidia_api_key: str = Field(default="", description="NVIDIA API key (nvapi-...)")
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "moonshotai/kimi-k2.6"
+    nvidia_model: str = "mistralai/mistral-large-2"
 
 
     # ── LLM Gateway ───────────────────────────────────────────────────────
@@ -89,6 +94,20 @@ class Settings(BaseSettings):
     # ── Database Communicator ─────────────────────────────────────────────
     db_encryption_key: str = Field(default="", description="Fernet key for encrypting DB credentials. Generate with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'")
 
+    # ── Google OAuth2 ────────────────────────────────────────────────────
+    google_client_id: str = Field(default="", description="Google OAuth2 Client ID from Google Cloud Console")
+    google_client_secret: str = Field(default="", description="Google OAuth2 Client Secret")
+    google_redirect_uri: str = Field(default="http://localhost:8000/api/v1/integrations/callback/google", description="OAuth callback URL (must match Google Console config)")
+
+    # ── Slack OAuth2 ─────────────────────────────────────────────────────
+    slack_client_id: str = Field(default="", description="Slack App Client ID")
+    slack_client_secret: str = Field(default="", description="Slack App Client Secret")
+    slack_redirect_uri: str = Field(default="http://localhost:8000/api/v1/integrations/callback/slack", description="Slack OAuth callback URL")
+
+    # ── MCP Integration Config ───────────────────────────────────────────
+    oauth_encryption_key: str = Field(default="", description="Fernet key for encrypting OAuth tokens. Reuses db_encryption_key if empty.")
+    mcp_confirmation_timeout_seconds: int = 300  # 5 min timeout for confirmations
+    mcp_max_workflow_steps: int = 10             # Max steps in a single workflow
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA

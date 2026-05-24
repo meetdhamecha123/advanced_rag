@@ -5,6 +5,7 @@ Stores document metadata (id, name, size, type, status, timestamps).
 
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
+import sqlalchemy
 
 from app.config.settings import get_settings
 
@@ -46,6 +47,10 @@ async def init_db() -> None:
     from app.db import models  # noqa: F401 — register models
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Enable WAL journal mode for better concurrent access
+        # (required when running multiple uvicorn workers against SQLite)
+        await conn.execute(sqlalchemy.text("PRAGMA journal_mode=WAL"))
+        await conn.execute(sqlalchemy.text("PRAGMA busy_timeout=5000"))
 
 
 async def close_db() -> None:

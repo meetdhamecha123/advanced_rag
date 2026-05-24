@@ -19,6 +19,7 @@ from typing import Optional
 from loguru import logger
 
 from app.llm.gateway import LLMGateway
+from app.llm.task_router import TaskType
 
 
 # Confidence threshold below which we escalate
@@ -103,6 +104,7 @@ class ConfidenceEscalation:
             improved = await self._gateway.generate(
                 prompt=user_prompt,
                 system_instruction=system_prompt,
+                task_type=TaskType.SYNTHESIZE,
             )
 
             if improved and len(improved.strip()) > 50:

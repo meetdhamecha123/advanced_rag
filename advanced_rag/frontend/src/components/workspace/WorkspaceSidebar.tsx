@@ -1,26 +1,22 @@
 /**
- * WorkspaceSidebar — VS Code-style left panel with Documents + Chats tabs.
- * Documents have bigger items with file type icons and multi-select checkboxes.
+ * WorkspaceSidebar — Premium VS Code/Linear-inspired sidebar.
+ * Matches Database page design system: same section headers, left-border active state,
+ * compact 40px top row, lucide icons, thin scrollbar.
  */
 
+import { useState } from 'react';
 import {
-  Box, Typography, Button, IconButton, Tabs, Tab,
-  Checkbox, Chip, alpha, Tooltip,
+  Box, Typography, IconButton, Checkbox,
+  CircularProgress, Collapse, alpha, Tooltip,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
-  Add,
-  Close as CloseIcon,
-  ChatBubbleOutlineRounded as ChatIcon,
-  Circle,
-  SelectAll,
-  Deselect,
-  PictureAsPdf,
-  Description,
-  TextSnippet,
-  Image as ImageIcon,
-  TableChart,
-  InsertDriveFile,
+  FileText, Files, MessageSquare, Plus, Trash2,
+  CheckSquare, Square,
+} from 'lucide-react';
+import {
+  PictureAsPdf, Description, TextSnippet,
+  Image as ImageIcon, TableChart, InsertDriveFile,
 } from '@mui/icons-material';
 import { useWorkspaceStore, type SidebarTab } from '@/stores/useWorkspaceStore';
 import { useUIStore } from '@/stores/useUIStore';
@@ -40,115 +36,8 @@ function getFileInfo(mimeType: string): { icon: typeof PictureAsPdf; color: stri
   return { icon: InsertDriveFile, color: '#6B7280', label: 'FILE' };
 }
 
-export default function WorkspaceSidebar() {
-  const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
-
-  const sidebarTab = useWorkspaceStore((s) => s.sidebarTab);
-  const setSidebarTab = useWorkspaceStore((s) => s.setSidebarTab);
-  const activeDocument = useWorkspaceStore((s) => s.activeDocument);
-  const openDocument = useWorkspaceStore((s) => s.openDocument);
-  const selectedDocIds = useWorkspaceStore((s) => s.selectedDocIds);
-
-  const activeChatId = useUIStore((s) => s.activeChatId);
-  const setActiveChatId = useUIStore((s) => s.setActiveChatId);
-
-  const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
-
-  return (
-    <Box
-      sx={{
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        bgcolor: isDark ? alpha('#0D1117', 0.92) : alpha('#F5F7FA', 0.95),
-        backdropFilter: 'blur(16px)',
-        borderRight: `1px solid ${border}`,
-        overflow: 'hidden',
-      }}
-    >
-      {/* Tabs */}
-      <Tabs
-        value={sidebarTab}
-        onChange={(_, v) => setSidebarTab(v as SidebarTab)}
-        variant="fullWidth"
-        sx={{
-          minHeight: 36,
-          borderBottom: `1px solid ${border}`,
-          '& .MuiTab-root': {
-            minHeight: 36,
-            fontSize: '0.72rem',
-            fontWeight: 600,
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-            py: 0,
-          },
-          '& .MuiTabs-indicator': { height: 2 },
-        }}
-      >
-        <Tab
-          icon={<InsertDriveFile sx={{ fontSize: 15 }} />}
-          iconPosition="start"
-          label="Explorer"
-          value="documents"
-        />
-        <Tab
-          icon={<ChatIcon sx={{ fontSize: 15 }} />}
-          iconPosition="start"
-          label="Chats"
-          value="chats"
-        />
-      </Tabs>
-
-      {/* Selected docs count badge */}
-      {sidebarTab === 'documents' && selectedDocIds.length > 0 && (
-        <Box sx={{
-          px: 1.25, py: 0.5,
-          borderBottom: `1px solid ${border}`,
-          bgcolor: alpha(theme.palette.primary.main, isDark ? 0.06 : 0.04),
-          display: 'flex', alignItems: 'center', gap: 0.5,
-        }}>
-          <Chip
-            size="small"
-            label={`${selectedDocIds.length} doc${selectedDocIds.length !== 1 ? 's' : ''} selected for chat`}
-            sx={{
-              height: 20, fontSize: '0.62rem', fontWeight: 600,
-              bgcolor: alpha(theme.palette.primary.main, 0.12),
-              color: theme.palette.primary.main,
-            }}
-          />
-        </Box>
-      )}
-
-      {/* Tab Content */}
-      <Box sx={{ flex: 1, overflow: 'auto',
-        '&::-webkit-scrollbar': { width: 4 },
-        '&::-webkit-scrollbar-thumb': { bgcolor: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)', borderRadius: 2 },
-      }}>
-        {sidebarTab === 'documents' ? (
-          <DocumentsList
-            activeDocId={activeDocument?.id ?? null}
-            onSelect={openDocument}
-          />
-        ) : (
-          <ChatsList
-            activeChatId={activeChatId}
-            onSelect={setActiveChatId}
-          />
-        )}
-      </Box>
-    </Box>
-  );
-}
-
-/* ── Documents Tab ────────────────────────────────────────────────────────── */
-function DocumentsList({
-  activeDocId,
-  onSelect,
-}: {
-  activeDocId: string | null;
-  onSelect: (doc: DocumentMetadata) => void;
-}) {
+/* ── Documents Tab ─────────────────────────────────────────────────────────── */
+function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; onSelect: (doc: DocumentMetadata) => void }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
   const { data } = useDocuments(1, 100, 'indexed');
@@ -158,153 +47,164 @@ function DocumentsList({
   const toggleDocSelection = useWorkspaceStore((s) => s.toggleDocSelection);
   const setSelectedDocIds = useWorkspaceStore((s) => s.setSelectedDocIds);
 
-  if (docs.length === 0) {
-    return (
-      <Box sx={{ py: 6, textAlign: 'center' }}>
-        <InsertDriveFile sx={{ fontSize: 36, color: 'text.disabled', mb: 1 }} />
-        <Typography sx={{ fontSize: '0.78rem', color: 'text.disabled' }}>
-          No indexed documents
-        </Typography>
-        <Typography sx={{ fontSize: '0.65rem', color: 'text.disabled', mt: 0.5 }}>
-          Upload documents to get started
-        </Typography>
-      </Box>
-    );
-  }
-
   const allSelected = docs.length > 0 && docs.every((d) => selectedDocIds.includes(d.id));
+  const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
 
   return (
-    <Box sx={{ py: 0.75 }}>
+    <Box sx={{ py: 0.5 }}>
       {/* Section header */}
-      <Box sx={{ display: 'flex', alignItems: 'center', px: 1.25, py: 0.5, mb: 0.25 }}>
-        <Typography
-          sx={{
-            flex: 1, fontSize: '0.62rem', fontWeight: 700,
-            color: theme.palette.primary.main, letterSpacing: '0.06em',
-            textTransform: 'uppercase',
-          }}
-        >
-          Documents · {docs.length}
+      <Box sx={{
+        px: 1.5, py: 0.85,
+        display: 'flex', alignItems: 'center', gap: 0.5,
+        borderBottom: `1px solid ${border}`, flexShrink: 0,
+      }}>
+        <Files size={12} style={{ color: theme.palette.text.disabled, flexShrink: 0 }} />
+        <Typography variant="caption" fontWeight={600} sx={{
+          flex: 1, fontSize: 10.5, color: 'text.disabled',
+          textTransform: 'uppercase', letterSpacing: 0.7,
+        }}>
+          Documents{docs.length > 0 ? ` · ${docs.length}` : ''}
         </Typography>
-        <Tooltip title={allSelected ? 'Deselect all' : 'Select all for chat'}>
-          <IconButton
-            size="small"
-            onClick={() => {
-              if (allSelected) setSelectedDocIds([]);
-              else setSelectedDocIds(docs.map((d) => d.id));
-            }}
-            sx={{ p: 0.3, color: 'text.disabled', '&:hover': { color: 'primary.main' } }}
-          >
-            {allSelected
-              ? <Deselect sx={{ fontSize: 14 }} />
-              : <SelectAll sx={{ fontSize: 14 }} />
-            }
-          </IconButton>
-        </Tooltip>
+
+        {docs.length > 0 && (
+          <Tooltip title={allSelected ? 'Deselect all' : 'Select all for chat'} arrow>
+            <IconButton
+              size="small"
+              onClick={() => { if (allSelected) setSelectedDocIds([]); else setSelectedDocIds(docs.map((d) => d.id)); }}
+              aria-label={allSelected ? 'Deselect all' : 'Select all'}
+              sx={{ p: 0.35, color: 'text.disabled', '&:hover': { color: 'primary.main' } }}
+            >
+              {allSelected ? <CheckSquare size={13} /> : <Square size={13} />}
+            </IconButton>
+          </Tooltip>
+        )}
       </Box>
 
-      {/* Document items */}
-      {docs.map((doc) => {
-        const isActive = doc.id === activeDocId;
-        const isChecked = selectedDocIds.includes(doc.id);
-        const fileInfo = getFileInfo(doc.mime_type);
-        const FileIcon = fileInfo.icon;
-
-        return (
-          <Box
-            key={doc.id}
-            sx={{
-              display: 'flex', alignItems: 'center', gap: 0.5,
-              px: 0.75, py: 0.5, mx: 0.75, mb: 0.5,
-              borderRadius: '8px',
-              bgcolor: isActive
-                ? alpha(theme.palette.primary.main, isDark ? 0.14 : 0.08)
-                : 'transparent',
-              borderLeft: isActive
-                ? `3px solid ${theme.palette.primary.main}`
-                : '3px solid transparent',
-              transition: 'all 0.15s ease',
-              cursor: 'pointer',
-              '&:hover': {
-                bgcolor: isActive
-                  ? alpha(theme.palette.primary.main, isDark ? 0.16 : 0.10)
-                  : isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-              },
-            }}
-          >
-            {/* Checkbox */}
-            <Checkbox
-              size="small"
-              checked={isChecked}
-              onChange={() => toggleDocSelection(doc.id)}
-              onClick={(e) => e.stopPropagation()}
-              sx={{
-                p: 0.3,
-                '& .MuiSvgIcon-root': { fontSize: 16 },
-                color: 'text.disabled',
-                '&.Mui-checked': { color: theme.palette.primary.main },
-              }}
-            />
-
-            {/* File icon + name (click to open) */}
-            <Box
-              onClick={() => onSelect(doc)}
-              sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flex: 1, minWidth: 0 }}
-            >
-              {/* File type icon */}
+      {docs.length === 0 ? (
+        <Box sx={{ px: 2, pt: 4, textAlign: 'center' }}>
+          <Box sx={{
+            width: 40, height: 40, borderRadius: '12px', mx: 'auto', mb: 1.5,
+            bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            border: `1px dashed ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)'}`,
+          }}>
+            <FileText size={18} style={{ color: theme.palette.text.disabled }} />
+          </Box>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 11.5, mb: 0.5 }}>
+            No indexed documents
+          </Typography>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 10.5 }}>
+            Upload documents to get started
+          </Typography>
+        </Box>
+      ) : (
+        <Box sx={{ pt: 0.25 }}>
+          {/* Selected count pill */}
+          {selectedDocIds.length > 0 && (
+            <Box sx={{
+              mx: 1.5, mb: 0.5, px: 1, py: 0.4, borderRadius: 1.5,
+              bgcolor: alpha(theme.palette.primary.main, 0.08),
+              border: `1px solid ${alpha(theme.palette.primary.main, 0.2)}`,
+              display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            }}>
+              <Typography variant="caption" sx={{ fontSize: 10.5, color: 'primary.main', fontWeight: 600 }}>
+                {selectedDocIds.length} doc{selectedDocIds.length !== 1 ? 's' : ''} selected for chat
+              </Typography>
               <Box
+                role="button" tabIndex={0}
+                onClick={() => setSelectedDocIds([])}
+                onKeyDown={(e) => { if (e.key === 'Enter') setSelectedDocIds([]); }}
+                sx={{ fontSize: 10, color: 'primary.main', cursor: 'pointer', opacity: 0.7, '&:hover': { opacity: 1 }, ml: 0.5 }}
+              >
+                ×
+              </Box>
+            </Box>
+          )}
+
+          {docs.map((doc) => {
+            const isActive = doc.id === activeDocId;
+            const isChecked = selectedDocIds.includes(doc.id);
+            const fileInfo = getFileInfo(doc.mime_type);
+            const FileIcon = fileInfo.icon;
+
+            return (
+              <Box
+                key={doc.id}
+                role="treeitem"
+                aria-selected={isActive}
+                tabIndex={0}
+                onKeyDown={(e) => { if (e.key === 'Enter') onSelect(doc); }}
                 sx={{
-                  width: 30, height: 30, borderRadius: '6px', flexShrink: 0,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  bgcolor: alpha(fileInfo.color, isDark ? 0.12 : 0.08),
+                  display: 'flex', alignItems: 'center', gap: 0.5,
+                  px: 1.5, py: 0.8, cursor: 'pointer',
+                  borderLeft: `2px solid ${isActive ? fileInfo.color : 'transparent'}`,
+                  bgcolor: isActive
+                    ? alpha(fileInfo.color, isDark ? 0.08 : 0.06)
+                    : 'transparent',
+                  transition: 'all 0.12s ease',
+                  outline: 'none',
+                  '&:hover': {
+                    bgcolor: isActive
+                      ? alpha(fileInfo.color, isDark ? 0.1 : 0.08)
+                      : isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)',
+                  },
+                  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: -2 },
                 }}
               >
-                <FileIcon sx={{ fontSize: 16, color: fileInfo.color }} />
-              </Box>
-
-              {/* Name + meta */}
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography
+                {/* Checkbox */}
+                <Checkbox
+                  size="small"
+                  checked={isChecked}
+                  onChange={() => toggleDocSelection(doc.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label={`Select ${doc.name} for chat`}
                   sx={{
-                    fontSize: '0.76rem',
-                    fontWeight: isActive ? 600 : 500,
-                    color: isActive ? theme.palette.text.primary : theme.palette.text.secondary,
-                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                    lineHeight: 1.3,
+                    p: 0.25, flexShrink: 0,
+                    color: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.2)',
+                    '&.Mui-checked': { color: fileInfo.color },
+                    '& .MuiSvgIcon-root': { fontSize: 15 },
                   }}
-                >
-                  {doc.name}
-                </Typography>
-                <Typography
-                  sx={{
-                    fontSize: '0.58rem', color: 'text.disabled',
-                    overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-                  }}
-                >
-                  {fileInfo.label} · {formatFileSize(doc.file_size)}
-                  {doc.page_count ? ` · ${doc.page_count}p` : ''}
-                </Typography>
-              </Box>
+                />
 
-              {/* Status dot */}
-              <Circle sx={{ fontSize: 7, color: '#10B981', flexShrink: 0 }} />
-            </Box>
-          </Box>
-        );
-      })}
+                {/* File icon + name (click to open) */}
+                <Box
+                  onClick={() => onSelect(doc)}
+                  sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flex: 1, minWidth: 0 }}
+                >
+                  <Box sx={{
+                    width: 26, height: 26, borderRadius: '6px', flexShrink: 0,
+                    bgcolor: alpha(fileInfo.color, isDark ? 0.18 : 0.12),
+                    border: `1px solid ${alpha(fileInfo.color, 0.2)}`,
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}>
+                    <FileIcon sx={{ fontSize: 14, color: fileInfo.color }} />
+                  </Box>
+
+                  <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Typography noWrap sx={{
+                      fontSize: 12.5, fontWeight: isActive ? 600 : 450,
+                      color: isActive ? 'text.primary' : 'text.secondary', lineHeight: 1.3,
+                    }}>
+                      {doc.name}
+                    </Typography>
+                    <Typography noWrap sx={{ fontSize: 10, color: 'text.disabled' }}>
+                      {fileInfo.label} · {formatFileSize(doc.file_size)}
+                      {doc.page_count ? ` · ${doc.page_count}p` : ''}
+                    </Typography>
+                  </Box>
+
+                </Box>
+              </Box>
+            );
+          })}
+        </Box>
+      )}
     </Box>
   );
 }
 
-/* ── Chats Tab ────────────────────────────────────────────────────────────── */
-function ChatsList({
-  activeChatId,
-  onSelect,
-}: {
-  activeChatId: string | null;
-  onSelect: (id: string | null) => void;
-}) {
+/* ── Chats Tab ─────────────────────────────────────────────────────────────── */
+function ChatsList({ activeChatId, onSelect }: { activeChatId: string | null; onSelect: (id: string | null) => void }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
@@ -317,156 +217,256 @@ function ChatsList({
 
   const activeDocId = activeDocument?.id;
   const docSessions = activeDocId
-    ? sessions.filter((s) =>
-        s.document_ids?.includes(activeDocId) || s.document_id === activeDocId
-      )
+    ? sessions.filter((s) => s.document_ids?.includes(activeDocId) || s.document_id === activeDocId)
     : [];
   const otherSessions = activeDocId
-    ? sessions.filter((s) =>
-        !s.document_ids?.includes(activeDocId) && s.document_id !== activeDocId
-      )
+    ? sessions.filter((s) => !s.document_ids?.includes(activeDocId) && s.document_id !== activeDocId)
     : sessions;
+
+  const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
 
   const handleNew = () => {
     const docIds = selectedDocIds.length > 0
       ? selectedDocIds
-      : activeDocument
-        ? [activeDocument.id]
-        : undefined;
+      : activeDocument ? [activeDocument.id] : undefined;
     createSession.mutate({
       title: activeDocument?.name ?? 'New Chat',
       document_ids: docIds,
-    }, {
-      onSuccess: (session) => onSelect(session.id),
-    });
+    }, { onSuccess: (session) => onSelect(session.id) });
   };
 
-  const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
+  const SectionLabel = ({ label }: { label: string }) => (
+    <Typography sx={{
+      px: 1.5, pt: 1, pb: 0.5, fontSize: 10, fontWeight: 700,
+      color: 'text.disabled', textTransform: 'uppercase', letterSpacing: 0.7, display: 'block',
+    }}>
+      {label}
+    </Typography>
+  );
 
   return (
-    <Box sx={{ py: 0.75 }}>
-      <Box sx={{ px: 1, mb: 0.75 }}>
-        <Button
-          fullWidth variant="contained" size="small"
-          startIcon={<Add sx={{ fontSize: 14 }} />}
+    <Box sx={{ py: 0.5 }}>
+      {/* New chat button */}
+      <Box sx={{ px: 1.5, pt: 1, pb: 0.75, borderBottom: `1px solid ${border}` }}>
+        <Box
+          role="button" tabIndex={0}
           onClick={handleNew}
-          disabled={createSession.isPending}
+          onKeyDown={(e) => { if (e.key === 'Enter') handleNew(); }}
           sx={{
-            borderRadius: '8px', py: 0.6, fontSize: '0.72rem', fontWeight: 600,
-            boxShadow: 'none',
-            '&:hover': { boxShadow: `0 4px 14px ${alpha(theme.palette.primary.main, 0.3)}` },
+            display: 'flex', alignItems: 'center', gap: 0.75,
+            px: 1.25, py: 0.7, borderRadius: '8px', cursor: 'pointer',
+            border: `1px dashed ${alpha(theme.palette.primary.main, 0.35)}`,
+            color: 'primary.main',
+            transition: 'all 0.15s',
+            outline: 'none',
+            '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.06), borderStyle: 'solid' },
+            '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
           }}
         >
-          New Chat
-        </Button>
+          {createSession.isPending
+            ? <CircularProgress size={12} />
+            : <Plus size={13} />
+          }
+          <Typography variant="caption" fontWeight={600} sx={{ fontSize: 12 }}>
+            New Chat
+          </Typography>
+        </Box>
       </Box>
 
-      {/* Document-specific sessions */}
-      {activeDocId && docSessions.length > 0 && (
-        <>
-          <Typography sx={{ px: 1.5, py: 0.4, fontSize: '0.58rem', fontWeight: 700, color: theme.palette.primary.main, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
-            This Document
-          </Typography>
-          {docSessions.map((session) => (
-            <ChatSessionRow
-              key={session.id}
-              session={session}
-              isActive={session.id === activeChatId}
-              onSelect={() => onSelect(session.id)}
-              onDelete={() => deleteSession.mutate(session.id)}
-            />
-          ))}
-        </>
-      )}
-
-      {/* Other sessions */}
-      {otherSessions.length > 0 && (
-        <>
-          {activeDocId && docSessions.length > 0 && (
-            <Box sx={{ mx: 1, my: 0.5, borderTop: `1px solid ${border}` }} />
-          )}
-          <Typography sx={{ px: 1.5, py: 0.4, fontSize: '0.58rem', fontWeight: 700, color: 'text.disabled', letterSpacing: '0.05em', textTransform: 'uppercase' }}>
-            {activeDocId ? 'Other Chats' : 'All Chats'}
-          </Typography>
-          {otherSessions.map((session) => (
-            <ChatSessionRow
-              key={session.id}
-              session={session}
-              isActive={session.id === activeChatId}
-              onSelect={() => onSelect(session.id)}
-              onDelete={() => deleteSession.mutate(session.id)}
-            />
-          ))}
-        </>
-      )}
-
-      {sessions.length === 0 && (
-        <Box sx={{ py: 4, textAlign: 'center' }}>
-          <ChatIcon sx={{ fontSize: 28, color: 'text.disabled', mb: 0.5 }} />
-          <Typography sx={{ fontSize: '0.72rem', color: 'text.disabled' }}>
+      {sessions.length === 0 ? (
+        <Box sx={{ px: 2, pt: 4, textAlign: 'center' }}>
+          <Box sx={{
+            width: 40, height: 40, borderRadius: '12px', mx: 'auto', mb: 1.5,
+            bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            border: `1px dashed ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)'}`,
+          }}>
+            <MessageSquare size={18} style={{ color: theme.palette.text.disabled }} />
+          </Box>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 11.5 }}>
             No chats yet
           </Typography>
         </Box>
+      ) : (
+        <>
+          {activeDocId && docSessions.length > 0 && (
+            <>
+              <SectionLabel label="This Document" />
+              {docSessions.map((session) => (
+                <ChatSessionRow
+                  key={session.id} session={session}
+                  isActive={session.id === activeChatId}
+                  onSelect={() => onSelect(session.id)}
+                  onDelete={() => deleteSession.mutate(session.id)}
+                />
+              ))}
+            </>
+          )}
+          {otherSessions.length > 0 && (
+            <>
+              <SectionLabel label={activeDocId ? 'Other Chats' : 'All Chats'} />
+              {otherSessions.map((session) => (
+                <ChatSessionRow
+                  key={session.id} session={session}
+                  isActive={session.id === activeChatId}
+                  onSelect={() => onSelect(session.id)}
+                  onDelete={() => deleteSession.mutate(session.id)}
+                />
+              ))}
+            </>
+          )}
+        </>
       )}
     </Box>
   );
 }
 
-/* ── Single Chat Session Row ──────────────────────────────────────────────── */
-function ChatSessionRow({
-  session,
-  isActive,
-  onSelect,
-  onDelete,
-}: {
+/* ── Chat Session Row ─────────────────────────────────────────────────────── */
+function ChatSessionRow({ session, isActive, onSelect, onDelete }: {
   session: { id: string; title: string; updated_at: string };
-  isActive: boolean;
-  onSelect: () => void;
-  onDelete: () => void;
+  isActive: boolean; onSelect: () => void; onDelete: () => void;
 }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
+  const [hovered, setHovered] = useState(false);
 
   return (
     <Box
+      role="treeitem"
+      aria-selected={isActive}
+      tabIndex={0}
       onClick={onSelect}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onKeyDown={(e) => { if (e.key === 'Enter') onSelect(); }}
       sx={{
-        display: 'flex', alignItems: 'center', gap: 1,
-        px: 1.25, py: 0.6, mx: 0.75, mb: 0.25,
-        borderRadius: '8px', cursor: 'pointer',
+        display: 'flex', alignItems: 'center', gap: 0.75,
+        px: 1.5, py: 0.8, cursor: 'pointer',
+        borderLeft: `2px solid ${isActive ? theme.palette.primary.main : 'transparent'}`,
         bgcolor: isActive
-          ? alpha(theme.palette.primary.main, isDark ? 0.12 : 0.07)
-          : 'transparent',
-        borderLeft: isActive
-          ? `3px solid ${theme.palette.primary.main}`
-          : '3px solid transparent',
+          ? alpha(theme.palette.primary.main, isDark ? 0.08 : 0.06)
+          : hovered ? alpha(theme.palette.text.primary, isDark ? 0.03 : 0.02) : 'transparent',
         transition: 'all 0.12s',
-        '&:hover': {
-          bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-        },
-        '&:hover .delete-btn': { opacity: 0.5 },
+        outline: 'none',
+        '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: -2 },
       }}
     >
-      <ChatIcon sx={{ fontSize: 13, color: isActive ? theme.palette.primary.main : 'text.disabled', flexShrink: 0 }} />
+      <MessageSquare size={12} style={{ color: isActive ? theme.palette.primary.main : theme.palette.text.disabled, flexShrink: 0 }} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography sx={{
-          fontSize: '0.74rem', fontWeight: isActive ? 600 : 400,
-          color: isActive ? theme.palette.text.primary : theme.palette.text.secondary,
-          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-        }}>
+        <Typography noWrap sx={{ fontSize: 12.5, fontWeight: isActive ? 600 : 450, color: isActive ? 'text.primary' : 'text.secondary' }}>
           {session.title}
         </Typography>
-        <Typography sx={{ fontSize: '0.58rem', color: 'text.disabled' }}>
+        <Typography sx={{ fontSize: 10, color: 'text.disabled' }}>
           {formatDate(session.updated_at)}
         </Typography>
       </Box>
-      <IconButton
-        className="delete-btn" size="small"
-        onClick={(e) => { e.stopPropagation(); if (confirm('Delete?')) onDelete(); }}
-        sx={{ opacity: 0, p: 0.25, flexShrink: 0, transition: 'opacity 0.15s', color: 'text.disabled', '&:hover': { opacity: 1, color: 'error.main' } }}
+      {hovered && (
+        <Tooltip title="Delete chat" arrow>
+          <IconButton
+            size="small"
+            onClick={(e) => { e.stopPropagation(); if (confirm('Delete this chat?')) onDelete(); }}
+            sx={{ p: 0.3, color: 'text.disabled', '&:hover': { color: 'error.main' }, flexShrink: 0 }}
+          >
+            <Trash2 size={12} />
+          </IconButton>
+        </Tooltip>
+      )}
+    </Box>
+  );
+}
+
+/* ── Main Sidebar ─────────────────────────────────────────────────────────── */
+export default function WorkspaceSidebar() {
+  const theme = useTheme();
+  const isDark = theme.palette.mode === 'dark';
+
+  const sidebarTab = useWorkspaceStore((s) => s.sidebarTab);
+  const setSidebarTab = useWorkspaceStore((s) => s.setSidebarTab);
+  const activeDocument = useWorkspaceStore((s) => s.activeDocument);
+  const openDocument = useWorkspaceStore((s) => s.openDocument);
+
+  const activeChatId = useUIStore((s) => s.activeChatId);
+  const setActiveChatId = useUIStore((s) => s.setActiveChatId);
+
+  const border = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
+
+  const TABS: Array<{ value: SidebarTab; icon: React.ReactNode; label: string }> = [
+    { value: 'documents', icon: <Files size={13} />, label: 'Explorer' },
+    { value: 'chats', icon: <MessageSquare size={13} />, label: 'Chats' },
+  ];
+
+  return (
+    <Box
+      role="navigation"
+      aria-label="Workspace sidebar"
+      sx={{
+        height: '100%', display: 'flex', flexDirection: 'column',
+        bgcolor: isDark ? '#161B22' : '#F6F8FA',
+        borderRight: `1px solid ${border}`,
+        overflow: 'hidden',
+      }}
+    >
+      {/* ── Tab Header ── */}
+      <Box sx={{
+        px: 1, py: 0.6, display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0,
+        borderBottom: `1px solid ${border}`,
+      }}>
+        {/* Segmented control */}
+        <Box sx={{
+          display: 'flex', alignItems: 'center', gap: 0.25, flex: 1,
+          p: 0.4, borderRadius: 1.5,
+          bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.05)',
+          border: `1px solid ${border}`,
+        }}>
+          {TABS.map(({ value, icon, label }) => {
+            const isActive = sidebarTab === value;
+            return (
+              <Box
+                key={value}
+                role="tab"
+                aria-selected={isActive}
+                tabIndex={0}
+                onClick={() => setSidebarTab(value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setSidebarTab(value); }}
+                sx={{
+                  flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5,
+                  px: 0.75, py: 0.45, borderRadius: 1, cursor: 'pointer',
+                  bgcolor: isActive ? isDark ? 'rgba(255,255,255,0.1)' : '#FFFFFF' : 'transparent',
+                  boxShadow: isActive ? '0 1px 3px rgba(0,0,0,0.1)' : 'none',
+                  color: isActive ? 'text.primary' : 'text.disabled',
+                  transition: 'all 0.15s',
+                  outline: 'none',
+                  '&:hover': { color: 'text.primary' },
+                  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
+                }}
+              >
+                {icon}
+                <Typography variant="caption" fontWeight={isActive ? 600 : 500} sx={{ fontSize: 11 }}>
+                  {label}
+                </Typography>
+              </Box>
+            );
+          })}
+        </Box>
+      </Box>
+
+      {/* ── Tab Content ── */}
+      <Box
+        role="tabpanel"
+        sx={{
+          flex: 1, overflowY: 'auto', minHeight: 0,
+          '&::-webkit-scrollbar': { width: 4 },
+          '&::-webkit-scrollbar-track': { background: 'transparent' },
+          '&::-webkit-scrollbar-thumb': { background: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)', borderRadius: 2 },
+          '&::-webkit-scrollbar-thumb:hover': { background: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)' },
+        }}
       >
-        <CloseIcon sx={{ fontSize: 12 }} />
-      </IconButton>
+        {sidebarTab === 'documents' ? (
+          <DocumentsList activeDocId={activeDocument?.id ?? null} onSelect={openDocument} />
+        ) : (
+          <ChatsList activeChatId={activeChatId} onSelect={setActiveChatId} />
+        )}
+      </Box>
     </Box>
   );
 }

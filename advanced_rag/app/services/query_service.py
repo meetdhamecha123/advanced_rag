@@ -188,7 +188,7 @@ class QueryService:
             # ── Step 5: Store in cache ─────────────────────────────────────────
             if use_cache and response.answer:
                 try:
-                    await self.cache.store(query, cache_doc_key, response)
+                    await self.cache.cache_response(query, cache_doc_key, response)
                 except Exception as e:
                     logger.warning(f"Cache store failed: {e}")
 

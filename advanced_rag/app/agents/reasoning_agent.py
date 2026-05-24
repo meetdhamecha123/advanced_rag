@@ -48,6 +48,7 @@ class ReasoningAgent(BaseAgent):
             response = await self._llm_call(
                 prompt=prompt,
                 system_instruction=system,
+                task_type="reason",
             )
 
             self._parse_trace(response, context)

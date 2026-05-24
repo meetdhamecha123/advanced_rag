@@ -30,6 +30,7 @@ from loguru import logger
 from app.agents.agent_context import AgentContext
 from app.llm.gateway import LLMGateway
 from app.llm.providers.base import ProviderType
+from app.llm.task_router import TaskType
 
 
 JUDGE_SYSTEM_PROMPT = """You are a document Q&A quality judge. You will receive 2-3 draft answers to the same question, all generated from the same source documents.
@@ -155,13 +156,13 @@ class MixtureOfAgents:
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
-        drafts = []
+        drafts: list[dict] = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
                 logger.warning(
                     f"MoA: Draft from {providers[i].value} failed: {result}"
                 )
-            elif result:
+            elif isinstance(result, dict):
                 drafts.append(result)
 
         return drafts
@@ -240,6 +241,7 @@ class MixtureOfAgents:
             best = await self._gateway.generate(
                 prompt=judge_prompt,
                 system_instruction=JUDGE_SYSTEM_PROMPT,
+                task_type=TaskType.REASON,
             )
             return best.strip()
         except Exception as e:

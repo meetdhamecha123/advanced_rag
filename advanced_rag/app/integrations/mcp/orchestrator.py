@@ -1,0 +1,119 @@
+"""MCP Orchestrator — multi-step workflow engine with confirmation gates."""
+import uuid, time
+from typing import Optional, Callable
+from dataclasses import dataclass, field
+from loguru import logger
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.integrations.mcp.action_classifier import ActionClassifier, ClassifiedAction
+from app.integrations.mcp.confirmation_gate import get_confirmation_gate, PendingConfirmation
+from app.integrations.mcp.execution_store import ExecutionStore
+from app.integrations.providers.base import MCPToolResult
+
+@dataclass
+class WorkflowStep:
+    index: int; provider: str; action: str; params: dict
+    status: str = "pending"; result: Optional[MCPToolResult] = None
+    classification: Optional[ClassifiedAction] = None; elapsed_ms: float = 0.0; error: Optional[str] = None
+    @property
+    def step_id(self): return f"step-{self.index}"
+    def to_dict(self):
+        return {"index": self.index, "provider": self.provider, "action": self.action, "params": self.params, "status": self.status, "safety": self.classification.safety.value if self.classification else "unknown", "needs_confirmation": self.classification.needs_confirmation if self.classification else False, "elapsed_ms": self.elapsed_ms, "result": {"success": self.result.success, "data": self.result.data, "error": self.result.error} if self.result else None, "error": self.error}
+
+class WorkflowResult:
+    def __init__(self, execution_id):
+        self.execution_id = execution_id; self.steps = []; self.status = "pending"
+        self.started_at = time.time(); self.completed_at = None; self.pending_confirmation = None
+    @property
+    def total_elapsed_ms(self): return ((self.completed_at or time.time()) - self.started_at) * 1000
+    @property
+    def all_succeeded(self): return all(s.status == "completed" and s.result and s.result.success for s in self.steps)
+
+class MCPOrchestrator:
+    def __init__(self):
+        self._classifier = ActionClassifier()
+        self._gate = get_confirmation_gate()
+        self._execution_store = ExecutionStore()
+
+    def _get_provider_tool(self, provider_name, action):
+        if provider_name == "gmail":
+            from app.integrations.providers.gmail.tools import GmailReadTool, GmailSendTool
+            r, w = GmailReadTool(), GmailSendTool()
+            return r if action in [a["action"] for a in r.list_actions()] else w
+        elif provider_name == "drive":
+            from app.integrations.providers.drive.tools import DriveReadTool, DriveWriteTool
+            r, w = DriveReadTool(), DriveWriteTool()
+            return r if action in [a["action"] for a in r.list_actions()] else w
+        elif provider_name == "docs":
+            from app.integrations.providers.docs.tools import DocsReadTool, DocsWriteTool
+            r, w = DocsReadTool(), DocsWriteTool()
+            return r if action in [a["action"] for a in r.list_actions()] else w
+        elif provider_name == "sheets":
+            from app.integrations.providers.sheets.tools import SheetsReadTool, SheetsWriteTool
+            r, w = SheetsReadTool(), SheetsWriteTool()
+            return r if action in [a["action"] for a in r.list_actions()] else w
+        elif provider_name == "slack":
+            from app.integrations.providers.slack.tools import SlackReadTool, SlackWriteTool
+            r, w = SlackReadTool(), SlackWriteTool()
+            return r if action in [a["action"] for a in r.list_actions()] else w
+        raise ValueError(f"Unknown provider: {provider_name}")
+
+    async def execute_workflow(self, steps, user_id, db, prompt="", on_step_complete=None):
+        execution_id = str(uuid.uuid4())[:8]
+        result = WorkflowResult(execution_id)
+        await self._execution_store.create(user_id, prompt, steps, db, execution_id=execution_id)
+        await self._execution_store.update_status(execution_id, "running", db)
+        for i, step_def in enumerate(steps):
+            step = WorkflowStep(index=i, provider=step_def["provider"], action=step_def["action"], params=step_def.get("params", {}))
+            tool = self._get_provider_tool(step.provider, step.action)
+            step.classification = self._classifier.classify(step.provider, step.action, tool)
+            result.steps.append(step)
+        from app.config.settings import get_settings
+        from app.integrations.oauth.token_store import TokenStore
+        settings = get_settings()
+        encryption_key = settings.oauth_encryption_key or settings.db_encryption_key
+        token_store = TokenStore(encryption_key)
+        oauth_map = {"gmail": "google", "drive": "google", "docs": "google", "sheets": "google", "slack": "slack"}
+        for step in result.steps:
+            oauth_provider = oauth_map.get(step.provider, step.provider)
+            access_token = await token_store.get_valid_access_token(user_id, oauth_provider, db)
+            if not access_token:
+                step.status = "failed"; step.error = f"No OAuth token for {oauth_provider}"
+                result.status = "failed"; await self._execution_store.fail(execution_id, step.error, db); return result
+            if step.classification and step.classification.needs_confirmation:
+                step.status = "waiting_confirmation"; result.status = "paused"
+                desc = self._build_description(step)
+                pending = self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)
+                result.pending_confirmation = pending
+                await self._execution_store.update_status(execution_id, "paused", db)
+                confirmed = await self._gate.wait_for_decision(f"{execution_id}-{step.step_id}", timeout=settings.mcp_confirmation_timeout_seconds)
+                await self._execution_store.log_action(execution_id, user_id, step.provider, step.action, confirmed, "confirmed" if confirmed else "rejected", db)
+                if not confirmed:
+                    step.status = "skipped"; step.error = "User rejected or timeout"; result.status = "completed"; result.pending_confirmation = None
+                    await self._execution_store.complete(execution_id, {"status": "partially_completed", "rejected_step": step.index}, db); return result
+                result.pending_confirmation = None
+                await self._execution_store.update_status(execution_id, "running", db)
+            step.status = "running"; start = time.perf_counter()
+            try:
+                tool = self._get_provider_tool(step.provider, step.action)
+                step.result = await tool.execute(action=step.action, params=step.params, access_token=access_token)
+                step.elapsed_ms = (time.perf_counter() - start) * 1000; step.status = "completed"
+                await self._execution_store.log_action(execution_id, user_id, step.provider, step.action, True, "success" if step.result.success else "error", db)
+                if on_step_complete: await on_step_complete(step)
+                if not step.result.success:
+                    step.status = "failed"; result.status = "failed"
+                    await self._execution_store.fail(execution_id, step.result.error or "Step failed", db); return result
+            except Exception as e:
+                step.elapsed_ms = (time.perf_counter() - start) * 1000; step.status = "failed"; step.error = str(e); result.status = "failed"
+                await self._execution_store.fail(execution_id, str(e), db); return result
+        result.status = "completed"; result.completed_at = time.time()
+        await self._execution_store.complete(execution_id, {"steps_completed": len(result.steps), "all_succeeded": result.all_succeeded}, db)
+        return result
+
+    def _build_description(self, step):
+        if step.action == "send_email": return f"Send email to {step.params.get('to','?')} — Subject: {step.params.get('subject','')}"
+        elif step.action == "reply_email": return f"Reply to email {step.params.get('message_id','')}"
+        elif step.action == "forward_email": return f"Forward email to {step.params.get('to','?')}"
+        elif step.action == "delete_file": return f"Delete file: {step.params.get('file_id','?')}"
+        elif step.action == "share_file": return f"Share file with {step.params.get('email','?')}"
+        elif step.action == "send_message": return f"Post to Slack #{step.params.get('channel','?')}"
+        return f"{step.provider}/{step.action} ({len(step.params)} params)"

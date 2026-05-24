@@ -7,14 +7,14 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Box, Typography, alpha, CircularProgress, Chip,
-  IconButton, Tooltip, Collapse,
+  IconButton, Tooltip, Collapse, Button, TextField,
 } from '@mui/material';
 import {
   ArrowUp, Bot, RotateCcw, ChevronDown, ChevronUp,
-  Copy, Trash2, Sparkles,
+  Copy, Trash2, Sparkles, ShieldAlert, Check, X, Edit3, AlertTriangle,
 } from 'lucide-react';
 import { useTheme } from '@mui/material/styles';
-import { useDatabaseStore, type ChatMessage, type ThinkingStep } from '@/stores/useDatabaseStore';
+import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData } from '@/stores/useDatabaseStore';
 import { databaseApi } from '@/api/database';
 import { useSnackbar } from 'notistack';
 
@@ -44,23 +44,101 @@ function MD({ text }: { text: string }) {
     return parts;
   };
 
+  const isTableRow = (line: string) => line.trim().startsWith('|') && line.trim().endsWith('|');
+  const isSepRow = (line: string) => /^\|[-| :]+\|$/.test(line.trim());
+  const parseRow = (l: string) =>
+    l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+
+  // Group lines into table-blocks and plain lines
+  const lines = text.split('\n');
+  type Block = { type: 'table'; lines: string[] } | { type: 'line'; line: string };
+  const blocks: Block[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (isTableRow(lines[i])) {
+      const tbl: string[] = [];
+      while (i < lines.length && isTableRow(lines[i])) tbl.push(lines[i++]);
+      blocks.push({ type: 'table', lines: tbl });
+    } else {
+      blocks.push({ type: 'line', line: lines[i++] });
+    }
+  }
+
   return (
     <Box>
-      {text.split('\n').map((line, i) => {
+      {blocks.map((block, bi) => {
+        if (block.type === 'table') {
+          const dataRows = block.lines.filter(l => !isSepRow(l));
+          if (dataRows.length === 0) return null;
+          const [headerRow, ...bodyRows] = dataRows;
+          const headers = parseRow(headerRow);
+          return (
+            <Box key={bi} sx={{ overflowX: 'auto', my: 1.25 }}>
+              <Box
+                component="table"
+                sx={{
+                  width: '100%', borderCollapse: 'collapse',
+                  fontSize: 12, lineHeight: 1.55,
+                  border: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+                  borderRadius: '6px', overflow: 'hidden',
+                }}
+              >
+                <Box component="thead">
+                  <Box component="tr">
+                    {headers.map((h, hi) => (
+                      <Box key={hi} component="th" sx={{
+                        px: 1.25, py: 0.6, textAlign: 'left', fontWeight: 700,
+                        bgcolor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)',
+                        borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+                        whiteSpace: 'nowrap', color: 'text.primary',
+                      }}>
+                        {inline(h, bi * 1000 + hi)}
+                      </Box>
+                    ))}
+                  </Box>
+                </Box>
+                <Box component="tbody">
+                  {bodyRows.map((row, ri) => {
+                    const cells = parseRow(row);
+                    return (
+                      <Box key={ri} component="tr" sx={{
+                        '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' },
+                        '&:last-child td': { borderBottom: 'none' },
+                      }}>
+                        {cells.map((cell, ci) => (
+                          <Box key={ci} component="td" sx={{
+                            px: 1.25, py: 0.5,
+                            borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)'}`,
+                            color: 'text.primary', verticalAlign: 'top',
+                          }}>
+                            {inline(cell, bi * 10000 + ri * 100 + ci)}
+                          </Box>
+                        ))}
+                      </Box>
+                    );
+                  })}
+                </Box>
+              </Box>
+            </Box>
+          );
+        }
+
+        // Plain line
+        const line = block.line;
         const isBullet = /^[-*•]\s+/.test(line);
         const isH2 = /^##\s+/.test(line);
         const isH3 = /^###\s+/.test(line);
         const clean = isBullet ? line.replace(/^[-*•]\s+/, '') : isH2 ? line.replace(/^##\s+/, '') : isH3 ? line.replace(/^###\s+/, '') : line;
-        if (isH2) return <Typography key={i} variant="subtitle2" fontWeight={700} sx={{ mt: 1.5, mb: 0.5, fontSize: 12.5 }}>{inline(clean, i)}</Typography>;
-        if (isH3) return <Typography key={i} variant="body2" fontWeight={700} sx={{ mt: 1, mb: 0.25, fontSize: 12 }}>{inline(clean, i)}</Typography>;
+        if (isH2) return <Typography key={bi} variant="subtitle2" fontWeight={700} sx={{ mt: 1.5, mb: 0.5, fontSize: 12.5 }}>{inline(clean, bi)}</Typography>;
+        if (isH3) return <Typography key={bi} variant="body2" fontWeight={700} sx={{ mt: 1, mb: 0.25, fontSize: 12 }}>{inline(clean, bi)}</Typography>;
         if (isBullet) return (
-          <Box key={i} sx={{ display: 'flex', gap: 0.75, mb: 0.4, alignItems: 'flex-start' }}>
+          <Box key={bi} sx={{ display: 'flex', gap: 0.75, mb: 0.4, alignItems: 'flex-start' }}>
             <Box sx={{ width: 4, height: 4, borderRadius: '50%', flexShrink: 0, mt: '7px', bgcolor: alpha(theme.palette.primary.main, 0.7) }} />
-            <Typography variant="body2" sx={{ fontSize: 13, lineHeight: 1.7 }}>{inline(clean, i)}</Typography>
+            <Typography variant="body2" sx={{ fontSize: 13, lineHeight: 1.7 }}>{inline(clean, bi)}</Typography>
           </Box>
         );
-        if (!clean.trim()) return <Box key={i} sx={{ height: 5 }} />;
-        return <Typography key={i} variant="body2" sx={{ fontSize: 13, lineHeight: 1.75, mb: 0.2 }}>{inline(clean, i)}</Typography>;
+        if (!clean.trim()) return <Box key={bi} sx={{ height: 5 }} />;
+        return <Typography key={bi} variant="body2" sx={{ fontSize: 13, lineHeight: 1.75, mb: 0.2 }}>{inline(clean, bi)}</Typography>;
       })}
     </Box>
   );
@@ -197,7 +275,7 @@ function ResultTable({ results }: { results: ChatMessage['results'] }) {
   );
 }
 
-// ── Typing Animation ──────────────────────────────────────────────────────────
+// ── Typing Animation ────────────────────────────────────────────────────────────
 function TypingDots() {
   const theme = useTheme();
   return (
@@ -214,6 +292,255 @@ function TypingDots() {
           },
         }} />
       ))}
+    </Box>
+  );
+}
+
+// ── Intent Badge ───────────────────────────────────────────────────────────────
+function IntentBadge({ intent }: { intent: IntentData }) {
+  const colorMap: Record<string, string> = {
+    READ: '#22C55E',
+    DML: '#F59E0B',
+    DDL: '#F97316',
+    ADMIN: '#EF4444',
+  };
+  const color = colorMap[intent.intent] || '#6B7280';
+
+  return (
+    <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 1 }}>
+      <Box sx={{
+        px: 1, py: 0.3, borderRadius: '6px',
+        bgcolor: alpha(color, 0.1),
+        border: `1px solid ${alpha(color, 0.3)}`,
+      }}>
+        <Typography variant="caption" sx={{ fontSize: 10.5, fontWeight: 700, color, letterSpacing: 0.5 }}>
+          {intent.intent}/{intent.operation}
+        </Typography>
+      </Box>
+      {intent.risk_level !== 'safe' && (
+        <Box sx={{
+          px: 0.75, py: 0.2, borderRadius: '5px',
+          bgcolor: alpha(color, 0.06),
+        }}>
+          <Typography variant="caption" sx={{ fontSize: 10, fontWeight: 600, color }}>
+            Risk: {intent.risk_level}
+          </Typography>
+        </Box>
+      )}
+      {intent.summary && (
+        <Typography variant="caption" sx={{ fontSize: 11, color: 'text.secondary', fontStyle: 'italic' }}>
+          {intent.summary}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+// ── Safety Analysis Panel ─────────────────────────────────────────────────────
+function SafetyPanel({ safety }: { safety: SafetyAnalysisData }) {
+  const theme = useTheme();
+  const isDark = theme.palette.mode === 'dark';
+  const isHigh = safety.risk_level === 'high' || safety.risk_level === 'critical';
+  const borderColor = isHigh ? '#EF4444' : '#F59E0B';
+
+  return (
+    <Box sx={{
+      my: 1, p: 1.25, borderRadius: '8px',
+      bgcolor: alpha(borderColor, 0.04),
+      border: `1px solid ${alpha(borderColor, 0.25)}`,
+    }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75 }}>
+        <ShieldAlert size={14} style={{ color: borderColor }} />
+        <Typography variant="caption" sx={{ fontWeight: 700, fontSize: 11, color: borderColor }}>
+          Safety Analysis
+        </Typography>
+      </Box>
+      <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', mb: safety.warnings.length ? 0.75 : 0 }}>
+        <Typography variant="caption" sx={{ fontSize: 11, color: 'text.secondary' }}>
+          Operation: <strong>{safety.operation}</strong>
+        </Typography>
+        {safety.target_tables.length > 0 && (
+          <Typography variant="caption" sx={{ fontSize: 11, color: 'text.secondary' }}>
+            Table: <strong>{safety.target_tables.join(', ')}</strong>
+          </Typography>
+        )}
+        {safety.estimated_affected_rows !== null && (
+          <Typography variant="caption" sx={{ fontSize: 11, color: 'text.secondary' }}>
+            Est. rows: <strong>{safety.estimated_affected_rows}</strong>
+          </Typography>
+        )}
+      </Box>
+      {safety.warnings.map((w, i) => (
+        <Typography key={i} variant="caption" sx={{
+          fontSize: 11, color: isHigh ? '#EF4444' : '#F59E0B',
+          display: 'block', lineHeight: 1.6,
+        }}>
+          {w}
+        </Typography>
+      ))}
+    </Box>
+  );
+}
+
+// ── Confirmation Bar ─────────────────────────────────────────────────────────
+function ConfirmationBar({ msg }: { msg: ChatMessage }) {
+  const theme = useTheme();
+  const { enqueueSnackbar } = useSnackbar();
+  const { updateMessageById } = useDatabaseStore();
+  const [typedConfirm, setTypedConfirm] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [editedSql, setEditedSql] = useState(msg.sql || '');
+  const [executing, setExecuting] = useState(false);
+
+  if (!msg.confirmation_id || msg.confirmation_status === 'approved' || msg.confirmation_status === 'rejected') {
+    return null;
+  }
+
+  const needsTyped = msg.requires_typed_confirmation;
+  const typedWord = msg.intent?.operation === 'DELETE' ? 'DELETE'
+    : msg.intent?.operation === 'DROP TABLE' ? 'DROP'
+    : msg.intent?.operation === 'TRUNCATE' ? 'TRUNCATE'
+    : '';
+  const canExecute = !needsTyped || typedConfirm.toUpperCase() === typedWord;
+
+  const handleExecute = async () => {
+    setExecuting(true);
+    try {
+      const result = await databaseApi.confirmQuery(
+        msg.confirmation_id!,
+        editing ? 'edit' : 'execute',
+        editing ? editedSql : undefined,
+      );
+      if (result.success) {
+        updateMessageById(msg.id, {
+          confirmation_status: 'approved',
+          content: result.answer || 'Operation completed successfully.',
+          results: result.results ? {
+            columns: result.results.columns,
+            rows: result.results.rows,
+            row_count: result.results.row_count,
+            execution_time_ms: result.results.execution_time_ms,
+            is_write: true,
+          } : undefined,
+          loading: false,
+        });
+        enqueueSnackbar('Operation executed successfully', { variant: 'success' });
+      } else {
+        updateMessageById(msg.id, {
+          error: result.error || 'Execution failed',
+          loading: false,
+        });
+      }
+    } catch (e) {
+      updateMessageById(msg.id, { error: (e as Error).message, loading: false });
+    } finally {
+      setExecuting(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    try {
+      await databaseApi.confirmQuery(msg.confirmation_id!, 'cancel');
+    } catch { /* ignore */ }
+    updateMessageById(msg.id, {
+      confirmation_status: 'rejected',
+      content: 'Operation cancelled.',
+      loading: false,
+    });
+  };
+
+  return (
+    <Box sx={{ my: 1.25 }}>
+      {/* Danger warning for destructive ops */}
+      {needsTyped && (
+        <Box sx={{
+          mb: 1, p: 1, borderRadius: '8px',
+          bgcolor: alpha('#EF4444', 0.06),
+          border: `1px solid ${alpha('#EF4444', 0.2)}`,
+          display: 'flex', alignItems: 'center', gap: 1,
+        }}>
+          <AlertTriangle size={16} style={{ color: '#EF4444', flexShrink: 0 }} />
+          <Box>
+            <Typography variant="caption" sx={{ fontSize: 11, fontWeight: 600, color: '#EF4444' }}>
+              Dangerous Operation
+            </Typography>
+            <Typography variant="caption" sx={{ fontSize: 11, color: 'text.secondary', display: 'block' }}>
+              Type <strong>{typedWord}</strong> below to confirm
+            </Typography>
+          </Box>
+        </Box>
+      )}
+
+      {/* Typed confirmation input */}
+      {needsTyped && (
+        <TextField
+          size="small"
+          placeholder={`Type ${typedWord} to confirm`}
+          value={typedConfirm}
+          onChange={(e) => setTypedConfirm(e.target.value)}
+          sx={{ mb: 1, width: '100%' }}
+          inputProps={{ style: { fontSize: 13, fontFamily: 'monospace' } }}
+        />
+      )}
+
+      {/* Edit SQL toggle */}
+      {editing && (
+        <TextField
+          size="small"
+          multiline
+          minRows={2}
+          maxRows={6}
+          value={editedSql}
+          onChange={(e) => setEditedSql(e.target.value)}
+          sx={{ mb: 1, width: '100%' }}
+          inputProps={{ style: { fontSize: 12, fontFamily: "'JetBrains Mono', monospace" } }}
+        />
+      )}
+
+      {/* Action buttons */}
+      <Box sx={{ display: 'flex', gap: 1 }}>
+        <Button
+          size="small"
+          variant="contained"
+          disabled={!canExecute || executing}
+          onClick={handleExecute}
+          startIcon={executing ? <CircularProgress size={12} /> : <Check size={14} />}
+          sx={{
+            textTransform: 'none', fontSize: 12, fontWeight: 600,
+            bgcolor: '#22C55E', '&:hover': { bgcolor: '#16A34A' },
+            borderRadius: '8px', px: 2,
+          }}
+        >
+          Execute
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={handleCancel}
+          startIcon={<X size={14} />}
+          sx={{
+            textTransform: 'none', fontSize: 12, fontWeight: 600,
+            borderColor: alpha('#EF4444', 0.4), color: '#EF4444',
+            '&:hover': { borderColor: '#EF4444', bgcolor: alpha('#EF4444', 0.04) },
+            borderRadius: '8px', px: 2,
+          }}
+        >
+          Cancel
+        </Button>
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={() => setEditing(!editing)}
+          startIcon={<Edit3 size={14} />}
+          sx={{
+            textTransform: 'none', fontSize: 12, fontWeight: 600,
+            borderColor: alpha(theme.palette.primary.main, 0.3),
+            borderRadius: '8px', px: 2,
+          }}
+        >
+          {editing ? 'Hide Editor' : 'Edit SQL'}
+        </Button>
+      </Box>
     </Box>
   );
 }
@@ -259,8 +586,13 @@ function Bubble({ msg }: { msg: ChatMessage }) {
 
       {/* Content */}
       <Box sx={{ ml: 4 }}>
+        {msg.intent && <IntentBadge intent={msg.intent} />}
         {msg.thinking && msg.thinking.length > 0 && <Thinking steps={msg.thinking} />}
         {msg.sql && <SQLBlock sql={msg.sql} />}
+        {msg.safety_analysis && <SafetyPanel safety={msg.safety_analysis} />}
+        {msg.confirmation_id && msg.confirmation_status === 'pending' && (
+          <ConfirmationBar msg={msg} />
+        )}
         {msg.results && <ResultTable results={msg.results} />}
         {msg.content && <MD text={msg.content} />}
         {msg.loading && <TypingDots />}
@@ -336,8 +668,38 @@ export default function DatabaseChat() {
           case 'thinking':
             updateLastMessage({ thinking: [...(last?.thinking ?? []), event.data as ThinkingStep] });
             break;
+          case 'intent':
+            updateLastMessage({ intent: event.data as IntentData });
+            break;
           case 'sql': updateLastMessage({ sql: event.data as string }); break;
           case 'results': updateLastMessage({ results: event.data as ChatMessage['results'] }); break;
+          case 'safety_analysis':
+            updateLastMessage({ safety_analysis: event.data as SafetyAnalysisData });
+            break;
+          case 'confirmation_required': {
+            const cd = event.data as {
+              confirmation_id: string;
+              sql: string;
+              operation: string;
+              risk_level: string;
+              summary: string;
+              requires_typed_confirmation: boolean;
+            };
+            updateLastMessage({
+              confirmation_id: cd.confirmation_id,
+              confirmation_status: 'pending',
+              requires_typed_confirmation: cd.requires_typed_confirmation,
+              loading: false,
+            });
+            break;
+          }
+          case 'clarification_needed':
+            updateLastMessage({
+              content: event.data as string,
+              loading: false,
+              error: undefined,
+            });
+            break;
           case 'text': updateLastMessage({ content: event.data as string, loading: false }); break;
           case 'error': updateLastMessage({ error: event.data as string, loading: false }); break;
           case 'done': updateLastMessage({ loading: false }); break;

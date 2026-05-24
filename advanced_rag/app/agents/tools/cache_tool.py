@@ -70,7 +70,7 @@ class CacheTool:
         )
 
         try:
-            await self._cache.store(query, cache_key, response)
+            await self._cache.cache_response(query, cache_key, response)
             logger.debug(f"CacheTool: stored for: {query[:60]}")
         except Exception as e:
             logger.warning(f"CacheTool store failed: {e}")

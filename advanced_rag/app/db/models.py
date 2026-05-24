@@ -170,3 +170,94 @@ class ChatMessage(Base):
 
     def __repr__(self) -> str:
         return f"<ChatMessage id={self.id} role={self.role} session={self.session_id}>"
+
+
+class OAuthToken(Base):
+    """
+    Encrypted OAuth2 token storage.
+
+    Stores access_token and refresh_token encrypted via Fernet (AES-128-CBC).
+    Each (user_id, provider) pair has exactly one row.
+    """
+
+    __tablename__ = "oauth_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)  # "google", "slack"
+    access_token_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    refresh_token_encrypted: Mapped[str] = mapped_column(Text, nullable=True, default="")
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)
+    scopes: Mapped[str] = mapped_column(Text, nullable=True, default="[]")  # JSON list
+    email: Mapped[str] = mapped_column(String(256), nullable=True, default="")
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_oauth_user_provider", "user_id", "provider", unique=True),
+    )
+
+
+class MCPExecution(Base):
+    """
+    Tracks MCP workflow executions.
+
+    Lifecycle: pending → running → paused → running → completed/failed
+    """
+
+    __tablename__ = "mcp_executions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    user_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=True, default="")
+    workflow_plan: Mapped[str] = mapped_column(Text, nullable=True, default="[]")  # JSON
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending"
+    )  # pending | running | paused | completed | failed
+    result: Mapped[str] = mapped_column(Text, nullable=True)  # JSON
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_mcp_exec_user", "user_id"),
+        Index("ix_mcp_exec_status", "status"),
+        Index("ix_mcp_exec_created", "created_at"),
+    )
+
+
+class MCPAuditLog(Base):
+    """
+    Audit log for every MCP action executed.
+
+    Records who did what, when, and whether it was confirmed.
+    """
+
+    __tablename__ = "mcp_audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    action: Mapped[str] = mapped_column(String(100), nullable=False)
+    params_hash: Mapped[str] = mapped_column(String(64), nullable=True)  # SHA256 hash (privacy)
+    confirmed: Mapped[int] = mapped_column(Integer, default=1)  # 0=rejected, 1=confirmed
+    result_status: Mapped[str] = mapped_column(String(32), nullable=False, default="unknown")
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_audit_user", "user_id"),
+        Index("ix_audit_execution", "execution_id"),
+        Index("ix_audit_created", "created_at"),
+    )

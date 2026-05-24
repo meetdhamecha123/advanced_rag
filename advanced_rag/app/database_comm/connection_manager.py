@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
 from loguru import logger
 from app.database_comm.security import CredentialEncryptor
-from app.database_comm.connectors.base_connector import BaseConnector, SchemaInfo, QueryResult
+from app.database_comm.connectors.base_connector import BaseConnector, SchemaInfo, QueryResult, WriteResult
 
 
 @dataclass
@@ -121,6 +121,11 @@ class ConnectionManager:
 
     async def get_table_data(self, conn_id, table_name, page=1, page_size=50, sort_column=None, sort_order="asc", filter_expr=None):
         return await (await self.get_connector(conn_id)).get_table_data(table_name, page, page_size, sort_column, sort_order, filter_expr)
+
+    async def execute_write(self, conn_id: str, sql: str) -> WriteResult:
+        """Execute a write (DML/DDL) operation via the connector."""
+        connector = await self.get_connector(conn_id)
+        return await connector.execute_write(sql)
 
     async def disconnect_all(self):
         for c in self._active_connectors.values():

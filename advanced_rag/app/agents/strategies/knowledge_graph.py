@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, asdict
 from loguru import logger
 
 from app.config.settings import STORAGE_DIR
+from app.llm.task_router import TaskType
 
 
 GRAPH_DIR = STORAGE_DIR / "knowledge_graphs"
@@ -135,6 +136,7 @@ class KnowledgeGraphExtractor:
                 response = await gateway.generate(
                     prompt=f"Text:\n{combined_text}",
                     system_instruction=EXTRACTION_PROMPT,
+                    task_type=TaskType.REASON,
                 )
                 self._parse_extraction(response, graph, chunk_index=i)
             except Exception as e:

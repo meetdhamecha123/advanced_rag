@@ -15,6 +15,7 @@ from app.api.v1.schemas.database import (
     ConnectionCreateRequest, ConnectionResponse, ConnectionListResponse,
     ConnectionTestResponse, SchemaResponse, TableSchema, ColumnSchema,
     QueryRequest, QueryResultResponse, FileUploadResponse,
+    ConfirmationRequest, ConfirmationResponse,
 )
 
 router = APIRouter(prefix="/db", tags=["Database"])
@@ -246,4 +247,92 @@ async def nl_query(request: NLQueryRequest):
         "results": state.results,
         "thinking_steps": state.thinking_steps,
         "execution_time_ms": state.execution_time_ms,
+        "intent": {
+            "intent": state.intent.intent.value,
+            "operation": state.intent.operation,
+            "risk_level": state.intent.risk_level,
+            "summary": state.intent.summary,
+            "requires_confirmation": state.intent.requires_confirmation,
+        } if state.intent else None,
+        "confirmation_id": state.confirmation_id,
+        "requires_confirmation": state.requires_confirmation,
     }
+
+
+# ── Confirmation Endpoint ─────────────────────────────────────────────────────
+
+
+@router.post("/nl-query/confirm", response_model=ConfirmationResponse)
+async def confirm_nl_query(request: ConfirmationRequest):
+    """
+    Confirm, cancel, or edit a pending DML/DDL operation.
+
+    Actions:
+      - execute: Run the SQL as-is
+      - cancel:  Discard the pending operation
+      - edit:    Run with the edited SQL instead
+    """
+    from app.database_comm.db_agent import DBAgent, get_pending, remove_pending
+
+    if request.action == "cancel":
+        remove_pending(request.confirmation_id)
+        return ConfirmationResponse(
+            success=True,
+            confirmation_id=request.confirmation_id,
+            action="cancel",
+            answer="Operation cancelled.",
+        )
+
+    pending = get_pending(request.confirmation_id)
+    if not pending:
+        return ConfirmationResponse(
+            success=False,
+            confirmation_id=request.confirmation_id,
+            action=request.action,
+            error="Confirmation expired or not found. Please regenerate the query.",
+        )
+
+    agent = DBAgent(conn_manager=_conn_manager)
+
+    try:
+        edited_sql = request.edited_sql if request.action == "edit" else None
+        state = await agent.execute_confirmed(
+            confirmation_id=request.confirmation_id,
+            edited_sql=edited_sql,
+        )
+
+        if state.error:
+            return ConfirmationResponse(
+                success=False,
+                confirmation_id=request.confirmation_id,
+                action=request.action,
+                error=state.error,
+            )
+
+        results = None
+        if state.results:
+            results = QueryResultResponse(
+                columns=state.results.get("columns", []),
+                rows=state.results.get("rows", []),
+                row_count=state.results.get("row_count", 0),
+                total_rows=state.results.get("total_rows"),
+                execution_time_ms=state.results.get("execution_time_ms", 0),
+                query=state.results.get("query", ""),
+            )
+
+        return ConfirmationResponse(
+            success=True,
+            confirmation_id=request.confirmation_id,
+            action=request.action,
+            results=results,
+            answer=state.answer,
+        )
+
+    except Exception as e:
+        logger.error(f"Confirmation execution error: {e}")
+        return ConfirmationResponse(
+            success=False,
+            confirmation_id=request.confirmation_id,
+            action=request.action,
+            error=str(e),
+        )

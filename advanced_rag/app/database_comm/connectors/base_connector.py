@@ -49,6 +49,15 @@ class QueryResult:
     query: str = ""
 
 
+@dataclass
+class WriteResult:
+    """Result of a write (DML/DDL) operation."""
+    affected_rows: int
+    operation: str       # INSERT, UPDATE, DELETE, CREATE, ALTER, etc.
+    success: bool
+    message: str
+
+
 class BaseConnector(ABC):
     connector_type: ConnectorType
 
@@ -73,3 +82,15 @@ class BaseConnector(ABC):
         sort_column: Optional[str] = None, sort_order: str = "asc",
         filter_expr: Optional[str] = None,
     ) -> QueryResult: ...
+
+    async def execute_write(self, sql: str) -> WriteResult:
+        """
+        Execute a write operation (DML/DDL).
+
+        Default implementation raises NotImplementedError.
+        Connectors that support writes should override this method.
+        """
+        raise NotImplementedError(
+            f"{self.__class__.__name__} does not support write operations"
+        )
+

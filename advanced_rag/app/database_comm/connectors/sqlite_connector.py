@@ -1,9 +1,11 @@
 import asyncio, time
+import sqlite3 as stdlib_sqlite3
+import re
 from pathlib import Path
 import duckdb
 from loguru import logger
 from app.database_comm.connectors.base_connector import (
-    BaseConnector, ConnectorType, SchemaInfo, TableInfo, ColumnInfo, QueryResult,
+    BaseConnector, ConnectorType, SchemaInfo, TableInfo, ColumnInfo, QueryResult, WriteResult,
 )
 
 
@@ -106,3 +108,69 @@ class SQLiteConnector(BaseConnector):
         if sort_column:
             sql += f" ORDER BY {sort_column} {'DESC' if sort_order.lower()=='desc' else 'ASC'}"
         return await self.execute_query(sql, page, page_size)
+
+    async def execute_write(self, sql: str) -> WriteResult:
+        """
+        Execute a write operation (DML/DDL) against the SQLite database.
+
+        DuckDB's SQLite scanner attaches in READ_ONLY mode, so we use
+        Python's stdlib sqlite3 for writes, then re-attach in DuckDB
+        so subsequent reads reflect the changes.
+        """
+        if not self._db_path:
+            raise RuntimeError("Not connected — no database path")
+
+        def _write():
+            # Strip the DuckDB alias prefix from the SQL
+            # e.g., "INSERT INTO user_sqlite.albums" → "INSERT INTO albums"
+            clean_sql = re.sub(
+                rf"\b{re.escape(self._alias)}\.", "", sql,
+                flags=re.IGNORECASE,
+            )
+
+            conn = stdlib_sqlite3.connect(self._db_path)
+            try:
+                cursor = conn.execute(clean_sql)
+                conn.commit()
+                affected = cursor.rowcount
+                # Detect the operation type
+                operation = clean_sql.strip().split()[0].upper()
+                return WriteResult(
+                    affected_rows=max(affected, 0),
+                    operation=operation,
+                    success=True,
+                    message=f"{operation} completed: {max(affected, 0)} row(s) affected",
+                )
+            except Exception as e:
+                conn.rollback()
+                raise RuntimeError(f"SQLite write failed: {e}") from e
+            finally:
+                conn.close()
+
+        result = await asyncio.to_thread(_write)
+
+        # Re-attach in DuckDB to refresh the schema/data cache
+        await self._reattach()
+
+        return result
+
+    async def _reattach(self) -> None:
+        """
+        Detach and re-attach the SQLite database in DuckDB.
+        This refreshes DuckDB's view of the data after a write operation.
+        """
+        if not self._conn or not self._db_path:
+            return
+
+        def _do_reattach():
+            try:
+                self._conn.execute(f"DETACH {self._alias}")
+            except Exception:
+                pass  # May fail if not attached
+            self._conn.execute(
+                f"ATTACH '{self._db_path}' AS {self._alias} (TYPE SQLITE, READ_ONLY)"
+            )
+
+        await asyncio.to_thread(_do_reattach)
+        logger.debug(f"Re-attached SQLite: {self._alias}")
+

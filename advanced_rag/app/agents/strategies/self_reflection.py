@@ -30,6 +30,7 @@ from loguru import logger
 
 from app.agents.agent_context import AgentContext
 from app.llm.gateway import LLMGateway
+from app.llm.task_router import TaskType
 
 
 CRITIQUE_SYSTEM_PROMPT = """You are a rigorous quality reviewer for document-based Q&A answers.
@@ -171,6 +172,7 @@ class SelfReflection:
                 prompt=prompt,
                 system_instruction=CRITIQUE_SYSTEM_PROMPT,
                 temperature=0.2,  # Low temp for precise critique
+                task_type=TaskType.REASON,
             )
             return critique.strip()
         except Exception as e:
@@ -198,6 +200,7 @@ class SelfReflection:
                 prompt=prompt,
                 system_instruction=REWRITE_SYSTEM_PROMPT,
                 temperature=0.3,
+                task_type=TaskType.SYNTHESIZE,
             )
             return improved.strip()
         except Exception as e:

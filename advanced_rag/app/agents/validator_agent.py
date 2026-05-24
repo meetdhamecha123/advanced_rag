@@ -78,6 +78,7 @@ class ValidatorAgent(BaseAgent):
             response = await self._llm_call(
                 prompt=validation_prompt,
                 system_instruction=VALIDATOR_SYSTEM_PROMPT,
+                task_type="reason",
             )
             self._parse_response(response, context)
 

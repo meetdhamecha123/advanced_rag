@@ -9,17 +9,7 @@ from loguru import logger
 
 from app.agents.base_agent import BaseAgent, AgentRole
 from app.agents.agent_context import AgentContext
-
-
-_SYSTEM_PROMPT = """You are a helpful document assistant. Answer the user's question clearly and naturally.
-
-Rules:
-- Write in natural flowing prose. Do NOT use [Source N] or [Source N, p.X] markers anywhere.
-- Do NOT include reference lists or citation sections at the end.
-- Be concise but complete. Use bullet points or headers only when it genuinely helps readability.
-- Answer in the SAME LANGUAGE as the user's question.
-- If the documents don't contain enough information, say so briefly and honestly.
-- Never make up information not present in the sources."""
+from app.llm.prompt_templates.synthesis import SYNTHESIS_SYSTEM_PROMPT
 
 
 class SynthesisAgent(BaseAgent):
@@ -49,7 +39,7 @@ class SynthesisAgent(BaseAgent):
         try:
             answer = await self._llm_call(
                 prompt=user_prompt,
-                system_instruction=_SYSTEM_PROMPT,
+                system_instruction=SYNTHESIS_SYSTEM_PROMPT,
                 task_type="synthesize",
             )
 
@@ -71,15 +61,28 @@ class SynthesisAgent(BaseAgent):
             raise
 
     def _format_chunks(self, context: AgentContext) -> str:
-        """Format top chunks into context. No headers — just clean text."""
+        """Format retrieved chunks into structured context for synthesis."""
         parts = []
-        for i, chunk in enumerate(context.retrieved_chunks[:8], 1):
+        for i, chunk in enumerate(context.retrieved_chunks[:15], 1):
             text = getattr(chunk, "content", getattr(chunk, "text", str(chunk)))
-            # Cap each chunk at 500 chars
-            text = text[:500].strip()
-            if text:
-                parts.append(text)
-        return "\n\n".join(parts)
+            text = text[:800].strip()
+            if not text:
+                continue
+
+            # Build source label for citation support
+            metadata = getattr(chunk, "metadata", {}) or {}
+            source = (
+                metadata.get("document_name")
+                or metadata.get("filename")
+                or metadata.get("source")
+                or "Document"
+            )
+            page = getattr(chunk, "page_number", None) or metadata.get("page_number")
+            page_info = f", Page {page}" if page else ""
+
+            parts.append(f"### [Source {i}] — {source}{page_info}\n\n{text}\n")
+
+        return "\n---\n\n".join(parts)
 
     def _build_user_prompt(self, context: AgentContext, chunk_context: str) -> str:
         """Build user prompt with optional conversation history."""

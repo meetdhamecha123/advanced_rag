@@ -12,13 +12,6 @@ Upload → Ingest → Index | Delete → Remove from stores → Invalidate cache
     to avoid confusion and drift.
 """
 
-import warnings
-warnings.warn(
-    "DocumentService is defined but unused. See module docstring.",
-    DeprecationWarning,
-    stacklevel=2,
-)
-
 from pathlib import Path
 from typing import Optional
 from datetime import datetime, timezone

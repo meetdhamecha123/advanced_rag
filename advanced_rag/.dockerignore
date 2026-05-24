@@ -21,6 +21,7 @@ storage/
 # Dev tools
 .git/
 .gitignore
+.env
 .env.example
 .env.local
 .env.active

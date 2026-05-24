@@ -294,8 +294,8 @@ export default function Workspace() {
   const mime = activeDocument ? getMimeInfo(activeDocument.mime_type) : null;
   const MimeIcon = mime?.icon ?? Article;
 
-  const bgMain = isDark ? '#0A0E17' : '#FFFFFF';
-  const border = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+  const bgMain = isDark ? '#0D1117' : '#FFFFFF';
+  const border = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
 
   return (
     <Box
@@ -473,21 +473,20 @@ export default function Workspace() {
           </>
         ) : (
           /* Empty state */
-          <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 2 }}>
+          <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 1.5 }}>
             <Box sx={{
-              width: 64, height: 64, borderRadius: '14px',
-              bgcolor: alpha(theme.palette.primary.main, isDark ? 0.08 : 0.05),
+              width: 56, height: 56, borderRadius: '16px',
+              bgcolor: alpha(theme.palette.primary.main, isDark ? 0.06 : 0.05),
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              boxShadow: `0 0 0 1px ${alpha(theme.palette.primary.main, 0.1)}`,
+              border: `1px solid ${alpha(theme.palette.primary.main, 0.1)}`,
+              fontSize: 26,
             }}>
-              <Article sx={{ fontSize: 30, color: alpha(theme.palette.primary.main, 0.35) }} />
+              📄
             </Box>
-            <Typography sx={{ fontWeight: 600, fontSize: '0.9rem' }}>
-              Select a document
-            </Typography>
-            <Typography sx={{ fontSize: '0.75rem', color: 'text.disabled' }}>
-              Choose a document from the sidebar to view and ask questions
-            </Typography>
+            <Box sx={{ textAlign: 'center', maxWidth: 240 }}>
+              <Typography sx={{ fontWeight: 600, fontSize: 13, mb: 0.5 }}>Select a document</Typography>
+              <Typography sx={{ fontSize: 11.5, color: 'text.disabled', lineHeight: 1.5 }}>Choose a document from the sidebar to view and ask questions</Typography>
+            </Box>
           </Box>
         )}
       </Box>

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field, asdict
 from loguru import logger
 
 from app.config.settings import STORAGE_DIR
+from app.llm.task_router import TaskType
 
 
 SUMMARIES_DIR = STORAGE_DIR / "summaries"
@@ -145,6 +146,7 @@ class HierarchicalSummarizer:
                         "KEY ENTITIES:\n- entity1\n- entity2\n\n"
                         "KEY TOPICS:\n- topic1\n- topic2"
                     ),
+                    task_type=TaskType.SYNTHESIZE,
                 )
                 self._parse_executive_summary(exec_summary, result)
             except Exception as e:
@@ -262,6 +264,7 @@ class HierarchicalSummarizer:
                     "You are a document summarizer. Write concise, "
                     "informative section summaries. No fluff."
                 ),
+                task_type=TaskType.SYNTHESIZE,
             )
 
             return SectionSummary(

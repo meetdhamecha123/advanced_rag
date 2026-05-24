@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import {
   Box,
   Card,
@@ -27,6 +27,11 @@ import {
   CloudUpload,
   InsertDriveFile,
   FolderOpen,
+  CheckCircle,
+  ErrorOutline,
+  HourglassEmpty,
+  AutorenewRounded,
+  Close,
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
@@ -51,10 +56,171 @@ const STATUS_COLOR_MAP: Record<DocumentStatus, 'success' | 'info' | 'warning' | 
   deleting: 'default',
 };
 
+// ── Upload Progress Tracker ──────────────────────────────────────────────────
+
+type TrackedDoc = {
+  id: string;
+  name: string;
+  status: DocumentStatus;
+  done: boolean;
+};
+
+const STEP_LABELS: Record<DocumentStatus, string> = {
+  pending:    '⏳ Queued — waiting to start',
+  processing: '⚙️  Vectorizing — chunking & embedding…',
+  indexed:    '✅ Done — fully indexed and ready',
+  failed:     '❌ Failed — click retry to try again',
+  deleting:   '🗑️  Deleting…',
+};
+
+function UploadProgressTracker({
+  tracked,
+  onDismiss,
+  onRemove,
+}: {
+  tracked: TrackedDoc[];
+  onDismiss: () => void;
+  onRemove: (id: string) => void;
+}) {
+  const isDark = useTheme().palette.mode === 'dark';
+  if (tracked.length === 0) return null;
+  const allDone = tracked.every((d) => d.done);
+
+  return (
+    <Box sx={{
+      position: 'fixed', bottom: 24, right: 24, zIndex: 1400,
+      width: 320, pointerEvents: 'all',
+    }}>
+      {/* Header */}
+      <Box sx={{
+        display: 'flex', alignItems: 'center', gap: 1,
+        px: 1.5, py: 0.9,
+        borderRadius: '10px 10px 0 0',
+        bgcolor: isDark ? '#1E293B' : '#1A1A2E',
+        borderBottom: '1px solid rgba(255,255,255,0.07)',
+      }}>
+        {allDone
+          ? <CheckCircle sx={{ fontSize: 14, color: '#22C55E' }} />
+          : <AutorenewRounded sx={{
+              fontSize: 14, color: '#3B82F6',
+              animation: 'spin 1.5s linear infinite',
+              '@keyframes spin': { '100%': { transform: 'rotate(360deg)' } },
+            }} />
+        }
+        <Typography sx={{ fontSize: 11.5, fontWeight: 600, color: '#fff', flex: 1 }}>
+          {allDone
+            ? 'All documents indexed'
+            : `Processing ${tracked.filter(d => !d.done).length} document(s)…`}
+        </Typography>
+        <IconButton size="small" onClick={onDismiss} sx={{ p: 0.25, color: 'rgba(255,255,255,0.45)', '&:hover': { color: '#fff' } }}>
+          <Close sx={{ fontSize: 13 }} />
+        </IconButton>
+      </Box>
+
+      {/* Per-doc rows */}
+      <Box sx={{
+        bgcolor: isDark ? '#0D1117' : '#0F172A',
+        border: '1px solid rgba(255,255,255,0.07)',
+        borderTop: 'none',
+        borderRadius: '0 0 10px 10px',
+        overflow: 'hidden', maxHeight: 300, overflowY: 'auto',
+        '&::-webkit-scrollbar': { width: 3 },
+        '&::-webkit-scrollbar-thumb': { bgcolor: 'rgba(255,255,255,0.12)', borderRadius: 2 },
+      }}>
+        {tracked.map((doc, i) => {
+          const isActive = doc.status === 'processing' || doc.status === 'pending';
+          const isFailed = doc.status === 'failed';
+          const barColor = isFailed ? '#EF4444' : doc.status === 'indexed' ? '#22C55E' : '#3B82F6';
+
+          return (
+            <Box key={doc.id} sx={{
+              px: 1.5, py: 1.15,
+              borderBottom: i < tracked.length - 1 ? '1px solid rgba(255,255,255,0.05)' : 'none',
+            }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.6 }}>
+                {doc.status === 'indexed'
+                  ? <CheckCircle sx={{ fontSize: 12, color: '#22C55E', flexShrink: 0 }} />
+                  : isFailed
+                  ? <ErrorOutline sx={{ fontSize: 12, color: '#EF4444', flexShrink: 0 }} />
+                  : <HourglassEmpty sx={{ fontSize: 12, color: '#3B82F6', flexShrink: 0 }} />
+                }
+                <Typography noWrap sx={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)', flex: 1, fontWeight: 500 }}>
+                  {doc.name}
+                </Typography>
+                {doc.done && (
+                  <IconButton size="small" onClick={() => onRemove(doc.id)} sx={{ p: 0.2, color: 'rgba(255,255,255,0.3)', '&:hover': { color: 'rgba(255,255,255,0.7)' } }}>
+                    <Close sx={{ fontSize: 11 }} />
+                  </IconButton>
+                )}
+              </Box>
+
+              <LinearProgress
+                variant={isActive ? 'indeterminate' : 'determinate'}
+                value={isActive ? undefined : doc.status === 'indexed' ? 100 : 0}
+                sx={{
+                  height: 3, borderRadius: 2, mb: 0.5,
+                  bgcolor: 'rgba(255,255,255,0.08)',
+                  '& .MuiLinearProgress-bar': { borderRadius: 2, bgcolor: barColor },
+                }}
+              />
+
+              <Typography sx={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
+                {STEP_LABELS[doc.status]}
+              </Typography>
+            </Box>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
+// ── Per-doc polling hook ─────────────────────────────────────────────────────
+
+function useDocumentProgress(ids: string[]): TrackedDoc[] {
+  const [docs, setDocs] = useState<TrackedDoc[]>([]);
+  const idsKey = ids.join(',');
+
+  useEffect(() => {
+    if (!idsKey) return;
+    let cancelled = false;
+
+    const poll = async () => {
+      while (!cancelled) {
+        const results: TrackedDoc[] = [];
+        for (const id of ids) {
+          try {
+            const doc = await documentsApi.get(id);
+            results.push({
+              id: doc.id,
+              name: doc.name,
+              status: doc.status as DocumentStatus,
+              done: doc.status === 'indexed' || doc.status === 'failed',
+            });
+          } catch { /* ignore */ }
+        }
+        if (!cancelled) setDocs(results);
+        if (results.every((d) => d.done)) break;
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    };
+
+    poll();
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idsKey]);
+
+  return docs;
+}
+
+// ── Main Page ────────────────────────────────────────────────────────────────
+
 export default function Documents() {
   const [page, setPage] = useState(0);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [trackingIds, setTrackingIds] = useState<string[]>([]);
+  const [showTracker, setShowTracker] = useState(false);
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
@@ -75,11 +241,19 @@ export default function Documents() {
     },
   });
 
+  const trackedDocs = useDocumentProgress(trackingIds);
+
+  const addTracking = (ids: string[]) => {
+    setTrackingIds((prev) => [...new Set([...prev, ...ids])]);
+    setShowTracker(true);
+  };
+
   const uploadMutation = useMutation({
     mutationFn: (file: File) => documentsApi.upload(file),
     onSuccess: (res) => {
-      enqueueSnackbar(`Uploaded: ${res.name}`, { variant: 'success' });
+      enqueueSnackbar(`Uploaded: ${res.name} — indexing started`, { variant: 'info' });
       queryClient.invalidateQueries({ queryKey: ['documents'] });
+      addTracking([res.document_id]);
     },
     onError: (err: Error) => {
       enqueueSnackbar(`Upload failed: ${err.message}`, { variant: 'error' });
@@ -89,8 +263,9 @@ export default function Documents() {
   const batchUploadMutation = useMutation({
     mutationFn: (files: File[]) => documentsApi.batchUpload(files),
     onSuccess: (results) => {
-      enqueueSnackbar(`Uploaded ${results.length} files`, { variant: 'success' });
+      enqueueSnackbar(`Uploaded ${results.length} files — indexing started`, { variant: 'info' });
       queryClient.invalidateQueries({ queryKey: ['documents'] });
+      addTracking(results.map((r) => r.document_id));
     },
     onError: (err: Error) => {
       enqueueSnackbar(`Batch upload failed: ${err.message}`, { variant: 'error' });
@@ -131,24 +306,18 @@ export default function Documents() {
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     accept: {
-      // PDF
       'application/pdf': ['.pdf'],
-      // Modern Office (Open XML)
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx', '.docm'],
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx', '.xlsm'],
       'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx', '.pptm'],
-      // Legacy Office
       'application/msword': ['.doc'],
       'application/vnd.ms-excel': ['.xls'],
       'application/vnd.ms-powerpoint': ['.ppt'],
-      // ODF / LibreOffice
       'application/vnd.oasis.opendocument.text': ['.odt'],
       'application/vnd.oasis.opendocument.spreadsheet': ['.ods'],
-      // Text / markup
       'text/plain': ['.txt'],
       'text/csv': ['.csv'],
       'text/markdown': ['.md', '.markdown'],
-      // Images
       'image/png': ['.png'],
       'image/jpeg': ['.jpg', '.jpeg'],
       'image/tiff': ['.tiff', '.tif'],
@@ -157,6 +326,8 @@ export default function Documents() {
       'image/bmp': ['.bmp'],
     },
   });
+
+  const isUploading = uploadMutation.isPending || batchUploadMutation.isPending;
 
   return (
     <Box>
@@ -169,8 +340,7 @@ export default function Documents() {
       <Card
         {...getRootProps()}
         sx={{
-          mb: 3,
-          cursor: 'pointer',
+          mb: 3, cursor: 'pointer',
           border: `2px dashed ${isDragActive ? theme.palette.primary.main : theme.palette.divider}`,
           bgcolor: isDragActive
             ? alpha(theme.palette.primary.main, 0.06)
@@ -185,37 +355,27 @@ export default function Documents() {
         }}
       >
         <input {...getInputProps()} />
-        <CardContent
-          sx={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            py: 5,
-            gap: 1,
-          }}
-        >
-          <Box
-            sx={{
-              width: 64,
-              height: 64,
-              borderRadius: '50%',
-              bgcolor: alpha(theme.palette.primary.main, 0.1),
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              mb: 1,
-            }}
-          >
+        <CardContent sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', py: isUploading ? 3 : 5, gap: 1 }}>
+          <Box sx={{
+            width: 64, height: 64, borderRadius: '50%',
+            bgcolor: alpha(theme.palette.primary.main, 0.1),
+            display: 'flex', alignItems: 'center', justifyContent: 'center', mb: 1,
+          }}>
             <CloudUpload sx={{ fontSize: 32, color: theme.palette.primary.main }} />
           </Box>
           <Typography variant="h6" sx={{ fontWeight: 700 }}>
             {isDragActive ? 'Drop files here...' : 'Drag & drop files or click to browse'}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            PDF, DOCX, XLSX, PPTX, DOC, XLS, CSV, TXT, MD, PNG, JPG, TIFF, WEBP — up to 100MB each
+            PDF, DOCX, XLSX, PPTX, CSV, TXT, MD, PNG, JPG — up to 100MB each
           </Typography>
-          {(uploadMutation.isPending || batchUploadMutation.isPending) && (
-            <LinearProgress sx={{ width: '50%', mt: 1.5, borderRadius: 2, height: 4 }} />
+          {isUploading && (
+            <Box sx={{ width: '60%', mt: 1 }}>
+              <LinearProgress sx={{ borderRadius: 2, height: 4 }} />
+              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', textAlign: 'center', fontSize: 10.5 }}>
+                Uploading… indexing will start automatically
+              </Typography>
+            </Box>
           )}
         </CardContent>
       </Card>
@@ -249,16 +409,11 @@ export default function Documents() {
                       key={h}
                       align={['Pages', 'Chunks'].includes(h) ? 'right' : h === 'Actions' ? 'center' : 'left'}
                       sx={{
-                        fontWeight: 700,
-                        fontSize: '0.75rem',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.06em',
+                        fontWeight: 700, fontSize: '0.75rem',
+                        textTransform: 'uppercase', letterSpacing: '0.06em',
                         color: theme.palette.text.secondary,
-                        bgcolor: isDark
-                          ? alpha('#000', 0.2)
-                          : alpha(theme.palette.primary.main, 0.03),
-                        borderColor: theme.palette.divider,
-                        py: 1.5,
+                        bgcolor: isDark ? alpha('#000', 0.2) : alpha(theme.palette.primary.main, 0.03),
+                        borderColor: theme.palette.divider, py: 1.5,
                       }}
                     >
                       {h}
@@ -270,85 +425,51 @@ export default function Documents() {
                 {data?.documents.map((doc) => {
                   const mime = getMimeInfo(doc.mime_type);
                   const MimeIcon = mime.icon;
+                  const isProcessing = doc.status === 'processing' || doc.status === 'pending';
                   return (
                     <TableRow
-                      key={doc.id}
-                      hover
-                      sx={{
-                        cursor: 'pointer',
-                        transition: 'background-color 0.15s',
-                        '&:last-child td': { borderBottom: 'none' },
-                      }}
+                      key={doc.id} hover
+                      sx={{ cursor: 'pointer', transition: 'background-color 0.15s', '&:last-child td': { borderBottom: 'none' } }}
                       onClick={() => navigate(`/documents/${doc.id}`)}
                     >
                       <TableCell sx={{ py: 1.5 }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
                           <InsertDriveFile sx={{ fontSize: 18, color: mime.color, flexShrink: 0 }} />
-                          <Typography variant="body2" noWrap sx={{ fontWeight: 600, maxWidth: 200 }}>
-                            {doc.name}
-                          </Typography>
+                          <Typography variant="body2" noWrap sx={{ fontWeight: 600, maxWidth: 200 }}>{doc.name}</Typography>
                         </Box>
                       </TableCell>
                       <TableCell sx={{ py: 1.5 }}>
                         <Chip
                           icon={<MimeIcon sx={{ fontSize: 14 }} />}
-                          label={mime.label}
-                          size="small"
-                          sx={{
-                            borderColor: alpha(mime.color, 0.3),
-                            color: mime.color,
-                            bgcolor: alpha(mime.color, 0.08),
-                            fontWeight: 700,
-                            fontSize: '0.68rem',
-                            height: 22,
-                          }}
+                          label={mime.label} size="small"
+                          sx={{ borderColor: alpha(mime.color, 0.3), color: mime.color, bgcolor: alpha(mime.color, 0.08), fontWeight: 700, fontSize: '0.68rem', height: 22 }}
                         />
                       </TableCell>
                       <TableCell sx={{ py: 1.5 }}>
-                        <Typography variant="body2" color="text.secondary">
-                          {formatFileSize(doc.file_size)}
-                        </Typography>
+                        <Typography variant="body2" color="text.secondary">{formatFileSize(doc.file_size)}</Typography>
                       </TableCell>
                       <TableCell sx={{ py: 1.5 }}>
                         <Box>
-                          <Chip
-                            label={doc.status}
-                            size="small"
-                            color={STATUS_COLOR_MAP[doc.status]}
-                            sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }}
-                          />
-                          {doc.status === 'processing' &&
-                            doc.chunks_completed != null &&
-                            doc.total_chunks != null && (
-                              <LinearProgress
-                                variant="determinate"
-                                value={(doc.chunks_completed / doc.total_chunks) * 100}
-                                sx={{ mt: 0.75, borderRadius: 2, height: 3 }}
-                              />
-                            )}
+                          <Chip label={doc.status} size="small" color={STATUS_COLOR_MAP[doc.status]} sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }} />
+                          {isProcessing && (
+                            <Box sx={{ mt: 0.75 }}>
+                              <LinearProgress variant="indeterminate" sx={{ borderRadius: 2, height: 3 }} />
+                              <Typography sx={{ fontSize: 9.5, color: 'text.disabled', mt: 0.3 }}>
+                                {doc.status === 'pending' ? 'Queued for processing…' : 'Chunking & embedding…'}
+                              </Typography>
+                            </Box>
+                          )}
                         </Box>
                       </TableCell>
-                      <TableCell align="right" sx={{ py: 1.5, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>
-                        {doc.page_count ?? '—'}
-                      </TableCell>
-                      <TableCell align="right" sx={{ py: 1.5, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>
-                        {doc.chunk_count ?? '—'}
-                      </TableCell>
+                      <TableCell align="right" sx={{ py: 1.5, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>{doc.page_count ?? '—'}</TableCell>
+                      <TableCell align="right" sx={{ py: 1.5, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>{doc.chunk_count ?? '—'}</TableCell>
                       <TableCell sx={{ py: 1.5 }}>
-                        <Typography variant="body2" color="text.secondary">
-                          {formatDate(doc.created_at)}
-                        </Typography>
+                        <Typography variant="body2" color="text.secondary">{formatDate(doc.created_at)}</Typography>
                       </TableCell>
                       <TableCell align="center" sx={{ py: 1.5 }} onClick={(e) => e.stopPropagation()}>
-                        {/* Open in viewer page */}
                         <Tooltip title={doc.status !== 'indexed' ? 'Not indexed yet' : 'Open in Viewer'}>
                           <span>
-                            <IconButton
-                              size="small"
-                              disabled={doc.status !== 'indexed'}
-                              onClick={() => navigate('/viewer')}
-                              sx={{ color: theme.palette.text.secondary, '&:hover': { color: theme.palette.primary.main } }}
-                            >
+                            <IconButton size="small" disabled={doc.status !== 'indexed'} onClick={() => navigate('/viewer')} sx={{ color: theme.palette.text.secondary, '&:hover': { color: theme.palette.primary.main } }}>
                               <FolderOpen fontSize="small" />
                             </IconButton>
                           </span>
@@ -359,13 +480,7 @@ export default function Documents() {
                           </IconButton>
                         </Tooltip>
                         <Tooltip title="Download">
-                          <IconButton
-                            size="small"
-                            sx={{ color: theme.palette.text.secondary }}
-                            component="a"
-                            href={documentsApi.downloadUrl(doc.id)}
-                            target="_blank"
-                          >
+                          <IconButton size="small" sx={{ color: theme.palette.text.secondary }} component="a" href={documentsApi.downloadUrl(doc.id)} target="_blank">
                             <Download fontSize="small" />
                           </IconButton>
                         </Tooltip>
@@ -402,12 +517,9 @@ export default function Documents() {
           </TableContainer>
           {data && data.total > 20 && (
             <TablePagination
-              component="div"
-              count={data.total}
-              page={page}
+              component="div" count={data.total} page={page}
               onPageChange={(_, p) => setPage(p)}
-              rowsPerPage={20}
-              rowsPerPageOptions={[20]}
+              rowsPerPage={20} rowsPerPageOptions={[20]}
             />
           )}
         </Card>
@@ -419,12 +531,18 @@ export default function Documents() {
         message="This will permanently remove the document, its vectors, and cached responses."
         confirmLabel="Delete"
         severity="error"
-        onConfirm={() => {
-          if (deleteId) deleteMutation.mutate(deleteId);
-          setDeleteId(null);
-        }}
+        onConfirm={() => { if (deleteId) deleteMutation.mutate(deleteId); setDeleteId(null); }}
         onCancel={() => setDeleteId(null)}
       />
+
+      {/* Real-time Upload Progress Panel (bottom-right) */}
+      {showTracker && (
+        <UploadProgressTracker
+          tracked={trackedDocs}
+          onDismiss={() => { setShowTracker(false); setTrackingIds([]); }}
+          onRemove={(id) => setTrackingIds((prev) => prev.filter((x) => x !== id))}
+        />
+      )}
     </Box>
   );
 }

@@ -86,3 +86,43 @@ class FileUploadResponse(BaseModel):
     connector_type: str
     tables: list[TableSchema]
     message: str
+
+
+# ── Confirmation Workflow Schemas ─────────────────────────────────────────────
+
+
+class ConfirmationRequest(BaseModel):
+    """User's decision on a pending DML/DDL operation."""
+    confirmation_id: str
+    action: str = Field(..., pattern=r"^(execute|cancel|edit)$")
+    edited_sql: Optional[str] = None
+
+
+class IntentResponse(BaseModel):
+    """Intent detection result."""
+    intent: str          # READ, DML, DDL, ADMIN
+    operation: str       # SELECT, INSERT, UPDATE, DELETE, etc.
+    risk_level: str      # safe, low, medium, high, critical
+    summary: str
+    requires_confirmation: bool = False
+
+
+class SafetyAnalysisResponse(BaseModel):
+    """Safety analysis of a SQL operation."""
+    operation: str
+    target_tables: list[str] = []
+    risk_level: str
+    estimated_affected_rows: Optional[int] = None
+    warnings: list[str] = []
+    is_safe: bool = True
+
+
+class ConfirmationResponse(BaseModel):
+    """Result of executing a confirmed operation."""
+    success: bool
+    confirmation_id: str
+    action: str
+    results: Optional[QueryResultResponse] = None
+    answer: Optional[str] = None
+    error: Optional[str] = None
+

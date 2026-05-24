@@ -47,6 +47,126 @@
       "tags": ["database", "sql", "query", "table", "data", "nl2sql", "sqlite", "csv"],
       "auth_required": false,
       "timeout_ms": 30000
+    },
+    {
+      "tool_id": "gmail_read",
+      "action": "READ_EMAIL",
+      "service": "gmail",
+      "description": "Read, search, and fetch emails from Gmail inbox",
+      "module": "app.integrations.providers.gmail.tools",
+      "class": "GmailReadTool",
+      "entry_method": "execute",
+      "tags": ["email", "gmail", "read", "search", "inbox", "unread", "mail"],
+      "auth_required": true,
+      "timeout_ms": 15000
+    },
+    {
+      "tool_id": "gmail_send",
+      "action": "SEND_EMAIL",
+      "service": "gmail",
+      "description": "Draft, send, reply, and forward emails via Gmail",
+      "module": "app.integrations.providers.gmail.tools",
+      "class": "GmailSendTool",
+      "entry_method": "execute",
+      "tags": ["email", "gmail", "send", "draft", "reply", "forward", "mail"],
+      "auth_required": true,
+      "timeout_ms": 30000
+    },
+    {
+      "tool_id": "drive_read",
+      "action": "READ_DRIVE",
+      "service": "drive",
+      "description": "List, search, download, and export files from Google Drive",
+      "module": "app.integrations.providers.drive.tools",
+      "class": "DriveReadTool",
+      "entry_method": "execute",
+      "tags": ["drive", "files", "folders", "search", "download", "export"],
+      "auth_required": true,
+      "timeout_ms": 30000
+    },
+    {
+      "tool_id": "drive_write",
+      "action": "WRITE_DRIVE",
+      "service": "drive",
+      "description": "Upload, create folders, move, share, and delete files in Google Drive",
+      "module": "app.integrations.providers.drive.tools",
+      "class": "DriveWriteTool",
+      "entry_method": "execute",
+      "tags": ["drive", "upload", "create", "move", "share", "delete"],
+      "auth_required": true,
+      "timeout_ms": 60000
+    },
+    {
+      "tool_id": "docs_read",
+      "action": "READ_DOCS",
+      "service": "docs",
+      "description": "Read content and extract text from Google Docs",
+      "module": "app.integrations.providers.docs.tools",
+      "class": "DocsReadTool",
+      "entry_method": "execute",
+      "tags": ["docs", "document", "read", "text", "content"],
+      "auth_required": true,
+      "timeout_ms": 15000
+    },
+    {
+      "tool_id": "docs_write",
+      "action": "WRITE_DOCS",
+      "service": "docs",
+      "description": "Create, edit, and update Google Docs documents",
+      "module": "app.integrations.providers.docs.tools",
+      "class": "DocsWriteTool",
+      "entry_method": "execute",
+      "tags": ["docs", "document", "create", "edit", "write"],
+      "auth_required": true,
+      "timeout_ms": 30000
+    },
+    {
+      "tool_id": "sheets_read",
+      "action": "READ_SHEETS",
+      "service": "sheets",
+      "description": "Read data from Google Sheets spreadsheets",
+      "module": "app.integrations.providers.sheets.tools",
+      "class": "SheetsReadTool",
+      "entry_method": "execute",
+      "tags": ["sheets", "spreadsheet", "data", "read", "cells", "range"],
+      "auth_required": true,
+      "timeout_ms": 15000
+    },
+    {
+      "tool_id": "sheets_write",
+      "action": "WRITE_SHEETS",
+      "service": "sheets",
+      "description": "Write, append, and manage data in Google Sheets",
+      "module": "app.integrations.providers.sheets.tools",
+      "class": "SheetsWriteTool",
+      "entry_method": "execute",
+      "tags": ["sheets", "spreadsheet", "write", "append", "create"],
+      "auth_required": true,
+      "timeout_ms": 30000
+    },
+    {
+      "tool_id": "slack_read",
+      "action": "READ_SLACK",
+      "service": "slack",
+      "description": "Read channels, messages, threads, and search Slack workspace",
+      "module": "app.integrations.providers.slack.tools",
+      "class": "SlackReadTool",
+      "entry_method": "execute",
+      "tags": ["slack", "channels", "messages", "search", "threads", "users"],
+      "auth_required": true,
+      "timeout_ms": 15000
+    },
+    {
+      "tool_id": "slack_write",
+      "action": "WRITE_SLACK",
+      "service": "slack",
+      "description": "Send messages, reply to threads, react, and upload files in Slack",
+      "module": "app.integrations.providers.slack.tools",
+      "class": "SlackWriteTool",
+      "entry_method": "execute",
+      "tags": ["slack", "send", "message", "reply", "react", "upload"],
+      "auth_required": true,
+      "timeout_ms": 15000
     }
   ]
 }

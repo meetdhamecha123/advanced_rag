@@ -1,5 +1,5 @@
-# ── Stage 1: Builder — installs all Python dependencies ──────────────────────
 # syntax=docker/dockerfile:1
+# ── Stage 1: Builder — installs all Python dependencies ──────────────────────
 FROM python:3.11-slim AS builder
 
 WORKDIR /app
@@ -68,4 +68,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD curl -f http://localhost:8000/api/v1/health || exit 1
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+# Use WORKERS env var (set in docker-compose.yml) — defaults to 1 if unset
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WORKERS:-1}"]

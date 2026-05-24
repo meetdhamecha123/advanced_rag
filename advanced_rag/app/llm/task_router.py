@@ -42,25 +42,30 @@ class ModelPreference:
 
 TASK_PREFERENCES: dict[TaskType, list[ModelPreference]] = {
     TaskType.CLASSIFY: [
-        # Classification needs speed, not quality. Groq is fastest.
+        # Classification needs speed, not quality. Groq LPU is fastest (~50-150ms).
         ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
     ],
     TaskType.SYNTHESIZE: [
-        # Synthesis needs quality. Gemini produces best answers.
+        # Synthesis needs quality + speed. Gemini Flash is the best balance.
+        # 1M context handles large chunk windows easily.
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
         ModelPreference(ProviderType.OPENROUTER, "google/gemma-3-12b-it:free"),
+        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],
     TaskType.CODE: [
-        # Code/SQL generation. NVIDIA Kimi-K2 is strong at code.
-        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
+        # Code/SQL generation needs the strongest model. DeepSeek-R1 excels
+        # at code generation, structured output, and complex reasoning.
+        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-r1"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
+        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],
     TaskType.REASON: [
-        # Deep reasoning. Kimi-K2 excels at multi-hop reasoning.
-        ModelPreference(ProviderType.NVIDIA, "moonshotai/kimi-k2.6"),
+        # Deep reasoning / validation needs raw intelligence. DeepSeek-R1
+        # is a reasoning-first model optimized for chain-of-thought analysis.
+        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-r1"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
+        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],
     TaskType.GENERAL: [
         # No preference — Gateway will use normal round-robin.

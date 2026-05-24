@@ -2,6 +2,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     health, documents, query, cache, chat,
     analytics, ws_chat, monitoring, database, orchestration,
+    integrations, mcp,
 )
 
 router = APIRouter()
@@ -15,3 +16,5 @@ router.include_router(ws_chat.router)
 router.include_router(monitoring.router)
 router.include_router(database.router)
 router.include_router(orchestration.router)   # Phase 4 — observability
+router.include_router(integrations.router)    # MCP Phase 2 — OAuth integrations
+router.include_router(mcp.router)             # MCP Phase 2 — tool execution

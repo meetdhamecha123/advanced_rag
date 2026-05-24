@@ -57,6 +57,7 @@ class DecompositionAgent(BaseAgent):
             response = await self._llm_call(
                 prompt=f"Complex query to decompose: {context.query}",
                 system_instruction=DECOMPOSITION_SYSTEM_PROMPT,
+                task_type="classify",
             )
 
             sub_queries = self._parse_sub_queries(response)

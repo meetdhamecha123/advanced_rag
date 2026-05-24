@@ -179,8 +179,39 @@ export const databaseApi = {
       results: { columns: string[]; rows: unknown[][]; row_count: number };
       thinking_steps: { agent: string; step: string; icon: string }[];
       execution_time_ms: number;
+      intent?: {
+        intent: string;
+        operation: string;
+        risk_level: string;
+        summary: string;
+        requires_confirmation: boolean;
+      };
+      confirmation_id?: string;
+      requires_confirmation?: boolean;
     }>('/db/nl-query', {
       method: 'POST',
       body: JSON.stringify({ question, connection_ids: connectionIds }),
+    }),
+
+  /** Confirm, cancel, or edit a pending DML/DDL operation. */
+  confirmQuery: (
+    confirmationId: string,
+    action: 'execute' | 'cancel' | 'edit',
+    editedSql?: string,
+  ) =>
+    apiFetch<{
+      success: boolean;
+      confirmation_id: string;
+      action: string;
+      results?: QueryResultResponse;
+      answer?: string;
+      error?: string;
+    }>('/db/nl-query/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        confirmation_id: confirmationId,
+        action,
+        edited_sql: editedSql,
+      }),
     }),
 };

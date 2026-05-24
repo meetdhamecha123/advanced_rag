@@ -13,6 +13,23 @@ export interface ThinkingStep {
   icon: string;
 }
 
+export interface IntentData {
+  intent: string;       // READ, DML, DDL, ADMIN
+  operation: string;    // SELECT, INSERT, UPDATE, DELETE, etc.
+  risk_level: string;   // safe, low, medium, high, critical
+  summary: string;
+  requires_confirmation: boolean;
+}
+
+export interface SafetyAnalysisData {
+  operation: string;
+  target_tables: string[];
+  risk_level: string;
+  estimated_affected_rows: number | null;
+  warnings: string[];
+  is_safe: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -23,11 +40,21 @@ export interface ChatMessage {
     rows: unknown[][];
     row_count: number;
     execution_time_ms?: number;
+    is_write?: boolean;
+    affected_rows?: number;
+    write_operation?: string;
   };
   thinking?: ThinkingStep[];
   timestamp: number;
   loading?: boolean;
   error?: string;
+  // Intent & Confirmation workflow
+  intent?: IntentData;
+  safety_analysis?: SafetyAnalysisData;
+  confirmation_id?: string;
+  confirmation_status?: 'pending' | 'approved' | 'rejected' | 'editing';
+  editable_sql?: string;
+  requires_typed_confirmation?: boolean;
 }
 
 interface DatabaseStore {
@@ -73,9 +100,14 @@ interface DatabaseStore {
   chatMessages: ChatMessage[];
   addChatMessage: (msg: ChatMessage) => void;
   updateLastMessage: (update: Partial<ChatMessage>) => void;
+  updateMessageById: (id: string, update: Partial<ChatMessage>) => void;
   clearChat: () => void;
   chatLoading: boolean;
   setChatLoading: (v: boolean) => void;
+  // Confirmation actions
+  confirmExecution: (msgId: string) => void;
+  rejectExecution: (msgId: string) => void;
+  editSql: (msgId: string, sql: string) => void;
 
   // ── Panel mode (SQL vs Chat) ─────────────────────────────────────────────
   rightPanelMode: 'sql' | 'chat';
@@ -137,9 +169,30 @@ export const useDatabaseStore = create<DatabaseStore>((set) => ({
     }
     return { chatMessages: msgs };
   }),
+  updateMessageById: (id, update) => set((s) => ({
+    chatMessages: s.chatMessages.map((m) =>
+      m.id === id ? { ...m, ...update } : m
+    ),
+  })),
   clearChat: () => set({ chatMessages: [] }),
   chatLoading: false,
   setChatLoading: (v) => set({ chatLoading: v }),
+
+  confirmExecution: (msgId) => set((s) => ({
+    chatMessages: s.chatMessages.map((m) =>
+      m.id === msgId ? { ...m, confirmation_status: 'approved' as const } : m
+    ),
+  })),
+  rejectExecution: (msgId) => set((s) => ({
+    chatMessages: s.chatMessages.map((m) =>
+      m.id === msgId ? { ...m, confirmation_status: 'rejected' as const } : m
+    ),
+  })),
+  editSql: (msgId, sql) => set((s) => ({
+    chatMessages: s.chatMessages.map((m) =>
+      m.id === msgId ? { ...m, editable_sql: sql, confirmation_status: 'editing' as const } : m
+    ),
+  })),
 
   rightPanelMode: 'chat',
   setRightPanelMode: (mode) => set({ rightPanelMode: mode }),

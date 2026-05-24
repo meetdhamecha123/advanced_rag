@@ -137,7 +137,7 @@ class LLMGateway:
         
         # Register NVIDIA key
         nvidia_key = getattr(self.settings, "nvidia_api_key", "")
-        nvidia_model = getattr(self.settings, "nvidia_model", "moonshotai/kimi-k2.6")
+        nvidia_model = getattr(self.settings, "nvidia_model", "mistralai/mistral-large-2")
         if nvidia_key and nvidia_key.strip():
             pool.add_provider(ProviderType.NVIDIA, nvidia_model, [nvidia_key.strip()])
 
@@ -462,8 +462,12 @@ class LLMGateway:
         """
         Stream a response using the next available LLM key/provider.
 
-        For streaming, we attempt once (no mid-stream retry). If the
-        initial key fails, we retry with the next key before streaming starts.
+        Phase 1: Try preferred providers for the given task_type.
+        Phase 2: Fall back to round-robin across all providers.
+
+        For streaming, we attempt to initiate the stream from each provider.
+        If connection fails before any chunks are yielded, we try the next.
+        Once streaming starts, we commit to that provider.
 
         Yields:
             Text chunks as they arrive from the API.
@@ -472,7 +476,80 @@ class LLMGateway:
         temp = temperature if temperature is not None else self.settings.gemini_temperature
         tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
 
-        # Find a working key (retry on initial connection failures)
+        # ── Phase 1: Try preferred providers for this task type ────────────
+        preferences = resolve_model(task_type)
+        for pref in preferences:
+            key_state = None
+            try:
+                pool = self._key_pool._pools.get(pref.provider)
+                if not pool or not pool.has_available_keys:
+                    continue
+
+                breaker = self._breakers.get(pref.provider)
+                if breaker and not breaker.is_allowed:
+                    continue
+
+                key_state = pool.get_available_key()
+                if not key_state:
+                    continue
+
+                provider = self._providers[pref.provider]
+                self._metrics.record_request(pref.provider.value)
+
+                import time as _time
+                t0 = _time.perf_counter()
+
+                logger.debug(
+                    f"🌊 Streaming via {pref.provider.value} "
+                    f"[task={task_type.value if task_type else 'none'}] "
+                    f"(preferred)"
+                )
+
+                async for chunk in provider.generate_stream(
+                    api_key=key_state.key,
+                    prompt=prompt,
+                    model=pref.model,
+                    system_instruction=system_instruction,
+                    temperature=temp,
+                    max_tokens=tokens,
+                ):
+                    yield chunk
+
+                # Stream completed successfully
+                latency_ms = (_time.perf_counter() - t0) * 1000
+                await self._key_pool.report_success(pref.provider, key_state.key)
+                self._metrics.record_success(pref.provider.value, latency_ms)
+                if breaker:
+                    breaker.record_success()
+
+                logger.debug(
+                    f"✅ Stream complete via {pref.provider.value} "
+                    f"[task={task_type.value if task_type else 'none'}] "
+                    f"(preferred, {latency_ms:.0f}ms)"
+                )
+                return
+
+            except LLMRateLimitError:
+                logger.warning(
+                    f"🔄 Rate limit on preferred stream {pref.provider.value} — trying next"
+                )
+                if key_state is not None:
+                    await self._key_pool.report_rate_limit(pref.provider, key_state.key)
+                self._metrics.record_rate_limit(pref.provider.value)
+                if breaker:
+                    breaker.record_failure()
+
+            except Exception as e:
+                logger.debug(
+                    f"⚠️ Preferred stream {pref.provider.value} failed: {str(e)[:80]}"
+                )
+                if key_state is not None:
+                    await self._key_pool.report_error(pref.provider, key_state.key)
+                self._metrics.record_failure(pref.provider.value)
+                if breaker:
+                    breaker.record_failure()
+
+        # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
             try:
                 provider_type, api_key, model = await self._key_pool.get_next_key()
@@ -491,7 +568,7 @@ class LLMGateway:
 
                 logger.debug(
                     f"🌊 Streaming via {provider_type.value} "
-                    f"(attempt {attempt + 1})"
+                    f"(round-robin, attempt {attempt + 1})"
                 )
 
                 async for chunk in provider.generate_stream(
@@ -532,7 +609,7 @@ class LLMGateway:
 
         raise LLMError(
             message="Streaming failed after all retries",
-            detail=f"Tried {max_retries} keys across all providers",
+            detail=f"Tried {len(preferences)} preferred + {max_retries} round-robin keys",
         )
 
     @property

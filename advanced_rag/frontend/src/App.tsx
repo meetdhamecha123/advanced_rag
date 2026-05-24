@@ -21,6 +21,7 @@ const Viewer        = lazy(() => import('@/pages/Viewer'));
 const Workspace     = lazy(() => import('@/pages/Workspace'));
 const Monitoring    = lazy(() => import('@/pages/Monitoring'));
 const Database      = lazy(() => import('@/pages/Database'));
+const Integrations  = lazy(() => import('@/pages/Integrations'));
 
 // ── TanStack Query client ───────────────────────────────────────────────────
 const queryClient = new QueryClient({
@@ -135,6 +136,14 @@ export default function App() {
                     element={
                       <Suspense fallback={<PageLoader />}>
                         <Database />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="integrations"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Integrations />
                       </Suspense>
                     }
                   />

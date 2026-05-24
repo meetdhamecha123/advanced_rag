@@ -81,6 +81,7 @@ export default function WorkspaceChat() {
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // ── State ─────────────────────────────────────────────────────────────
   const [input, setInput] = useState('');
@@ -262,6 +263,15 @@ export default function WorkspaceChat() {
   };
 
   const isSending = isStreaming || createSession.isPending;
+
+  // ── Auto-resize textarea ──────────────────────────────────────────────
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 150) + 'px';
+  }, [input]);
+
   const contextLabel = selectedDocIds.length > 0
     ? `${selectedDocIds.length} doc${selectedDocIds.length !== 1 ? 's' : ''} selected`
     : activeDocument
@@ -281,22 +291,18 @@ export default function WorkspaceChat() {
         height: '100%',
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: isDark ? alpha('#0D1117', 0.92) : alpha('#FAFBFC', 0.95),
-        backdropFilter: 'blur(16px)',
+        bgcolor: isDark ? '#161B22' : '#F6F8FA',
         borderLeft: `1px solid ${border}`,
         overflow: 'hidden',
       }}
     >
       {/* ── Header ──────────────────────────────────────────────────────── */}
-      <Box
-        sx={{
-          px: 1.5, py: 0.75,
-          borderBottom: `1px solid ${border}`,
-          display: 'flex', alignItems: 'center', gap: 1,
-        }}
-      >
-        <SmartToyRounded sx={{ fontSize: 16, color: theme.palette.primary.main }} />
-        <Typography sx={{ fontSize: '0.75rem', fontWeight: 700, flex: 1 }}>
+      <Box sx={{
+        px: 1.75, height: 40, display: 'flex', alignItems: 'center', gap: 0.75, flexShrink: 0,
+        borderBottom: `1px solid ${border}`,
+      }}>
+        <SmartToyRounded sx={{ fontSize: 14, color: '#10B981' }} />
+        <Typography sx={{ fontSize: 11.5, fontWeight: 600, flex: 1, color: 'text.primary' }}>
           AI Assistant
         </Typography>
         <Tooltip title={debugOpen ? 'Hide debug info' : 'Show retrieval debug'}>
@@ -304,41 +310,40 @@ export default function WorkspaceChat() {
             size="small"
             onClick={() => setDebugOpen(!debugOpen)}
             sx={{
-              p: 0.3,
+              p: 0.35, borderRadius: 1,
               color: debugOpen ? theme.palette.warning.main : 'text.disabled',
               bgcolor: debugOpen ? alpha(theme.palette.warning.main, 0.1) : 'transparent',
               '&:hover': { color: theme.palette.warning.main },
             }}
           >
-            <Box
-              component="span"
-              sx={{ fontSize: 10, fontWeight: 800, fontFamily: 'monospace' }}
-            >
-              DBG
-            </Box>
+            <Box component="span" sx={{ fontSize: 9, fontWeight: 800, fontFamily: 'monospace', letterSpacing: -0.5 }}>DBG</Box>
           </IconButton>
         </Tooltip>
       </Box>
 
       {/* ── Context Header ──────────────────────────────────────────────── */}
-      <Box sx={{ px: 1.5, py: 0.5, borderBottom: `1px solid ${border}`, bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.01)' }}>
-        {/* Document context */}
+      <Box sx={{
+        px: 1.5, py: 0.6,
+        borderBottom: `1px solid ${border}`,
+        bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
+      }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: selectedText ? 0.4 : 0 }}>
-          <DescriptionOutlined sx={{ fontSize: 12, color: theme.palette.primary.main }} />
-          <Typography sx={{ fontSize: '0.62rem', fontWeight: 600, color: theme.palette.primary.main, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <DescriptionOutlined sx={{ fontSize: 12, color: alpha(theme.palette.primary.main, 0.7) }} />
+          <Typography sx={{
+            fontSize: 11, fontWeight: 600, color: 'primary.main',
+            flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+          }}>
             {contextLabel}
           </Typography>
         </Box>
-
-        {/* Selected text */}
         {selectedText && (
-          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
-            <PushPin sx={{ fontSize: 10, color: theme.palette.warning.main, mt: 0.2 }} />
-            <Typography sx={{ fontSize: '0.58rem', color: 'text.secondary', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.25 }}>
+            <PushPin sx={{ fontSize: 10, color: theme.palette.warning.main, mt: 0.2, flexShrink: 0 }} />
+            <Typography sx={{ fontSize: 10.5, color: 'text.secondary', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               "{selectedText.slice(0, 80)}{selectedText.length > 80 ? '…' : ''}"
             </Typography>
             <IconButton size="small" onClick={() => setSelectedText(null)} sx={{ p: 0, color: 'text.disabled' }}>
-              <Close sx={{ fontSize: 10 }} />
+              <Close sx={{ fontSize: 11 }} />
             </IconButton>
           </Box>
         )}
@@ -346,24 +351,29 @@ export default function WorkspaceChat() {
 
       {/* ── Quick Actions ───────────────────────────────────────────────── */}
       {(activeDocument || selectedDocIds.length > 0) && messages.length === 0 && !pendingQuery && (
-        <Box sx={{ px: 1.5, py: 0.75, display: 'flex', gap: 0.4, flexWrap: 'wrap', borderBottom: `1px solid ${border}` }}>
+        <Box sx={{ px: 1.5, py: 0.85, display: 'flex', gap: 0.4, flexWrap: 'wrap', borderBottom: `1px solid ${border}` }}>
           {QUICK_ACTIONS.map((action) => (
-            <Chip
+            <Box
               key={action.label}
-              icon={<action.icon sx={{ fontSize: '12px !important' }} />}
-              label={action.label}
-              size="small"
+              role="button" tabIndex={0}
               onClick={() => handleSend(action.prompt)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleSend(action.prompt); }}
               sx={{
-                height: 22, fontSize: '0.62rem', fontWeight: 600,
+                display: 'flex', alignItems: 'center', gap: 0.4,
+                px: 0.9, py: 0.4, borderRadius: '6px', cursor: 'pointer',
+                fontSize: 11, fontWeight: 600,
                 bgcolor: alpha(theme.palette.primary.main, isDark ? 0.08 : 0.06),
                 color: theme.palette.primary.main,
                 border: `1px solid ${alpha(theme.palette.primary.main, 0.15)}`,
-                cursor: 'pointer',
-                '&:hover': { bgcolor: alpha(theme.palette.primary.main, isDark ? 0.14 : 0.10) },
-                '& .MuiChip-icon': { color: theme.palette.primary.main },
+                transition: 'all 0.12s',
+                outline: 'none',
+                '&:hover': { bgcolor: alpha(theme.palette.primary.main, isDark ? 0.14 : 0.1) },
+                '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
               }}
-            />
+            >
+              <action.icon sx={{ fontSize: 11 }} />
+              <Typography variant="caption" fontWeight={600} sx={{ fontSize: 11 }}>{action.label}</Typography>
+            </Box>
           ))}
         </Box>
       )}
@@ -374,7 +384,9 @@ export default function WorkspaceChat() {
           flex: 1, overflowY: 'auto', px: 1.5, py: 1,
           display: 'flex', flexDirection: 'column', gap: 1.5,
           '&::-webkit-scrollbar': { width: 4 },
-          '&::-webkit-scrollbar-thumb': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.12)', borderRadius: 2 },
+          '&::-webkit-scrollbar-track': { background: 'transparent' },
+          '&::-webkit-scrollbar-thumb': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)', borderRadius: 2 },
+          '&::-webkit-scrollbar-thumb:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)' },
         }}
       >
         {messages.length === 0 && !isSending && !pendingQuery ? (
@@ -503,58 +515,58 @@ export default function WorkspaceChat() {
       />
 
       {/* ── Input ───────────────────────────────────────────────────────── */}
-      <Box
-        sx={{
-          px: 1.5, py: 0.75,
-          borderTop: `1px solid ${border}`,
-          bgcolor: isDark ? 'rgba(0,0,0,0.2)' : 'rgba(0,0,0,0.02)',
-        }}
-      >
+      <Box sx={{ px: 1.5, pt: 1, pb: 1.25, flexShrink: 0, borderTop: `1px solid ${border}` }}>
         <Box
           sx={{
             display: 'flex', alignItems: 'flex-end', gap: 0.75,
-            p: 0.75,
-            borderRadius: '8px',
-            border: `1px solid ${border}`,
-            bgcolor: isDark ? 'rgba(255,255,255,0.04)' : '#fff',
+            px: 1.25, py: 0.85, borderRadius: '12px',
+            bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+            border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)'}`,
+            transition: 'border-color 0.15s, box-shadow 0.15s',
             '&:focus-within': {
               borderColor: alpha(theme.palette.primary.main, 0.5),
-              boxShadow: `0 0 0 2px ${alpha(theme.palette.primary.main, 0.1)}`,
+              boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.07)}`,
             },
-            transition: 'all 0.15s',
           }}
         >
           <Box
             component="textarea"
+            ref={textareaRef}
             data-workspace-chat-input
             value={input}
             onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={activeDocument ? `Ask about ${activeDocument.name}…` : 'Ask your documents…'}
             rows={1}
+            aria-label="Chat input"
             sx={{
               flex: 1, border: 'none', outline: 'none', resize: 'none',
-              bgcolor: 'transparent', color: 'text.primary',
-              fontFamily: 'inherit', fontSize: '0.78rem', lineHeight: 1.5,
-              '&::placeholder': { color: 'text.disabled' },
-              maxHeight: 100, overflowY: 'auto',
+              background: 'transparent', color: 'text.primary',
+              fontFamily: 'inherit', fontSize: 13, lineHeight: 1.55,
+              minHeight: 22, maxHeight: 150, overflowY: 'auto',
+              '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.32)' },
             }}
           />
           <IconButton
             size="small"
             onClick={() => handleSend()}
             disabled={!input.trim() || isSending}
+            aria-label="Send message"
             sx={{
-              bgcolor: theme.palette.primary.main,
-              color: '#fff',
-              width: 28, height: 28,
-              '&:hover': { bgcolor: theme.palette.primary.dark },
-              '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
+              width: 30, height: 30, borderRadius: '50%', flexShrink: 0,
+              bgcolor: (!input.trim() || isSending) ? isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)' : theme.palette.primary.main,
+              color: (!input.trim() || isSending) ? 'text.disabled' : '#fff',
+              transition: 'all 0.18s',
+              '&:hover': { bgcolor: (!input.trim() || isSending) ? undefined : theme.palette.primary.dark },
+              '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
             }}
           >
             <Send sx={{ fontSize: 14 }} />
           </IconButton>
         </Box>
+        <Typography variant="caption" color="text.disabled" sx={{ fontSize: 10, mt: 0.5, display: 'block', textAlign: 'center' }}>
+          Enter to send · Shift+Enter for new line
+        </Typography>
       </Box>
     </Box>
   );
@@ -647,23 +659,173 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
   );
 }
 
-/* ── Inline Citation Rendering ────────────────────────────────────────────── */
-function CitationContent({ content, citations }: { content: string; citations: Citation[] }) {
+/* ── Markdown Renderer ─────────────────────────────────────────────────────── */
+function renderInline(s: string, baseKey: number, theme: ReturnType<typeof useTheme>, isDark: boolean): React.ReactNode[] {
+  const parts: React.ReactNode[] = [];
+  const re = /(`[^`]+`)|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)/g;
+  let last = 0, ki = 0, m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) parts.push(<span key={`${baseKey}-${ki++}`}>{s.slice(last, m.index)}</span>);
+    if (m[1]) parts.push(
+      <Box key={`${baseKey}-${ki++}`} component="code" sx={{ fontFamily: 'monospace', fontSize: '0.85em', bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.07)', px: 0.5, py: 0.1, borderRadius: '4px' }}>
+        {m[1].slice(1, -1)}
+      </Box>
+    );
+    else if (m[2]) parts.push(<strong key={`${baseKey}-${ki++}`}>{m[3]}</strong>);
+    else if (m[4]) parts.push(<em key={`${baseKey}-${ki++}`}>{m[5]}</em>);
+    last = re.lastIndex;
+  }
+  if (last < s.length) parts.push(<span key={`${baseKey}-${ki++}`}>{s.slice(last)}</span>);
+  return parts;
+}
+
+function isTableRow(line: string): boolean {
+  return line.trim().startsWith('|') && line.trim().endsWith('|');
+}
+function isSeparatorRow(line: string): boolean {
+  return /^\|[-| :]+\|$/.test(line.trim());
+}
+
+function MarkdownContent({ text }: { text: string }) {
   const theme = useTheme();
-  const parts = parseContentWithCitations(content);
+  const isDark = theme.palette.mode === 'dark';
+
+  // Split into blocks: table groups vs other lines
+  const lines = text.split('\n');
+  const blocks: Array<{ type: 'table'; lines: string[] } | { type: 'line'; line: string }> = [];
+
+  let i = 0;
+  while (i < lines.length) {
+    if (isTableRow(lines[i])) {
+      const tableLines: string[] = [];
+      while (i < lines.length && isTableRow(lines[i])) {
+        tableLines.push(lines[i]);
+        i++;
+      }
+      blocks.push({ type: 'table', lines: tableLines });
+    } else {
+      blocks.push({ type: 'line', line: lines[i] });
+      i++;
+    }
+  }
 
   return (
-    <Typography
-      component="div"
-      sx={{
-        fontSize: '0.76rem', lineHeight: 1.7,
-        color: theme.palette.text.primary,
-        whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-      }}
-    >
+    <Box sx={{ fontSize: '0.76rem', lineHeight: 1.7, color: theme.palette.text.primary, wordBreak: 'break-word' }}>
+      {blocks.map((block, bi) => {
+        if (block.type === 'table') {
+          // Parse table rows, skip separator rows
+          const dataRows = block.lines.filter(l => !isSeparatorRow(l));
+          if (dataRows.length === 0) return null;
+
+          const parseRow = (l: string) =>
+            l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+
+          const [headerRow, ...bodyRows] = dataRows;
+          const headers = parseRow(headerRow);
+
+          return (
+            <Box key={bi} sx={{ overflowX: 'auto', my: 1 }}>
+              <Box
+                component="table"
+                sx={{
+                  width: '100%', borderCollapse: 'collapse',
+                  fontSize: '0.75rem', lineHeight: 1.5,
+                  border: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+                  borderRadius: '6px', overflow: 'hidden',
+                }}
+              >
+                <Box component="thead">
+                  <Box component="tr">
+                    {headers.map((h, hi) => (
+                      <Box
+                        key={hi}
+                        component="th"
+                        sx={{
+                          px: 1.25, py: 0.65,
+                          textAlign: 'left', fontWeight: 700,
+                          bgcolor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)',
+                          borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+                          whiteSpace: 'nowrap',
+                          color: theme.palette.text.primary,
+                        }}
+                      >
+                        {renderInline(h, bi * 1000 + hi, theme, isDark)}
+                      </Box>
+                    ))}
+                  </Box>
+                </Box>
+                <Box component="tbody">
+                  {bodyRows.map((row, ri) => {
+                    const cells = parseRow(row);
+                    return (
+                      <Box
+                        key={ri}
+                        component="tr"
+                        sx={{
+                          '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' },
+                          '&:last-child td': { borderBottom: 'none' },
+                        }}
+                      >
+                        {cells.map((cell, ci) => (
+                          <Box
+                            key={ci}
+                            component="td"
+                            sx={{
+                              px: 1.25, py: 0.55,
+                              borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)'}`,
+                              color: theme.palette.text.primary,
+                              verticalAlign: 'top',
+                            }}
+                          >
+                            {renderInline(cell, bi * 10000 + ri * 100 + ci, theme, isDark)}
+                          </Box>
+                        ))}
+                      </Box>
+                    );
+                  })}
+                </Box>
+              </Box>
+            </Box>
+          );
+        }
+
+        // Regular line
+        const line = block.line;
+        const isH1 = /^#\s+/.test(line);
+        const isH2 = /^##\s+/.test(line);
+        const isH3 = /^###\s+/.test(line);
+        const isBullet = /^[-*•]\s+/.test(line);
+        const isCode = /^```/.test(line.trim());
+
+        if (isCode) return null; // skip fence markers (handled above via blocks in a future pass)
+        const clean = isH1 ? line.replace(/^#\s+/, '') : isH2 ? line.replace(/^##\s+/, '') : isH3 ? line.replace(/^###\s+/, '') : isBullet ? line.replace(/^[-*•]\s+/, '') : line;
+
+        if (isH1) return <Typography key={bi} variant="subtitle1" fontWeight={800} sx={{ mt: 1.5, mb: 0.5, fontSize: '0.85rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
+        if (isH2) return <Typography key={bi} variant="subtitle2" fontWeight={700} sx={{ mt: 1.5, mb: 0.5, fontSize: '0.78rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
+        if (isH3) return <Typography key={bi} variant="body2" fontWeight={700} sx={{ mt: 1, mb: 0.25, fontSize: '0.75rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
+        if (isBullet) return (
+          <Box key={bi} sx={{ display: 'flex', gap: 0.75, mb: 0.35, alignItems: 'flex-start' }}>
+            <Box sx={{ width: 4, height: 4, borderRadius: '50%', flexShrink: 0, mt: '8px', bgcolor: alpha(theme.palette.primary.main, 0.7) }} />
+            <Typography variant="body2" sx={{ fontSize: '0.76rem', lineHeight: 1.7, color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>
+          </Box>
+        );
+        if (!clean.trim()) return <Box key={bi} sx={{ height: 5 }} />;
+        return <Typography key={bi} variant="body2" sx={{ fontSize: '0.76rem', lineHeight: 1.75, mb: 0.15, color: theme.palette.text.primary, wordBreak: 'break-word' }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
+      })}
+    </Box>
+  );
+}
+
+/* ── Inline Citation Rendering ────────────────────────────────────────────── */
+function CitationContent({ content, citations }: { content: string; citations: Citation[] }) {
+  const parts = parseContentWithCitations(content);
+
+  // Rebuild text segments with citation chips inline
+  return (
+    <Box sx={{ fontSize: '0.76rem', lineHeight: 1.7, wordBreak: 'break-word' }}>
       {parts.map((part, i) => {
         if (part.type === 'text') {
-          return <span key={i}>{part.text}</span>;
+          return <MarkdownContent key={i} text={part.text} />;
         }
         // Citation chip
         const citation = citations[part.index - 1]; // 1-indexed
@@ -671,7 +833,7 @@ function CitationContent({ content, citations }: { content: string; citations: C
           <CitationChip key={i} index={part.index} citation={citation} />
         );
       })}
-    </Typography>
+    </Box>
   );
 }
 
