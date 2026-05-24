@@ -22,6 +22,7 @@ const Workspace     = lazy(() => import('@/pages/Workspace'));
 const Monitoring    = lazy(() => import('@/pages/Monitoring'));
 const Database      = lazy(() => import('@/pages/Database'));
 const Integrations  = lazy(() => import('@/pages/Integrations'));
+const MCPChat       = lazy(() => import('@/pages/MCPChat'));
 
 // ── TanStack Query client ───────────────────────────────────────────────────
 const queryClient = new QueryClient({
@@ -144,6 +145,14 @@ export default function App() {
                     element={
                       <Suspense fallback={<PageLoader />}>
                         <Integrations />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="mcp-chat"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <MCPChat />
                       </Suspense>
                     }
                   />

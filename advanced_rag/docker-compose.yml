@@ -61,6 +61,10 @@ services:
       - LOG_FORMAT=text
       # Save huggingface models (like embeddings) to persistent storage
       - HF_HOME=/app/storage/hf_cache
+      # Slack OAuth credentials (pass through from host .env)
+      - SLACK_CLIENT_ID=${SLACK_CLIENT_ID}
+      - SLACK_CLIENT_SECRET=${SLACK_CLIENT_SECRET}
+      - SLACK_REDIRECT_URI=${SLACK_REDIRECT_URI}
     volumes:
       # Persist uploaded files, page index, cache, SQLite DB
       - rag_uploads:/app/storage/uploads

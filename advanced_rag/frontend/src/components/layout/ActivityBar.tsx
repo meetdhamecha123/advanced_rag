@@ -19,6 +19,7 @@ import {
   MonitorHeartRounded as MonitorIcon,
   StorageRounded as DatabaseIcon,
   ExtensionRounded as IntegrationsIcon,
+  BoltRounded as MCPChatIcon,
   DarkMode,
   LightMode,
 } from '@mui/icons-material';
@@ -36,14 +37,15 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { id: 'workspace',  path: '/',            label: 'Workspace',   icon: WorkspaceIcon,  panelId: null },
-  { id: 'dashboard',  path: '/dashboard',   label: 'Dashboard',   icon: DashboardIcon,  panelId: null },
-  { id: 'chat',       path: '/chat',        label: 'Chat',        icon: ChatIcon,       panelId: 'chat' },
-  { id: 'documents',  path: '/documents',   label: 'Documents',   icon: DocsIcon,       panelId: null },
-  { id: 'viewer',     path: '/viewer',      label: 'Viewer',      icon: ViewerIcon,     panelId: null },
-  { id: 'monitoring', path: '/monitoring',  label: 'Monitoring',  icon: MonitorIcon,    panelId: null },
-  { id: 'database',     path: '/database',       label: 'Database',      icon: DatabaseIcon,      panelId: null },
-  { id: 'integrations', path: '/integrations',   label: 'Integrations',  icon: IntegrationsIcon,  panelId: null },
+  { id: 'workspace',    path: '/',              label: 'Workspace',        icon: WorkspaceIcon,    panelId: null },
+  { id: 'dashboard',    path: '/dashboard',     label: 'Dashboard',        icon: DashboardIcon,    panelId: null },
+  { id: 'chat',         path: '/chat',          label: 'Chat',             icon: ChatIcon,         panelId: 'chat' },
+  { id: 'documents',    path: '/documents',     label: 'Documents',        icon: DocsIcon,         panelId: null },
+  { id: 'viewer',       path: '/viewer',        label: 'Viewer',           icon: ViewerIcon,       panelId: null },
+  { id: 'monitoring',   path: '/monitoring',    label: 'Monitoring',       icon: MonitorIcon,      panelId: null },
+  { id: 'database',     path: '/database',      label: 'Database',         icon: DatabaseIcon,     panelId: null },
+  { id: 'integrations', path: '/integrations',  label: 'Integrations',     icon: IntegrationsIcon, panelId: null },
+  { id: 'mcp-chat',     path: '/mcp-chat',      label: 'Integration Chat', icon: MCPChatIcon,      panelId: null },
 ];
 
 export { ACTIVITY_BAR_WIDTH };
