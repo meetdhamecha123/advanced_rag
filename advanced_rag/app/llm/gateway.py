@@ -137,7 +137,7 @@ class LLMGateway:
         
         # Register NVIDIA key
         nvidia_key = getattr(self.settings, "nvidia_api_key", "")
-        nvidia_model = getattr(self.settings, "nvidia_model", "mistralai/mistral-large-2")
+        nvidia_model = getattr(self.settings, "nvidia_model", "deepseek-ai/deepseek-v4-flash")
         if nvidia_key and nvidia_key.strip():
             pool.add_provider(ProviderType.NVIDIA, nvidia_model, [nvidia_key.strip()])
 

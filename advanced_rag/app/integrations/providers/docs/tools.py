@@ -16,7 +16,12 @@ class DocsReadTool(MCPProvider):
     async def execute(self, action, params, access_token):
         c = DocsClient(access_token)
         try:
-            data = await c.get_document(params["document_id"])
+            if action == "get_document":
+                data = await c.get_document(params["document_id"])
+            elif action == "get_document_metadata":
+                data = await c.get_document_metadata(params["document_id"])
+            else:
+                return MCPToolResult(success=False, error=f"Unknown: {action}", provider="docs", action=action)
             return MCPToolResult(success=True, data=data, provider="docs", action=action)
         except Exception as e: return MCPToolResult(success=False, error=str(e), provider="docs", action=action)
 

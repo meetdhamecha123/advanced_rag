@@ -50,20 +50,20 @@ TASK_PREFERENCES: dict[TaskType, list[ModelPreference]] = {
         # Synthesis needs quality + speed. Gemini Flash is the best balance.
         # 1M context handles large chunk windows easily.
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.OPENROUTER, "google/gemma-3-12b-it:free"),
+        ModelPreference(ProviderType.OPENROUTER, "google/gemma-4-31b-it:free"),
         ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],
     TaskType.CODE: [
-        # Code/SQL generation needs the strongest model. DeepSeek-R1 excels
-        # at code generation, structured output, and complex reasoning.
-        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-r1"),
+        # Code/SQL generation needs the strongest model. DeepSeek-V4-Flash
+        # excels at code generation, structured output, and complex reasoning.
+        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-v4-flash"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
         ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],
     TaskType.REASON: [
-        # Deep reasoning / validation needs raw intelligence. DeepSeek-R1
-        # is a reasoning-first model optimized for chain-of-thought analysis.
-        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-r1"),
+        # Deep reasoning / validation needs raw intelligence. DeepSeek-V4-Flash
+        # is optimized for chain-of-thought analysis and reasoning tasks.
+        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-v4-flash"),
         ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
         ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
     ],

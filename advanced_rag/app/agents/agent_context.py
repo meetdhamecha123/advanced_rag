@@ -91,6 +91,10 @@ class AgentContext:
     # ── Citation data ─────────────────────────────────────────────────
     citations: list = field(default_factory=list)  # list[Citation]
 
+    # ── Re-synthesis loop tracking ────────────────────────────────────
+    synthesis_attempts: int = 0          # Incremented each time synthesis runs
+    max_synthesis_attempts: int = 3      # 1 original + 2 retries
+
     # ── Validator Agent output ────────────────────────────────────────
     confidence_score: float = 0.0
     confidence_level: str = "UNKNOWN"

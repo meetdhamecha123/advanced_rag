@@ -27,13 +27,35 @@ from app.agents.agent_context import AgentContext
 from app.llm.task_router import TaskType
 
 
+def should_retry_synthesis(state: RAGState) -> str:
+    """
+    Conditional routing function for the validator → synthesis loop.
+
+    Routes back to "synthesis" if:
+      - The answer failed validation (is_valid == False)
+      - We haven't hit the max retry limit
+
+    Otherwise routes to END.
+    """
+    ctx = state["context"]
+    if not ctx.is_valid and ctx.synthesis_attempts < ctx.max_synthesis_attempts:
+        return "retry"
+    return "done"
+
+
 def build_rag_graph() -> StateGraph:
     """
     Build the RAG StateGraph.
 
-    Graph structure (Phase 2):
+    Graph structure:
         START → intent_parser → router → reasoning → decomposition
-              → retrieval → synthesis → validator → END
+              → retrieval → synthesis → validator → (conditional)
+                                                     ├─ retry → synthesis
+                                                     └─ done  → END
+
+    The validator → synthesis loop retries up to max_synthesis_attempts
+    times when confidence is below threshold. Each retry includes the
+    validator's rejection reason as feedback for the LLM.
 
     The intent_parser node runs first and sets context.parsed_tasks.
     For multi-task queries the RAGGraphRunner._run_dag() path takes over
@@ -50,7 +72,7 @@ def build_rag_graph() -> StateGraph:
     graph.add_node("synthesis", asynthesis_node)
     graph.add_node("validator", avalidator_node)
 
-    # Add edges — intent_parser runs first, then linear pipeline
+    # Add edges — linear pipeline with a conditional loop at the end
     graph.add_edge(START, "intent_parser")
     graph.add_edge("intent_parser", "router")
     graph.add_edge("router", "reasoning")
@@ -58,7 +80,16 @@ def build_rag_graph() -> StateGraph:
     graph.add_edge("decomposition", "retrieval")
     graph.add_edge("retrieval", "synthesis")
     graph.add_edge("synthesis", "validator")
-    graph.add_edge("validator", END)
+
+    # Conditional edge: validator can loop back to synthesis or end
+    graph.add_conditional_edges(
+        "validator",
+        should_retry_synthesis,
+        {
+            "retry": "synthesis",  # Loop back for re-synthesis
+            "done": END,           # Accept answer and finish
+        },
+    )
 
     return graph
 
@@ -110,6 +141,7 @@ class RAGGraphRunner:
             "current_node": "",
             "error": None,
             "from_cache": False,
+            "synthesis_attempts": 0,
         }
 
         try:
@@ -165,6 +197,7 @@ class RAGGraphRunner:
             "current_node": "",
             "error": None,
             "from_cache": False,
+            "synthesis_attempts": 0,
         }
 
         # Run intent parser first to detect multi-task queries
@@ -190,7 +223,11 @@ class RAGGraphRunner:
             yield event
 
     async def _run_stream_v2(self, state: RAGState) -> AsyncIterator[dict]:
-        """Streaming version of the full agent workflow."""
+        """Streaming version of the full agent workflow.
+
+        Supports the re-synthesis loop: after validation, if confidence
+        is below threshold and retries remain, re-runs synthesis + validation.
+        """
         context = state["context"]
 
         for node_name, node_fn in (
@@ -212,63 +249,116 @@ class RAGGraphRunner:
                     "icon": "⚠️",
                 }}
 
-        yield {"type": "thinking", "data": {
-            "agent": "synthesis",
-            "step": "Generating answer...",
-            "icon": "✍️",
-        }}
+        # ── Synthesis + Validation loop (max max_synthesis_attempts) ──────
+        for attempt in range(context.max_synthesis_attempts):
+            is_retry = attempt > 0
 
-        if context.retrieved_chunks:
-            from app.agents.synthesis_agent import SynthesisAgent
-            from app.llm.gateway import LLMGateway
-            from app.llm.prompt_templates.synthesis import SYNTHESIS_SYSTEM_PROMPT
+            if is_retry:
+                yield {"type": "thinking", "data": {
+                    "agent": "synthesis",
+                    "step": f"Re-synthesizing answer (attempt {attempt + 1}/{context.max_synthesis_attempts}) — {context.confidence_reason[:60]}",
+                    "icon": "🔄",
+                }}
+            else:
+                yield {"type": "thinking", "data": {
+                    "agent": "synthesis",
+                    "step": "Generating answer...",
+                    "icon": "✍️",
+                }}
 
-            gateway = LLMGateway.get_instance()
-            synth = SynthesisAgent()
-            chunk_context = synth._format_chunks(context)
-            user_prompt = synth._build_user_prompt(context, chunk_context)
-            full_answer: list[str] = []
+            # ── Synthesis ─────────────────────────────────────────────────
+            if context.retrieved_chunks:
+                from app.agents.synthesis_agent import SynthesisAgent
+                from app.llm.gateway import LLMGateway
+                from app.llm.prompt_templates.synthesis import SYNTHESIS_SYSTEM_PROMPT
 
-            try:
-                async for chunk in gateway.generate_stream(
-                    prompt=user_prompt,
-                    system_instruction=SYNTHESIS_SYSTEM_PROMPT,
-                    task_type=TaskType.SYNTHESIZE,
-                ):
-                    full_answer.append(chunk)
-                    yield {"type": "text", "data": chunk}
+                gateway = LLMGateway.get_instance()
+                synth = SynthesisAgent()
+                chunk_context = synth._format_chunks(context)
+                user_prompt = synth._build_user_prompt(context, chunk_context)
 
-                context.answer = synth._strip_citations("".join(full_answer).strip())
-                synth._build_citations(context)
-            except Exception as e:
-                context.answer = f"Generation failed: {str(e)[:100]}"
+                # On retry: prepend validator feedback to the prompt
+                if is_retry and context.confidence_reason:
+                    user_prompt = (
+                        f"FEEDBACK ON PREVIOUS ANSWER: Your previous answer was rejected "
+                        f"(confidence={context.confidence_score:.2f}, reason: {context.confidence_reason}). "
+                        f"Please provide a more accurate, well-grounded answer.\n\n"
+                        f"{user_prompt}"
+                    )
+                    # Reset for this attempt
+                    context.confidence_score = 0.0
+                    context.confidence_reason = ""
+                    context.is_valid = True
+
+                context.synthesis_attempts += 1
+                full_answer: list[str] = []
+
+                try:
+                    async for chunk in gateway.generate_stream(
+                        prompt=user_prompt,
+                        system_instruction=SYNTHESIS_SYSTEM_PROMPT,
+                        task_type=TaskType.SYNTHESIZE,
+                    ):
+                        full_answer.append(chunk)
+                        # Only stream text on first attempt (retries overwrite silently)
+                        if not is_retry:
+                            yield {"type": "text", "data": chunk}
+
+                    context.answer = synth._strip_citations("".join(full_answer).strip())
+                    synth._build_citations(context)
+
+                    # On retry, stream the replacement answer
+                    if is_retry:
+                        yield {"type": "text_replace", "data": context.answer}
+
+                except Exception as e:
+                    context.answer = f"Generation failed: {str(e)[:100]}"
+                    yield {"type": "text", "data": context.answer}
+                    break  # Don't retry on synthesis errors
+            else:
+                context.answer = (
+                    "I couldn't find relevant information in the uploaded "
+                    "documents to answer your question."
+                )
                 yield {"type": "text", "data": context.answer}
-        else:
-            context.answer = (
-                "I couldn't find relevant information in the uploaded "
-                "documents to answer your question."
-            )
-            yield {"type": "text", "data": context.answer}
+                break  # No chunks = no point retrying
 
-        try:
-            result = await avalidator_node(state)
-            state["context"] = result["context"]
-            context = state["context"]
-            if context.thinking_steps:
-                yield self._thinking_event(context.thinking_steps[-1])
-        except Exception as e:
-            context.confidence_score = context.confidence_score or 0.5
-            context.confidence_level = context.confidence_level or "MEDIUM"
-            context.hallucination_risk = context.hallucination_risk or "unknown"
-            context.confidence_reason = (
-                context.confidence_reason
-                or "Validation was unavailable; answer returned with caution."
-            )
-            yield {"type": "thinking", "data": {
-                "agent": "validator",
-                "step": f"Validation unavailable: {str(e)[:80]}",
-                "icon": "⚠️",
-            }}
+            # ── Validation ────────────────────────────────────────────────
+            try:
+                result = await avalidator_node(state)
+                state["context"] = result["context"]
+                context = state["context"]
+                if context.thinking_steps:
+                    yield self._thinking_event(context.thinking_steps[-1])
+            except Exception as e:
+                context.confidence_score = context.confidence_score or 0.5
+                context.confidence_level = context.confidence_level or "MEDIUM"
+                context.hallucination_risk = context.hallucination_risk or "unknown"
+                context.confidence_reason = (
+                    context.confidence_reason
+                    or "Validation was unavailable; answer returned with caution."
+                )
+                yield {"type": "thinking", "data": {
+                    "agent": "validator",
+                    "step": f"Validation unavailable: {str(e)[:80]}",
+                    "icon": "⚠️",
+                }}
+                break  # Don't retry if validation itself fails
+
+            # ── Check if we should retry ──────────────────────────────────
+            if context.is_valid:
+                break  # Answer is good enough
+
+            if context.synthesis_attempts >= context.max_synthesis_attempts:
+                # Accept best-effort answer
+                logger.warning(
+                    f"Max synthesis attempts ({context.max_synthesis_attempts}) reached — "
+                    f"returning answer with confidence={context.confidence_score:.2f}"
+                )
+                context.is_valid = True
+                break
+
+            # Otherwise: loop continues → re-synthesis
 
         context.finalize()
         yield {
@@ -282,6 +372,7 @@ class RAGGraphRunner:
                 "generation_time_ms": round(context.generation_time_ms, 1),
                 "total_time_ms": round(context.total_time_ms, 1),
                 "chunks_used": len(context.retrieved_chunks),
+                "synthesis_attempts": context.synthesis_attempts,
                 "citations": context.citations,
                 "thinking_steps": [
                     {

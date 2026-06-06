@@ -19,7 +19,7 @@ class DriveReadTool(MCPProvider):
         c = DriveClient(access_token)
         try:
             if action == "list_files": data = await c.list_files(params.get("query",""), params.get("max_results",20))
-            elif action == "search_files": data = await c.search_files(params["query"])
+            elif action == "search_files": data = await c.search_files(params["query"], params.get("max_results", 20))
             elif action == "get_file_metadata": data = await c.get_file_metadata(params["file_id"])
             elif action == "download_file": data = await c.download_file(params["file_id"])
             else: return MCPToolResult(success=False, error=f"Unknown: {action}", provider="drive", action=action)

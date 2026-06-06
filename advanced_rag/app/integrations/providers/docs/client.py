@@ -21,6 +21,14 @@ class DocsClient:
                     if "textRun" in e: parts.append(e["textRun"].get("content",""))
         return "".join(parts)
 
+    async def get_document_metadata(self, document_id):
+        """Get document metadata (title, ID) without body text."""
+        async with httpx.AsyncClient() as c:
+            resp = await c.get(f"{DOCS_API}/{document_id}", headers=self._headers)
+            resp.raise_for_status()
+            data = resp.json()
+            return {"documentId": data["documentId"], "title": data.get("title",""), "revisionId": data.get("revisionId",""), "suggestionsViewMode": data.get("suggestionsViewMode","")}
+
     async def create_document(self, title):
         async with httpx.AsyncClient() as c:
             resp = await c.post(DOCS_API, headers=self._headers, json={"title": title})

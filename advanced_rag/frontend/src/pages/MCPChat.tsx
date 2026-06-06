@@ -236,7 +236,7 @@ export default function MCPChat() {
     } finally {
       setIsSending(false);
     }
-  }, [confirmDialog]);
+  }, [confirmDialog, userId]);
 
   const handleCancel = useCallback(() => {
     setConfirmDialog(null);

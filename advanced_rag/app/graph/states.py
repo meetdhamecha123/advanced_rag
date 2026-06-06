@@ -32,3 +32,4 @@ class RAGState(TypedDict):
     current_node: str          # Which node is executing now
     error: Optional[str]       # Error message if any node fails
     from_cache: bool           # Whether result came from cache fallback
+    synthesis_attempts: int    # Track re-synthesis count for conditional routing

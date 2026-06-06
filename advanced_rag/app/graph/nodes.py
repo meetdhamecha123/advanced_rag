@@ -134,9 +134,39 @@ async def aretrieval_node(state: RAGState) -> dict:
 
 
 async def asynthesis_node(state: RAGState) -> dict:
-    """Generate answer from chunks. Wraps SynthesisAgent — 1 LLM call."""
+    """Generate answer from chunks. Wraps SynthesisAgent — 1 LLM call.
+
+    On re-synthesis (attempt > 1), injects the validator's rejection reason
+    into the context so the LLM can improve its answer.
+    """
     context = state["context"]
     registry = AgentRegistry()
+
+    # Track synthesis attempts for the re-synthesis loop
+    context.synthesis_attempts += 1
+
+    # On retry: inject validator feedback so the LLM can improve
+    if context.synthesis_attempts > 1 and context.confidence_reason:
+        feedback = (
+            f"Your previous answer was rejected (confidence={context.confidence_score:.2f}, "
+            f"reason: {context.confidence_reason}). "
+            f"Please provide a more accurate, well-grounded answer."
+        )
+        context.metadata["synthesis_feedback"] = feedback
+        context.add_thinking_step(
+            agent="synthesis",
+            step=f"Re-synthesizing (attempt {context.synthesis_attempts}/{context.max_synthesis_attempts}) — {context.confidence_reason[:60]}",
+            icon="🔄",
+        )
+        logger.info(
+            f"🔄 Re-synthesis attempt {context.synthesis_attempts}: {context.confidence_reason[:80]}"
+        )
+        # Reset validator outputs for the new attempt
+        context.confidence_score = 0.0
+        context.confidence_level = "UNKNOWN"
+        context.hallucination_risk = "unknown"
+        context.confidence_reason = ""
+        context.is_valid = True
 
     try:
         synthesis = registry.get(AgentRole.SYNTHESIS)
@@ -154,17 +184,39 @@ async def asynthesis_node(state: RAGState) -> dict:
             icon="❌",
         )
 
-    return {"context": context, "current_node": "synthesis"}
+    return {
+        "context": context,
+        "current_node": "synthesis",
+        "synthesis_attempts": context.synthesis_attempts,
+    }
 
 
 async def avalidator_node(state: RAGState) -> dict:
-    """Validate groundedness and confidence. Wraps ValidatorAgent."""
+    """Validate groundedness and confidence. Wraps ValidatorAgent.
+
+    Returns synthesis_attempts in the state dict so the conditional
+    routing function `should_retry_synthesis` can read it.
+    """
     context = state["context"]
     registry = AgentRegistry()
 
     try:
         validator = registry.get(AgentRole.VALIDATOR)
         await validator.run(context)
+
+        # Log retry decision
+        if not context.is_valid and context.synthesis_attempts < context.max_synthesis_attempts:
+            logger.info(
+                f"⚠️ Validator rejected answer (confidence={context.confidence_score:.2f}, "
+                f"attempt {context.synthesis_attempts}/{context.max_synthesis_attempts}) — will retry synthesis"
+            )
+        elif not context.is_valid:
+            logger.warning(
+                f"⚠️ Validator rejected answer (confidence={context.confidence_score:.2f}) "
+                f"but max attempts ({context.max_synthesis_attempts}) reached — returning as-is"
+            )
+            context.is_valid = True  # Accept best-effort answer
+
     except Exception as e:
         logger.error(f"Validator node failed: {e}")
         context.confidence_score = context.confidence_score or 0.5
@@ -181,4 +233,8 @@ async def avalidator_node(state: RAGState) -> dict:
             icon="⚠️",
         )
 
-    return {"context": context, "current_node": "validator"}
+    return {
+        "context": context,
+        "current_node": "validator",
+        "synthesis_attempts": context.synthesis_attempts,
+    }

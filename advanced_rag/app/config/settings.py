@@ -78,12 +78,12 @@ class Settings(BaseSettings):
     openrouter_api_key5: str = Field(default="", description="OpenRouter API key #5")
     openrouter_api_key6: str = Field(default="", description="OpenRouter API key #6")
     openrouter_api_key7: str = Field(default="", description="OpenRouter API key #7")
-    openrouter_model: str = "google/gemma-3-12b-it:free"
+    openrouter_model: str = "google/gemma-4-31b-it:free"
 
     # ── NVIDIA NIM LLM ────────────────────────────────────────────────────
     nvidia_api_key: str = Field(default="", description="NVIDIA API key (nvapi-...)")
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
-    nvidia_model: str = "mistralai/mistral-large-2"
+    nvidia_model: str = "deepseek-ai/deepseek-v4-flash"
 
 
     # ── LLM Gateway ───────────────────────────────────────────────────────

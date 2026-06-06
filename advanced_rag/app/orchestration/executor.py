@@ -60,10 +60,13 @@ class WaveExecutor:
     CIRCUIT_BREAKER_THRESHOLD = 3  # consecutive failures before circuit opens
     DEFAULT_TIMEOUT_S = 30.0       # fallback if no timeout in tool spec
 
+    # Class-level circuit breaker state — shared across all instances so
+    # failure tracking persists across queries (a new WaveExecutor is
+    # created per query by RAGGraphRunner._run_dag).
+    _consecutive_failures: dict[str, int] = {}
+
     def __init__(self):
         self._registry = ToolRegistry()
-        # Circuit breaker: track consecutive failures per tool_id
-        self._consecutive_failures: dict[str, int] = {}
 
     # ── Public: execute the full DAG ─────────────────────────────────────
 
@@ -170,15 +173,39 @@ class WaveExecutor:
         """
         Execute a task with exponential-backoff retry on RetryableError.
 
+        Checks the circuit breaker BEFORE attempting execution. If the
+        circuit is open (too many consecutive failures for this tool),
+        the task is immediately failed without calling the tool.
+
         Writes a TaskResult to result_store regardless of success/failure.
         Never raises — all errors are captured in the TaskResult.
         """
+        # ── Circuit breaker check ───────────────────────────────────────
+        if self._is_circuit_open(node.task):
+            logger.warning(
+                f"🔴 Skipping task {node.task_id!r} ({node.task.action}/{node.task.service}) "
+                f"— circuit breaker OPEN"
+            )
+            context.add_thinking_step(
+                agent="orchestrator",
+                step=f"Task {node.task_id} skipped — circuit breaker open (too many failures)",
+                icon="🔴",
+            )
+            await result_store.put(node.task_id, TaskResult(
+                task_id=node.task_id,
+                status="failed",
+                error="Circuit breaker open — too many consecutive failures for this tool",
+            ))
+            return
+
+        # ── Retry loop ───────────────────────────────────────────────
         for attempt in range(self.MAX_RETRIES + 1):
             try:
                 result = await self._execute_task(node, result_store)
                 await result_store.put(node.task_id, result)
                 return
             except RetryableError as e:
+                self._record_failure(node.task)
                 if attempt < self.MAX_RETRIES:
                     sleep_s = self.RETRY_BASE_SLEEP * (attempt + 1)
                     logger.warning(
@@ -200,8 +227,9 @@ class WaveExecutor:
                         error=f"Exhausted {self.MAX_RETRIES} retries: {e}",
                     ))
             except Exception as e:
-                # Non-retryable — fail immediately
+                # Non-retryable — fail immediately and record for circuit breaker
                 logger.error(f"⚡ Task {node.task_id!r} fatal error: {e}")
+                self._record_failure(node.task)
                 await result_store.put(node.task_id, TaskResult(
                     task_id=node.task_id,
                     status="failed",

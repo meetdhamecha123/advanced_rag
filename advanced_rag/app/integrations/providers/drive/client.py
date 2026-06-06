@@ -8,11 +8,22 @@ class DriveClient:
 
     async def list_files(self, query="", max_results=20, folder_id=""):
         q_parts = []
-        if query: q_parts.append(f"name contains '{query}'")
+        if query:
+            # Only wrap in 'name contains' if it looks like a simple search term
+            # (not a Drive API query like 'modifiedTime > ...' or 'mimeType = ...')
+            if any(op in query for op in ['>', '<', '=', 'contains', 'in ']):
+                q_parts.append(query)
+            else:
+                q_parts.append(f"name contains '{query}'")
         if folder_id: q_parts.append(f"'{folder_id}' in parents")
         q_parts.append("trashed = false")
-        async with httpx.AsyncClient() as c:
-            resp = await c.get(f"{DRIVE_API}/files", headers=self._headers, params={"q": " and ".join(q_parts), "pageSize": max_results, "fields": "files(id,name,mimeType,size,modifiedTime,webViewLink)"})
+        async with httpx.AsyncClient(timeout=30.0) as c:
+            resp = await c.get(f"{DRIVE_API}/files", headers=self._headers, params={
+                "q": " and ".join(q_parts),
+                "pageSize": max_results,
+                "orderBy": "modifiedTime desc",
+                "fields": "files(id,name,mimeType,size,modifiedTime,webViewLink)",
+            })
             resp.raise_for_status()
             return resp.json().get("files", [])
 

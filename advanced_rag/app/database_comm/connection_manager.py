@@ -1,4 +1,4 @@
-import uuid, json
+import uuid, json, os
 from typing import Optional
 from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
@@ -32,6 +32,7 @@ class ConnectionManager:
         self._encryptor = CredentialEncryptor(encryption_key if encryption_key else None)
         self._connections: dict = {}
         self._active_connectors: dict = {}
+        self._last_mtime: float = 0.0  # Track file modification time for multi-worker sync
         self._load_configs()
 
     def _load_configs(self):
@@ -40,12 +41,41 @@ class ConnectionManager:
                 for item in json.loads(self._config_file.read_text()):
                     c = ConnectionConfig(**item)
                     self._connections[c.id] = c
+                self._last_mtime = os.path.getmtime(self._config_file)
                 logger.info(f"Loaded {len(self._connections)} DB connections")
             except Exception as e:
                 logger.warning(f"Failed to load connections: {e}")
 
+    def _sync_from_disk(self):
+        """Reload connections.json if another worker has modified it.
+
+        With multiple Uvicorn workers, each process has its own in-memory
+        ConnectionManager. When Worker A creates a connection and saves to
+        connections.json, Worker B's dict is stale. This method checks the
+        file's mtime and reloads only when the file has actually changed.
+        """
+        if not self._config_file.exists():
+            return
+        try:
+            current_mtime = os.path.getmtime(self._config_file)
+            if current_mtime > self._last_mtime:
+                logger.debug(f"connections.json changed on disk, reloading (mtime {self._last_mtime} → {current_mtime})")
+                new_connections: dict = {}
+                for item in json.loads(self._config_file.read_text()):
+                    c = ConnectionConfig(**item)
+                    new_connections[c.id] = c
+                self._connections = new_connections
+                self._last_mtime = current_mtime
+        except Exception as e:
+            logger.warning(f"Failed to sync connections from disk: {e}")
+
     def _save_configs(self):
         self._config_file.write_text(json.dumps([asdict(c) for c in self._connections.values()], indent=2))
+        # Update our mtime so we don't immediately re-read our own write
+        try:
+            self._last_mtime = os.path.getmtime(self._config_file)
+        except OSError:
+            pass
 
     async def create_connection(self, name: str, connector_type: str, file_path=None,
         host=None, port=None, database=None, username=None, password=None, ssl=False, options=None) -> ConnectionConfig:
@@ -60,8 +90,13 @@ class ConnectionManager:
         logger.info(f"Connection created: {name} ({connector_type})")
         return config
 
-    def list_connections(self): return list(self._connections.values())
-    def get_connection(self, conn_id): return self._connections.get(conn_id)
+    def list_connections(self):
+        self._sync_from_disk()
+        return list(self._connections.values())
+
+    def get_connection(self, conn_id):
+        self._sync_from_disk()
+        return self._connections.get(conn_id)
 
     async def delete_connection(self, conn_id: str) -> bool:
         if conn_id in self._active_connectors:
@@ -85,6 +120,7 @@ class ConnectionManager:
             raise ValueError(f"Unsupported connector: {ct}")
 
     async def connect(self, conn_id: str):
+        self._sync_from_disk()
         config = self._connections.get(conn_id)
         if not config: raise ValueError(f"Connection not found: {conn_id}")
         if conn_id in self._active_connectors: return self._active_connectors[conn_id]
