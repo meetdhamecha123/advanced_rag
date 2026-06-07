@@ -220,19 +220,43 @@ async def generate_sql(state: DBAgentState) -> DBAgentState:
     schema_text = _build_schema_text(state.schemas)
     intent = state.intent
 
+    # Determine dialect constraints based on intent and schemas
+    connector_types = {s.get("connector_type", "").lower() for s in state.schemas}
+    is_sqlite = "sqlite" in connector_types
+
+    dialect_instruction = "You are a DuckDB SQL expert."
+    if intent and intent.is_write and is_sqlite:
+        dialect_instruction = (
+            "You are an SQLite expert. CRITICAL: For INSERT, UPDATE, DELETE statements, "
+            "you MUST use pure standard SQLite syntax because writes are executed directly against SQLite, not DuckDB. "
+            "DO NOT use PostgreSQL-style type casting (like ::BIGINT or ::INT). "
+            "DO NOT use DuckDB-specific functions (like generate_series). Use standard SQLite features only."
+        )
+
     # Build intent-aware prompt
     if intent and intent.is_write:
+        pk_rule = (
+            "\n6. PRIMARY KEY / AUTO-INCREMENT RULE (CRITICAL to avoid UNIQUE constraint errors):"
+            "\n   - NEVER hardcode integer primary key values like 1, 2, 3 — these likely already exist!"
+            "\n   - For SQLite tables with an INTEGER PRIMARY KEY, OMIT the PK column entirely — SQLite auto-assigns it."
+            "\n   - If you MUST supply PK values (e.g. composite PK), use a subquery:"
+            "\n     (SELECT COALESCE(MAX(pk_column), 0) + row_number FROM table)"
+            "\n   - Example for inserting 5 rows into invoices (InvoiceId is INTEGER PRIMARY KEY):"
+            "\n     INSERT INTO invoices (CustomerId, InvoiceDate, ...) VALUES (1, '2024-01-01', ...), ..."
+            "\n     -- Notice: InvoiceId is NOT listed — SQLite assigns it automatically."
+        ) if is_sqlite else ""
         intent_instruction = f"""
 The user wants to perform a {intent.operation} operation.
 Generate the appropriate {intent.operation} SQL statement.
 You ARE allowed to generate {intent.operation} statements — this has been pre-authorized.
+{pk_rule}
 """
     else:
         intent_instruction = """
 Generate a SELECT query to answer the user's question.
 """
 
-    prompt = f"""You are a DuckDB SQL expert. Generate a single SQL query that answers the user's question.
+    prompt = f"""{dialect_instruction} Generate a single SQL query that answers the user's question.
 
 DATABASE SCHEMA:
 {schema_text}
@@ -245,11 +269,10 @@ CRITICAL RULES — follow these exactly:
    - Correct:   SELECT * FROM sakila_master.payment LIMIT 10
    - WRONG:     SELECT * FROM payment
    - WRONG:     SELECT '/path/to/file.db' AS table_name
-2. Use DuckDB SQL syntax (not MySQL, not PostgreSQL)
-3. For SELECT queries: add LIMIT 200 unless the user asks for aggregation/counts only
-4. Return ONLY the SQL query — no explanations, no markdown code fences
-5. For counting rows across tables use subqueries, not file paths
-6. When the user asks about "tables", query the schema info already provided above
+2. For SELECT queries: add LIMIT 200 unless the user asks for aggregation/counts only
+3. Return ONLY the SQL query — no explanations, no markdown code fences
+4. For counting rows across tables use subqueries, not file paths
+5. When the user asks about "tables", query the schema info already provided above
 
 USER QUESTION: {state.question}
 
@@ -260,14 +283,15 @@ SQL:"""
 
     try:
         gateway = LLMGateway.get_instance()
+        system_instruction_txt = (
+            f"{dialect_instruction} Generate precise, efficient SQL queries. "
+            f"ALWAYS use the full qualified table name (alias.table_name) as shown in the schema. "
+            f"Never use file paths as table names. Return only the SQL query, nothing else."
+            f"{' You are generating a ' + intent.operation + ' statement.' if intent and intent.is_write else ''}"
+        )
         sql = await gateway.generate(
             prompt=prompt,
-            system_instruction=(
-                f"You are a DuckDB SQL expert. Generate precise, efficient SQL queries. "
-                f"ALWAYS use the full qualified table name (alias.table_name) as shown in the schema. "
-                f"Never use file paths as table names. Return only the SQL query, nothing else."
-                f"{' You are generating a ' + intent.operation + ' statement.' if intent and intent.is_write else ''}"
-            ),
+            system_instruction=system_instruction_txt,
             temperature=0.05,
             max_tokens=600,
             task_type=TaskType.CODE,
@@ -514,26 +538,7 @@ class DBAgent:
                     state.error = f"SQL validation failed after {state.max_retries + 1} attempts"
                     return state
 
-            # Step 5: For write operations, check if confirmation is required
-            if state.requires_confirmation:
-                confirmation_id = str(uuid.uuid4())
-                state.confirmation_id = confirmation_id
-                _pending_confirmations[confirmation_id] = PendingConfirmation(
-                    confirmation_id=confirmation_id,
-                    sql=state.generated_sql,
-                    intent=state.intent,
-                    safety=state.safety_analysis,
-                    state=state,
-                )
-                # Return without executing — confirmation needed
-                state.add_step(
-                    "agent",
-                    f"Awaiting confirmation for {state.intent.operation} operation",
-                    "⏸️",
-                )
-                return state
-
-            # Step 6: Execute (read-only)
+            # Step 5: Execute — write ops run directly (no confirmation gate)
             is_read = state.intent is None or state.intent.intent == QueryIntent.READ
             state = await execute_sql(state, self.conn_manager, read_only=is_read)
 
@@ -679,57 +684,10 @@ class DBAgent:
                     }
                     return
 
-            # Step 5: For write operations, pause for confirmation
-            if state.requires_confirmation:
-                confirmation_id = str(uuid.uuid4())
-                state.confirmation_id = confirmation_id
-                _pending_confirmations[confirmation_id] = PendingConfirmation(
-                    confirmation_id=confirmation_id,
-                    sql=state.generated_sql,
-                    intent=state.intent,
-                    safety=state.safety_analysis,
-                    state=state,
-                )
-
-                # Yield safety analysis
-                if state.safety_analysis:
-                    yield {
-                        "type": "safety_analysis",
-                        "data": {
-                            "operation": state.safety_analysis.operation,
-                            "target_tables": state.safety_analysis.target_tables,
-                            "risk_level": state.safety_analysis.risk_level.value,
-                            "estimated_affected_rows": state.safety_analysis.estimated_affected_rows,
-                            "warnings": state.safety_analysis.warnings,
-                            "is_safe": state.safety_analysis.is_safe,
-                        },
-                    }
-
-                # Yield confirmation required event — UI pauses here
-                yield {
-                    "type": "confirmation_required",
-                    "data": {
-                        "confirmation_id": confirmation_id,
-                        "sql": state.generated_sql,
-                        "operation": state.intent.operation,
-                        "risk_level": state.intent.risk_level,
-                        "summary": state.intent.summary,
-                        "requires_typed_confirmation": state.intent.operation in ("DELETE", "DROP TABLE", "TRUNCATE"),
-                    },
-                }
-
-                # Done — further execution happens via execute_confirmed()
-                total_ms = (time.perf_counter() - start_time) * 1000
-                yield {"type": "done", "data": {
-                    "total_ms": round(total_ms, 1),
-                    "awaiting_confirmation": True,
-                    "confirmation_id": confirmation_id,
-                }}
-                return
-
-            # Step 6: Execute (read-only)
+            # Step 5: Execute — write ops run directly (no confirmation gate)
             prev_steps = len(state.thinking_steps)
-            state = await execute_sql(state, self.conn_manager, read_only=True)
+            is_read = state.intent is None or state.intent.intent == QueryIntent.READ
+            state = await execute_sql(state, self.conn_manager, read_only=is_read)
             for step in state.thinking_steps[prev_steps:]:
                 yield {"type": "thinking", "data": step}
 
@@ -737,6 +695,9 @@ class DBAgent:
                 if attempt < state.max_retries:
                     state.validation_error = state.error
                     state.error = None
+                    yield {"type": "thinking", "data": {
+                        "agent": "agent", "step": f"Retrying after execution error (attempt {attempt + 2})...", "icon": "🔄"
+                    }}
                     continue
                 else:
                     yield {"type": "error", "data": state.error}

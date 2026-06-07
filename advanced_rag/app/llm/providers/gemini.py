@@ -33,7 +33,7 @@ class GeminiProvider(LLMProvider):
     def _get_client(self, api_key: str):
         """Create an AsyncOpenAI client for the given API key."""
         from openai import AsyncOpenAI
-        return AsyncOpenAI(api_key=api_key, base_url=GEMINI_BASE_URL)
+        return AsyncOpenAI(api_key=api_key, base_url=GEMINI_BASE_URL, timeout=30.0)
 
     async def generate(
         self,

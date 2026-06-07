@@ -18,6 +18,7 @@ class ProviderType(str, Enum):
     GROQ = "groq"
     OPENROUTER = "openrouter"
     NVIDIA = "nvidia"
+    BEDROCK = "bedrock"
 
 
 @dataclass

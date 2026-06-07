@@ -29,6 +29,7 @@ from app.llm.providers.gemini import GeminiProvider
 from app.llm.providers.groq import GroqProvider
 from app.llm.providers.openrouter import OpenRouterProvider
 from app.llm.providers.nvidia import NvidiaProvider
+from app.llm.providers.bedrock import BedrockProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
 from app.llm.task_router import TaskType, resolve_model
 from app.llm.metrics import MetricsCollector
@@ -69,6 +70,7 @@ class LLMGateway:
             ProviderType.GROQ: GroqProvider(),
             ProviderType.OPENROUTER: OpenRouterProvider(),
             ProviderType.NVIDIA: NvidiaProvider(),
+            ProviderType.BEDROCK: BedrockProvider(),
         }
 
         # Initialize key pool
@@ -80,6 +82,7 @@ class LLMGateway:
             ProviderType.GROQ: CircuitBreaker(name="groq"),
             ProviderType.OPENROUTER: CircuitBreaker(name="openrouter"),
             ProviderType.NVIDIA: CircuitBreaker(name="nvidia"),
+            ProviderType.BEDROCK: CircuitBreaker(name="bedrock"),
         }
 
         # Initialize metrics collector
@@ -107,6 +110,8 @@ class LLMGateway:
                 priority.append(ProviderType.OPENROUTER)
             elif p == "nvidia":
                 priority.append(ProviderType.NVIDIA)
+            elif p == "bedrock":
+                priority.append(ProviderType.BEDROCK)
 
         cooldown = getattr(self.settings, "llm_key_cooldown_seconds", 60)
 
@@ -140,6 +145,13 @@ class LLMGateway:
         nvidia_model = getattr(self.settings, "nvidia_model", "deepseek-ai/deepseek-v4-flash")
         if nvidia_key and nvidia_key.strip():
             pool.add_provider(ProviderType.NVIDIA, nvidia_model, [nvidia_key.strip()])
+
+        # Register Bedrock (uses IAM credentials via boto3, not API keys)
+        # We pass a dummy key string to satisfy the KeyPool interface.
+        bedrock_model = getattr(self.settings, "bedrock_model_id", "")
+        aws_key = getattr(self.settings, "aws_access_key_id", "")
+        if bedrock_model and aws_key and aws_key.strip():
+            pool.add_provider(ProviderType.BEDROCK, bedrock_model, ["bedrock-iam"])
 
         return pool
 

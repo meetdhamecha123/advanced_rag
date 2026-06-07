@@ -42,33 +42,23 @@ class ModelPreference:
 
 TASK_PREFERENCES: dict[TaskType, list[ModelPreference]] = {
     TaskType.CLASSIFY: [
-        # Classification needs speed, not quality. Groq LPU is fastest (~50-150ms).
-        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
-        ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
+        # Nova Micro — fastest + cheapest for classification tasks
+        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-micro-v1:0"),
     ],
     TaskType.SYNTHESIZE: [
-        # Synthesis needs quality + speed. Gemini Flash is the best balance.
-        # 1M context handles large chunk windows easily.
-        ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.OPENROUTER, "google/gemma-4-31b-it:free"),
-        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
+        # Nova Pro — best quality for answer generation and summarization
+        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
     ],
     TaskType.CODE: [
-        # Code/SQL generation needs the strongest model. DeepSeek-V4-Flash
-        # excels at code generation, structured output, and complex reasoning.
-        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-v4-flash"),
-        ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
+        # Nova Pro — strongest reasoning for SQL and code generation
+        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
     ],
     TaskType.REASON: [
-        # Deep reasoning / validation needs raw intelligence. DeepSeek-V4-Flash
-        # is optimized for chain-of-thought analysis and reasoning tasks.
-        ModelPreference(ProviderType.NVIDIA, "deepseek-ai/deepseek-v4-flash"),
-        ModelPreference(ProviderType.GEMINI, "gemini-2.0-flash"),
-        ModelPreference(ProviderType.GROQ, "llama-3.1-8b-instant"),
+        # Nova Pro — best for multi-hop reasoning and validation
+        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
     ],
     TaskType.GENERAL: [
-        # No preference — Gateway will use normal round-robin.
+        # No explicit preference → Gateway uses round-robin (hits Bedrock Nova Pro)
     ],
 }
 

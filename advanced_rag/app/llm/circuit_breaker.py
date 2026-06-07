@@ -33,7 +33,7 @@ class CircuitBreaker:
     name: str
     failure_threshold: int = 5        # Open after N consecutive failures
     cooldown_ratio: float = 0.5       # Open if >50% keys on cooldown
-    recovery_timeout: float = 120.0   # Seconds before probe (OPEN → HALF_OPEN)
+    recovery_timeout: float = 30.0    # Seconds before probe (OPEN → HALF_OPEN)
     state: CircuitState = CircuitState.CLOSED
     consecutive_failures: int = 0
     last_failure_time: float = 0.0

@@ -28,7 +28,7 @@ class GroqProvider(LLMProvider):
         """Create an async Groq client for the given API key."""
         try:
             from groq import AsyncGroq
-            return AsyncGroq(api_key=api_key)
+            return AsyncGroq(api_key=api_key, timeout=30.0)
         except ImportError:
             raise LLMError(
                 message="groq package not installed. Run: pip install groq"

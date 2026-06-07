@@ -32,6 +32,7 @@ class NvidiaProvider(LLMProvider):
             return AsyncOpenAI(
                 api_key=api_key,
                 base_url=settings.nvidia_base_url,
+                timeout=15.0,  # Short timeout — only 1 key, fail fast to Gemini/Groq
             )
         except ImportError:
             raise LLMError(

@@ -85,6 +85,15 @@ class Settings(BaseSettings):
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     nvidia_model: str = "deepseek-ai/deepseek-v4-flash"
 
+    # ── AWS Bedrock (Claude) ──────────────────────────────────────────────
+    aws_access_key_id: str = Field(default="", description="AWS Access Key ID for Bedrock")
+    aws_secret_access_key: str = Field(default="", description="AWS Secret Access Key for Bedrock")
+    aws_default_region: str = Field(default="ap-south-1", description="AWS region for Bedrock")
+    bedrock_model_id: str = Field(
+        default="apac.amazon.nova-pro-v1:0",
+        description="Bedrock APAC inference profile — Amazon Nova Pro (no credit card needed)",
+    )
+
 
     # ── LLM Gateway ───────────────────────────────────────────────────────
     llm_provider_priority: str = "groq,gemini,openrouter,nvidia"   # Groq first — fastest

@@ -34,6 +34,7 @@ class OpenRouterProvider(LLMProvider):
         return AsyncOpenAI(
             api_key=api_key,
             base_url=OPENROUTER_BASE_URL,
+            timeout=30.0,
             default_headers={
                 "HTTP-Referer": "https://advanced-rag.local",
                 "X-OpenRouter-Title": "Advanced RAG System",
