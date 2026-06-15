@@ -35,6 +35,21 @@ services:
       retries: 5
       start_period: 15s
 
+  # ── Redis (cross-worker shared state) ──────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: rag_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - rag_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   # ── Advanced RAG API ───────────────────────────────────────────────────────
   rag-api:
     build:
@@ -48,6 +63,8 @@ services:
     depends_on:
       qdrant:
         condition: service_started
+      redis:
+        condition: service_started
     env_file:
       - .env
     environment:
@@ -55,8 +72,13 @@ services:
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - QDRANT_USE_GRPC=false
-      # Workers: can use >1 now since Qdrant is external (no file lock)
-      - WORKERS=2
+      # Cross-worker shared state
+      - REDIS_URL=redis://redis:6379/0
+      # Workers: keep at 1 until shared state (confirmation gate, metrics,
+      # key-pool cooldowns, warm cache) is moved to Redis. Qdrant being external
+      # removes the file-lock issue, but those process-local singletons still
+      # desync across workers (see fix #4/#11/#12). Raise this after Redis lands.
+      - WORKERS=1
       # Log format: text for docker logs readability
       - LOG_FORMAT=text
       # Save huggingface models (like embeddings) to persistent storage
@@ -78,12 +100,42 @@ services:
       retries: 3
       start_period: 90s   # Allow time for sentence-transformers model download
 
+  # ── Durable ingestion worker (ARQ) ─────────────────────────────────────────
+  # Consumes ingestion jobs from Redis so uploads survive API restarts + retry.
+  ingestion-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: rag_ingestion_worker
+    restart: unless-stopped
+    command: ["arq", "app.workers.ingestion_worker.WorkerSettings"]
+    depends_on:
+      qdrant:
+        condition: service_started
+      redis:
+        condition: service_started
+    env_file:
+      - .env
+    environment:
+      - QDRANT_HOST=qdrant
+      - QDRANT_PORT=6333
+      - REDIS_URL=redis://redis:6379/0
+      - HF_HOME=/app/storage/hf_cache
+    volumes:
+      - rag_uploads:/app/storage/uploads
+      - rag_page_index:/app/storage/page_index
+      - rag_cache:/app/storage/cache
+      - rag_db:/app/storage
+
   # Frontend runs locally — cd frontend && npm run dev
 
 # ── Named Volumes ──────────────────────────────────────────────────────────────
 volumes:
   qdrant_data:
     name: rag_qdrant_data
+  rag_redis:
+    name: rag_redis
   rag_uploads:
     name: rag_uploads
   rag_page_index:

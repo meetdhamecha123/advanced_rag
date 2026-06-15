@@ -112,10 +112,9 @@ export default function Database() {
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
           <Box sx={{
-            width: 22, height: 22, borderRadius: '6px',
-            background: `linear-gradient(135deg, ${theme.palette.primary.main}, ${theme.palette.secondary.main})`,
+            width: 22, height: 22, borderRadius: '4px',
+            background: theme.palette.primary.main,
             display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 11,
-            boxShadow: `0 1px 4px ${alpha(theme.palette.primary.main, 0.3)}`,
           }}>
             🦆
           </Box>

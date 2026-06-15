@@ -127,6 +127,20 @@ Production-grade Retrieval-Augmented Generation backend.
     # ── API Routers ───────────────────────────────────────────────────────
     app.include_router(v1_router, prefix=settings.api_v1_prefix)
 
+    # ── OpenTelemetry tracing (no-op unless OTEL_ENABLED=true) ─────────────
+    from app.observability.tracing import setup_tracing
+    setup_tracing(app)
+
+    # ── Prometheus metrics (conventional root path, outside /api/v1) ───────
+    from app.observability.prometheus import setup_prometheus, render_latest
+    from fastapi import Response as _Response
+    setup_prometheus()
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics():
+        payload, content_type = render_latest()
+        return _Response(content=payload, media_type=content_type)
+
     # ── Root redirect ─────────────────────────────────────────────────────
     @app.get("/", include_in_schema=False)
     async def root():

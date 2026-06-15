@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Enterprise redesign preview — Advanced RAG</title>
+<style>
+  /* ===== New enterprise tokens (mirrors palette.ts / theme.ts) ===== */
+  :root {
+    --accent:#1A548A; --accent-dark:#103C66; --accent-light:#3A78B5;
+    --ok:#1E7A47; --warn:#B26A00; --err:#B42318;
+    --radius:4px;
+    --font:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+  }
+  /* Light mode (neutral grays, no blue tint) */
+  .light {
+    --bg:#FFFFFF; --canvas:#F4F5F6; --sidebar:#F4F5F6; --rail:#F4F5F6; --card:#FFFFFF;
+    --hover:rgba(26,84,138,0.06); --sel:rgba(26,84,138,0.10);
+    --tprimary:#1C1E21; --tsecondary:#5C6470; --tdisabled:#9AA1AB;
+    --border:#E4E6E9; --border-med:#D2D6DB; --border-strong:#B8BDC4;
+  }
+  /* Dark mode (neutral charcoal, NOT navy) */
+  .dark {
+    --bg:#16181C; --canvas:#16181C; --sidebar:#101216; --rail:#101216; --card:#1C1F24;
+    --hover:rgba(255,255,255,0.05); --sel:rgba(58,120,181,0.18);
+    --tprimary:#E7E9EC; --tsecondary:#9AA1AB; --tdisabled:#646A73;
+    --border:rgba(255,255,255,0.09); --border-med:rgba(255,255,255,0.16); --border-strong:rgba(255,255,255,0.28);
+  }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:var(--font); background:#0d0f12; -webkit-font-smoothing:antialiased; padding:24px; color:#fff; }
+  .toolbar { max-width:1180px; margin:0 auto 16px; display:flex; align-items:center; gap:12px; }
+  .toolbar h1 { font-size:15px; font-weight:600; }
+  .toolbar p { font-size:12.5px; color:#9aa1ab; }
+  .seg { margin-left:auto; display:flex; border:1px solid #3a3f47; border-radius:4px; overflow:hidden; }
+  .seg button { background:transparent; color:#cdd2d8; border:0; padding:6px 14px; font:inherit; font-size:12.5px; cursor:pointer; }
+  .seg button.on { background:var(--accent); color:#fff; }
+
+  /* ===== App frame ===== */
+  .app {
+    max-width:1180px; margin:0 auto; height:680px; display:flex;
+    border:1px solid var(--border); border-radius:6px; overflow:hidden;
+    background:var(--bg); color:var(--tprimary); font-size:13px;
+  }
+  /* Activity rail */
+  .rail { width:48px; flex-shrink:0; background:var(--rail); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; align-items:center; padding:8px 0; gap:2px; }
+  .logo { width:30px; height:30px; border-radius:4px; background:var(--accent); color:#fff;
+    display:flex; align-items:center; justify-content:center; font-weight:700; font-size:15px; margin-bottom:6px; }
+  .ricon { width:36px; height:36px; border-radius:4px; display:flex; align-items:center; justify-content:center;
+    color:var(--tdisabled); cursor:pointer; position:relative; font-size:18px; }
+  .ricon:hover { background:var(--hover); color:var(--tsecondary); }
+  .ricon.on { color:var(--accent); background:var(--sel); }
+  .ricon.on::before { content:""; position:absolute; left:-6px; top:0; height:100%; width:2px; background:var(--accent); }
+  .rail .spacer { flex:1; }
+
+  /* Side panel */
+  .panel { width:230px; flex-shrink:0; background:var(--sidebar); border-right:1px solid var(--border);
+    display:flex; flex-direction:column; }
+  .panel .ph { padding:12px 14px; border-bottom:1px solid var(--border); font-weight:600; font-size:12px;
+    letter-spacing:.04em; text-transform:uppercase; color:var(--tsecondary); display:flex; align-items:center; }
+  .panel .ph .btn { margin-left:auto; }
+  .row { margin:1px 8px; padding:6px 10px; border-radius:4px; cursor:pointer; color:var(--tprimary);
+    display:flex; align-items:center; gap:8px; position:relative; }
+  .row span.ic { color:var(--tdisabled); font-size:15px; }
+  .row:hover { background:var(--hover); }
+  .row.sel { background:var(--sel); color:var(--accent); }
+  .row.sel::before { content:""; position:absolute; left:-8px; top:0; height:100%; width:2px; background:var(--accent); }
+  .row small { display:block; color:var(--tsecondary); font-size:11px; }
+
+  /* Main */
+  .main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  .topbar { height:44px; flex-shrink:0; border-bottom:1px solid var(--border); display:flex; align-items:center;
+    gap:10px; padding:0 14px; background:var(--bg); }
+  .topbar .crumb { font-size:13px; color:var(--tsecondary); }
+  .topbar .crumb b { color:var(--tprimary); font-weight:600; }
+  .chip { font-size:11px; font-weight:500; padding:2px 8px; border-radius:4px; border:1px solid var(--border-med);
+    color:var(--tsecondary); height:22px; display:inline-flex; align-items:center; gap:5px; }
+  .chip .dot { width:6px; height:6px; border-radius:50%; }
+  .btn { font-family:var(--font); font-size:12.5px; font-weight:500; border-radius:4px; padding:5px 12px; cursor:pointer;
+    border:1px solid var(--border-med); background:transparent; color:var(--tprimary); }
+  .btn:hover { border-color:var(--border-strong); background:var(--hover); }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .btn.primary:hover { background:var(--accent-dark); }
+
+  .content { flex:1; overflow:auto; padding:18px; background:var(--canvas); }
+
+  /* metric cards */
+  .cards { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin-bottom:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:6px; padding:12px 14px; }
+  .card .lbl { font-size:11.5px; color:var(--tsecondary); text-transform:uppercase; letter-spacing:.04em; }
+  .card .val { font-size:22px; font-weight:600; margin-top:4px; }
+  .card .sub { font-size:11.5px; color:var(--tsecondary); margin-top:2px; }
+  .card .val.ok { color:var(--ok); } .card .val.acc { color:var(--accent-light); }
+
+  /* chat */
+  .msg { display:flex; gap:10px; margin-bottom:14px; }
+  .av { width:26px; height:26px; border-radius:4px; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+    font-size:11px; font-weight:700; color:#fff; }
+  .av.u { background:var(--border-strong); color:var(--tprimary); }
+  .av.a { background:var(--accent); }
+  .bubble { font-size:13px; line-height:1.55; color:var(--tprimary); }
+  .bubble .meta { font-size:11px; color:var(--tsecondary); margin-bottom:3px; }
+  .cite { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--border-med); border-radius:4px;
+    padding:2px 7px; font-size:11px; color:var(--tsecondary); margin:6px 6px 0 0; }
+  .cite b { color:var(--accent-light); font-weight:600; }
+  .composer { border-top:1px solid var(--border); padding:12px 18px; background:var(--bg); display:flex; gap:8px; }
+  .input { flex:1; border:1px solid var(--border-med); border-radius:4px; background:var(--bg); color:var(--tprimary);
+    padding:8px 10px; font-family:var(--font); font-size:13px; }
+  .input:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .sectitle { font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.04em; color:var(--tsecondary); margin:4px 0 10px; }
+  .panel-bottom { margin-top:auto; padding:10px 12px; border-top:1px solid var(--border); font-size:11px; color:var(--tdisabled); }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>Enterprise redesign — live preview</h1>
+    <p>Exact new tokens from palette.ts / theme.ts. Toggle to compare modes.</p>
+  </div>
+  <div class="seg">
+    <button id="bLight" onclick="setMode('light')">Light</button>
+    <button id="bDark" class="on" onclick="setMode('dark')">Dark</button>
+  </div>
+</div>
+
+<div class="app dark" id="app">
+  <!-- Activity rail -->
+  <div class="rail">
+    <div class="logo">R</div>
+    <div class="ricon">▦</div>
+    <div class="ricon on">▣</div>
+    <div class="ricon">▤</div>
+    <div class="ricon">▥</div>
+    <div class="ricon">◷</div>
+    <div class="ricon">⛁</div>
+    <div class="spacer"></div>
+    <div class="ricon">⚙</div>
+    <div class="ricon">☾</div>
+  </div>
+
+  <!-- Side panel -->
+  <div class="panel">
+    <div class="ph">Sessions <button class="btn" style="padding:2px 8px;">+ New</button></div>
+    <div style="padding:6px 0; overflow:auto; flex:1;">
+      <div class="row sel">▸ Q1 revenue analysis<small>4 messages · 2 docs</small></div>
+      <div class="row">▸ Compare vendor SLAs<small>11 messages · 5 docs</small></div>
+      <div class="row">▸ Contract risk review<small>7 messages · 3 docs</small></div>
+      <div class="row">▸ Onboarding policy FAQ<small>2 messages · 1 doc</small></div>
+      <div class="row">▸ Audit log summary<small>9 messages · 8 docs</small></div>
+    </div>
+    <div class="panel-bottom">12 documents indexed · cache 91% hit</div>
+  </div>
+
+  <!-- Main -->
+  <div class="main">
+    <div class="topbar">
+      <div class="crumb">Chat / <b>Q1 revenue analysis</b></div>
+      <span class="chip"><span class="dot" style="background:var(--ok)"></span>Indexed</span>
+      <span class="chip">Gemini 2.5 Flash</span>
+      <div style="margin-left:auto; display:flex; gap:8px;">
+        <button class="btn">Export</button>
+        <button class="btn primary">Run query</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="cards">
+        <div class="card"><div class="lbl">Documents</div><div class="val">128</div><div class="sub">+6 this week</div></div>
+        <div class="card"><div class="lbl">Avg latency</div><div class="val acc">842 ms</div><div class="sub">retrieval + gen</div></div>
+        <div class="card"><div class="lbl">Cache hit</div><div class="val ok">91%</div><div class="sub">semantic CAG</div></div>
+        <div class="card"><div class="lbl">Confidence</div><div class="val">High</div><div class="sub">low halluc. risk</div></div>
+      </div>
+
+      <div class="sectitle">Conversation</div>
+
+      <div class="msg">
+        <div class="av u">MD</div>
+        <div class="bubble"><div class="meta">You · 10:24</div>
+          What drove the Q1 revenue change versus Q4, and which segment contributed most?</div>
+      </div>
+
+      <div class="msg">
+        <div class="av a">R</div>
+        <div class="bubble"><div class="meta">Assistant · 10:24 · 0.84s</div>
+          Q1 revenue rose 8.3% QoQ, driven primarily by the Enterprise segment (+14.1%), which offset
+          a slight decline in SMB (−2.4%). The largest single contributor was renewal expansion in the
+          North America region.
+          <div>
+            <span class="cite">📄 <b>Q1_financials.pdf</b> · p.4</span>
+            <span class="cite">📄 <b>segment_breakdown.xlsx</b> · Sheet 2</span>
+            <span class="cite">📄 <b>board_deck.pptx</b> · slide 9</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <input class="input" placeholder="Ask a question about your documents…" />
+      <button class="btn primary">Send</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  function setMode(m){
+    var app=document.getElementById('app');
+    app.classList.remove('light','dark'); app.classList.add(m);
+    document.getElementById('bLight').classList.toggle('on', m==='light');
+    document.getElementById('bDark').classList.toggle('on', m==='dark');
+  }
+</script>
+</body>
+</html>

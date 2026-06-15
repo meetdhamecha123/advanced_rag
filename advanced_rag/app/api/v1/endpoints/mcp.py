@@ -318,7 +318,7 @@ async def confirm_action(execution_id: str):
     from app.integrations.mcp.confirmation_gate import get_confirmation_gate
 
     gate = get_confirmation_gate()
-    confirmed = gate.confirm(execution_id)
+    confirmed = await gate.confirm(execution_id)
 
     if not confirmed:
         raise HTTPException(
@@ -345,7 +345,7 @@ async def cancel_action(execution_id: str):
     from app.integrations.mcp.confirmation_gate import get_confirmation_gate
 
     gate = get_confirmation_gate()
-    rejected = gate.reject(execution_id)
+    rejected = await gate.reject(execution_id)
 
     if not rejected:
         raise HTTPException(
@@ -370,8 +370,8 @@ async def get_pending_confirmations():
     from app.integrations.mcp.confirmation_gate import get_confirmation_gate
 
     gate = get_confirmation_gate()
-    gate.cleanup_expired()  # Clean up old ones
-    pending = gate.get_all_pending()
+    await gate.cleanup_expired()  # Clean up old ones
+    pending = await gate.get_all_pending()
 
     return MCPPendingResponse(pending=[p.to_dict() for p in pending])
 

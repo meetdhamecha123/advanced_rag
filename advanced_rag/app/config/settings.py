@@ -117,6 +117,7 @@ class Settings(BaseSettings):
     oauth_encryption_key: str = Field(default="", description="Fernet key for encrypting OAuth tokens. Reuses db_encryption_key if empty.")
     mcp_confirmation_timeout_seconds: int = 300  # 5 min timeout for confirmations
     mcp_max_workflow_steps: int = 10             # Max steps in a single workflow
+    mcp_write_rate_limit_per_min: int = 10       # Max write/destructive actions per user/min
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA
@@ -167,6 +168,10 @@ class Settings(BaseSettings):
     # ── PageIndex ────────────────────────────────────────────────────────
     page_index_dir: str = str(STORAGE_DIR / "page_index")
 
+    # ── GraphRAG (knowledge graph) ───────────────────────────────────────
+    graphrag_enabled: bool = False
+    graph_dir: str = str(STORAGE_DIR / "graph")
+
     # ── File Upload ──────────────────────────────────────────────────────
     upload_dir: str = str(STORAGE_DIR / "uploads")
     max_upload_size_mb: int = 100
@@ -206,6 +211,17 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_format: str = "text"  # "text" (dev) or "json" (production)
     log_file: Optional[str] = None
+
+    # ── Redis (optional cross-worker shared state) ───────────────────────
+    # When set (e.g. redis://redis:6379/0), the confirmation gate and other
+    # shared state become visible across uvicorn workers. Unset = in-memory.
+    redis_url: Optional[str] = None
+
+    # ── Observability (OpenTelemetry tracing) ────────────────────────────
+    # When enabled, spans are exported via OTLP to the collector at
+    # OTEL_EXPORTER_OTLP_ENDPOINT (default http://localhost:4317).
+    otel_enabled: bool = False
+    otel_service_name: str = "advanced-rag"
 
     # ── DuckDB (CSV/Excel analytics) ────────────────────────────────────
     duckdb_path: str = str(STORAGE_DIR / "analytics.duckdb")

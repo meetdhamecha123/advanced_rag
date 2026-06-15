@@ -5,6 +5,7 @@ merges results, deduplicates, and reranks with cross-encoder.
 """
 
 import asyncio
+import hashlib
 from typing import Optional
 
 from loguru import logger
@@ -169,14 +170,19 @@ class RetrievalPipeline:
 
     def _deduplicate(self, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
         """
-        Deduplicate chunks by content similarity.
-        Keeps the highest-scored version of near-duplicate chunks.
+        Deduplicate chunks by full normalized content, keeping the highest-scored
+        copy of each true duplicate.
+
+        We hash the whole chunk (whitespace-collapsed, lower-cased) rather than a
+        200-char prefix. Prefix keying silently dropped distinct chunks that
+        happened to share an opening line — common in templated/boilerplate
+        documents (cover pages, repeated headers, form letters).
         """
         seen_content: dict[str, RetrievedChunk] = {}
 
         for chunk in chunks:
-            # Use first 200 chars as dedup key (catches exact and near dupes)
-            key = chunk.content[:200].strip().lower()
+            normalized = " ".join(chunk.content.split()).lower()
+            key = hashlib.md5(normalized.encode("utf-8")).hexdigest()
 
             if key not in seen_content or chunk.score > seen_content[key].score:
                 seen_content[key] = chunk

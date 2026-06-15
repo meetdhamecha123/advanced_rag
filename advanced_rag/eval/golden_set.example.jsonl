@@ -1,0 +1,3 @@
+{"question": "What was the total revenue in Q1?", "expected_doc_ids": ["REPLACE_WITH_DOC_ID"]}
+{"question": "Summarize the key risks in the contract.", "expected_doc_ids": ["REPLACE_WITH_DOC_ID"]}
+{"question": "Who is listed as the project owner?", "expected_doc_ids": ["REPLACE_WITH_DOC_ID"]}

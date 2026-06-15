@@ -1,25 +1,37 @@
 import type { PaletteMode } from '@mui/material';
 
-// Common brand colors
+/**
+ * Enterprise / utilitarian palette.
+ *
+ * Design intent: read like a serious professional tool (GitHub / Atlassian /
+ * IBM Carbon lineage), NOT a consumer AI app.
+ *  - One restrained institutional blue as the only brand color
+ *  - True neutral grays (no slate/violet tint)
+ *  - Color is reserved for status and the single accent; everything else is neutral
+ */
+
+// Single institutional accent — a muted, serious blue (no indigo/violet).
 const primary = {
-  main: '#6366F1', // Indigo 500
-  light: '#818CF8', // Indigo 400
-  dark: '#4F46E5', // Indigo 600
+  main: '#1A548A',  // institutional blue
+  light: '#3A78B5',
+  dark: '#103C66',
   contrastText: '#FFFFFF',
 };
 
+// Secondary is intentionally a quiet slate-gray, not a second bright hue.
 const secondary = {
-  main: '#0EA5E9', // Sky 500
-  light: '#38BDF8', // Sky 400
-  dark: '#0284C7', // Sky 600
+  main: '#5B6470',
+  light: '#7C8593',
+  dark: '#3E454F',
   contrastText: '#FFFFFF',
 };
 
+// Muted, non-neon status colors.
 const status = {
-  indexed: '#10B981', // Emerald 500
-  processing: '#3B82F6', // Blue 500
-  pending: '#F59E0B', // Amber 500
-  failed: '#EF4444', // Red 500
+  indexed: '#1E7A47',    // green
+  processing: '#1A548A', // = accent blue
+  pending: '#B26A00',    // amber
+  failed: '#B42318',     // red
 };
 
 export const getPalette = (mode: PaletteMode) => ({
@@ -27,50 +39,52 @@ export const getPalette = (mode: PaletteMode) => ({
   primary,
   secondary,
   status,
-  
+
   ...(mode === 'dark'
     ? {
+        // Neutral charcoal — deliberately NOT navy/slate-blue.
         background: {
-          default: '#0F172A', // Lighter dark (Slate 900)
-          paper: '#1E293B', // Lighter paper (Slate 800)
-          sidebar: '#0B0F19', // Darker tone
-          card: '#1E293B', // Elevated card background
-          elevated: '#1F2937', // Hover/dropdown bg
-          hover: 'rgba(99, 102, 241, 0.08)',
+          default: '#16181C',
+          paper: '#1C1F24',
+          sidebar: '#101216',
+          card: '#1C1F24',
+          elevated: '#23272E',
+          hover: 'rgba(255, 255, 255, 0.05)',
         },
         text: {
-          primary: '#F8FAFC',
-          secondary: '#94A3B8',
-          disabled: '#475569',
-          muted: '#64748B',
+          primary: '#E7E9EC',
+          secondary: '#9AA1AB',
+          disabled: '#646A73',
+          muted: '#7B828C',
         },
-        divider: 'rgba(255, 255, 255, 0.05)',
+        divider: 'rgba(255, 255, 255, 0.09)',
         border: {
-          subtle: 'rgba(255, 255, 255, 0.05)',
-          medium: 'rgba(255, 255, 255, 0.1)',
-          strong: 'rgba(255, 255, 255, 0.2)',
+          subtle: 'rgba(255, 255, 255, 0.09)',
+          medium: 'rgba(255, 255, 255, 0.16)',
+          strong: 'rgba(255, 255, 255, 0.28)',
         },
       }
     : {
+        // Neutral gray canvas — no blue tint.
         background: {
-          default: '#FFFFFF', // Pure white
+          default: '#FFFFFF',
           paper: '#FFFFFF',
-          sidebar: '#F1F5F9', // Slate 100
+          sidebar: '#F4F5F6',
           card: '#FFFFFF',
-          elevated: '#F1F5F9',
-          hover: 'rgba(99, 102, 241, 0.05)',
+          elevated: '#F0F1F3',
+          hover: 'rgba(26, 84, 138, 0.06)',
         },
         text: {
-          primary: '#1E293B', // Slate 800
-          secondary: '#64748B', // Slate 500
-          disabled: '#94A3B8',
-          muted: '#94A3B8',
+          primary: '#1C1E21',
+          secondary: '#5C6470',
+          disabled: '#9AA1AB',
+          muted: '#8A9099',
         },
-        divider: 'rgba(15, 23, 42, 0.06)',
+        divider: '#E4E6E9',
         border: {
-          subtle: 'rgba(15, 23, 42, 0.06)',
-          medium: 'rgba(15, 23, 42, 0.12)',
-          strong: 'rgba(15, 23, 42, 0.2)',
+          subtle: '#E4E6E9',
+          medium: '#D2D6DB',
+          strong: '#B8BDC4',
         },
       }),
 });

@@ -609,14 +609,14 @@ export default function MCPChat() {
                 onClick={() => handleSend()}
                 disabled={!input.trim() || isSending}
                 sx={{
-                  width: 44,
-                  height: 44,
+                  width: 40,
+                  height: 40,
                   flexShrink: 0,
-                  background: `linear-gradient(135deg, ${theme.palette.primary.main}, ${theme.palette.primary.dark})`,
+                  borderRadius: '4px',
+                  background: theme.palette.primary.main,
                   color: '#fff',
                   '&:hover': {
-                    background: `linear-gradient(135deg, ${theme.palette.primary.dark}, ${theme.palette.primary.dark})`,
-                    transform: 'scale(1.05)',
+                    background: theme.palette.primary.dark,
                   },
                   '&.Mui-disabled': {
                     background: theme.palette.action.disabledBackground,

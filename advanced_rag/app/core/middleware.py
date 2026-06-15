@@ -118,6 +118,10 @@ def register_middleware(app: FastAPI) -> None:
     app.add_middleware(RateLimitHeadersMiddleware)
     app.add_middleware(RequestIDMiddleware)
 
+    # Prometheus HTTP request/latency metrics (exposed at GET /metrics)
+    from app.observability.prometheus import PrometheusMiddleware
+    app.add_middleware(PrometheusMiddleware)
+
     # API key auth (only active when RAG_API_KEY is set)
     from app.core.auth import APIKeyAuthMiddleware
     app.add_middleware(APIKeyAuthMiddleware)

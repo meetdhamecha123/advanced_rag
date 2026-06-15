@@ -82,7 +82,7 @@ class MCPOrchestrator:
             if step.classification and step.classification.needs_confirmation:
                 step.status = "waiting_confirmation"; result.status = "paused"
                 desc = self._build_description(step)
-                pending = self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)
+                pending = await self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)
                 result.pending_confirmation = pending
                 await self._execution_store.update_status(execution_id, "paused", db)
                 confirmed = await self._gate.wait_for_decision(f"{execution_id}-{step.step_id}", timeout=settings.mcp_confirmation_timeout_seconds)
@@ -92,6 +92,13 @@ class MCPOrchestrator:
                     await self._execution_store.complete(execution_id, {"status": "partially_completed", "rejected_step": step.index}, db); return result
                 result.pending_confirmation = None
                 await self._execution_store.update_status(execution_id, "running", db)
+            if step.classification and step.classification.safety.value in {"write", "write_destructive", "irreversible"}:
+                from app.integrations.mcp.security import check_write_rate_limit
+                try:
+                    check_write_rate_limit(user_id, step.action, step.classification.safety.value)
+                except PermissionError as e:
+                    step.status = "failed"; step.error = str(e); result.status = "failed"
+                    await self._execution_store.fail(execution_id, str(e), db); return result
             step.status = "running"; start = time.perf_counter()
             try:
                 tool = self._get_provider_tool(step.provider, step.action)
@@ -108,6 +115,36 @@ class MCPOrchestrator:
         result.status = "completed"; result.completed_at = time.time()
         await self._execution_store.complete(execution_id, {"steps_completed": len(result.steps), "all_succeeded": result.all_succeeded}, db)
         return result
+
+    def preview_workflow(self, steps):
+        """Classify + describe each step WITHOUT executing (dry-run preview).
+
+        No OAuth lookup, no DB writes, no side effects — used to render exactly
+        what would happen before the user commits.
+        """
+        previews = []
+        for i, sd in enumerate(steps):
+            provider = sd.get("provider", "")
+            action = sd.get("action", "")
+            params = sd.get("params", {})
+            safety, needs_conf = "unknown", True
+            try:
+                tool = self._get_provider_tool(provider, action)
+                cls = self._classifier.classify(provider, action, tool)
+                safety, needs_conf = cls.safety.value, cls.needs_confirmation
+            except Exception:
+                pass
+            step = WorkflowStep(index=i, provider=provider, action=action, params=params)
+            previews.append({
+                "index": i,
+                "provider": provider,
+                "action": action,
+                "params": params,
+                "safety": safety,
+                "needs_confirmation": needs_conf,
+                "description": self._build_description(step),
+            })
+        return previews
 
     def _build_description(self, step):
         if step.action == "send_email": return f"Send email to {step.params.get('to','?')} — Subject: {step.params.get('subject','')}"

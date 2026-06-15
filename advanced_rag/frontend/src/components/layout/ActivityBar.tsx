@@ -20,6 +20,7 @@ import {
   StorageRounded as DatabaseIcon,
   ExtensionRounded as IntegrationsIcon,
   BoltRounded as MCPChatIcon,
+  AutoAwesomeRounded as AgentIcon,
   DarkMode,
   LightMode,
 } from '@mui/icons-material';
@@ -46,6 +47,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'database',     path: '/database',      label: 'Database',         icon: DatabaseIcon,     panelId: null },
   { id: 'integrations', path: '/integrations',  label: 'Integrations',     icon: IntegrationsIcon, panelId: null },
   { id: 'mcp-chat',     path: '/mcp-chat',      label: 'Integration Chat', icon: MCPChatIcon,      panelId: null },
+  { id: 'agent',        path: '/agent',         label: 'Agent',            icon: AgentIcon,        panelId: null },
 ];
 
 export { ACTIVITY_BAR_WIDTH };
@@ -60,8 +62,8 @@ export default function ActivityBar() {
   const setActivePanel = useUIStore((s) => s.setActivePanel);
   const toggleMode = useUIStore((s) => s.toggleMode);
 
-  const bg = isDark ? '#070A12' : '#E9ECF2';
-  const borderColor = isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.10)';
+  const bg = isDark ? '#101216' : '#F4F5F6';
+  const borderColor = isDark ? 'rgba(255,255,255,0.09)' : '#E4E6E9';
 
   const handleNavClick = (item: NavItem) => {
     const basePath = location.pathname.split('/')[1] || '';
@@ -143,20 +145,19 @@ export default function ActivityBar() {
           gap: 0.25,
         }}
       >
-        {/* Logo */}
+        {/* Logo — flat solid mark, no gradient/glow */}
         <Box
           sx={{
-            width: 32,
-            height: 32,
-            borderRadius: '8px',
-            background: `linear-gradient(135deg, ${theme.palette.primary.main}, ${theme.palette.secondary.main})`,
+            width: 30,
+            height: 30,
+            borderRadius: '4px',
+            bgcolor: theme.palette.primary.main,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            boxShadow: `0 2px 12px ${alpha(theme.palette.primary.main, 0.35)}`,
             cursor: 'pointer',
-            transition: 'transform 0.15s',
-            '&:hover': { transform: 'scale(1.08)' },
+            transition: 'background-color 0.12s',
+            '&:hover': { bgcolor: theme.palette.primary.dark },
           }}
           onClick={() => {
             navigate('/');

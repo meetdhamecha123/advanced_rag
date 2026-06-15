@@ -23,6 +23,7 @@ const Monitoring    = lazy(() => import('@/pages/Monitoring'));
 const Database      = lazy(() => import('@/pages/Database'));
 const Integrations  = lazy(() => import('@/pages/Integrations'));
 const MCPChat       = lazy(() => import('@/pages/MCPChat'));
+const Agent         = lazy(() => import('@/pages/Agent'));
 
 // ── TanStack Query client ───────────────────────────────────────────────────
 const queryClient = new QueryClient({
@@ -153,6 +154,14 @@ export default function App() {
                     element={
                       <Suspense fallback={<PageLoader />}>
                         <MCPChat />
+                      </Suspense>
+                    }
+                  />
+                  <Route
+                    path="agent"
+                    element={
+                      <Suspense fallback={<PageLoader />}>
+                        <Agent />
                       </Suspense>
                     }
                   />

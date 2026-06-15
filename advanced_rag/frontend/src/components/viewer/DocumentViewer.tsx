@@ -109,8 +109,10 @@ function TextFallback({ docId }: { docId: string }) {
 }
 
 // ── Inline file frame ─────────────────────────────────────────────────────────
-function InlineFrame({ url, mimeType }: { url: string; mimeType: string }) {
+function InlineFrame({ url, mimeType, page }: { url: string; mimeType: string; page?: number | null }) {
   const [loading, setLoading] = useState(true);
+  // Native PDF viewers honour the #page=N fragment to jump to a cited page.
+  const src = mimeType === 'application/pdf' && page ? `${url}#page=${page}` : url;
 
   if (mimeType.startsWith('image/')) {
     return (
@@ -133,7 +135,7 @@ function InlineFrame({ url, mimeType }: { url: string; mimeType: string }) {
         </Box>
       )}
       <iframe
-        src={url}
+        src={src}
         title="Document viewer"
         onLoad={() => setLoading(false)}
         style={{
@@ -159,13 +161,14 @@ export default function DocumentViewer() {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
 
-  const { openTabs, activeTabId, closeTab, setActive } = useDocViewerStore();
+  const { openTabs, activeTabId, closeTab, setActive, jump, clearJump } = useDocViewerStore();
   const [panelHeight, setPanelHeight] = useState(DEFAULT_HEIGHT);
   const [expanded, setExpanded] = useState(false);
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
 
   const activeTab = openTabs.find((t) => t.id === activeTabId) ?? null;
   const canInline = activeTab ? INLINE_MIME_TYPES.has(activeTab.mimeType) : false;
+  const jumpForActive = jump && activeTab && jump.docId === activeTab.id ? jump : null;
 
   // ── Keyboard: Escape closes active tab ──────────────────────────────────
   useEffect(() => {
@@ -212,11 +215,11 @@ export default function DocumentViewer() {
         height: effectiveHeight,
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: isDark ? '#0D1117' : '#FFFFFF',
-        borderTop: `2px solid ${isDark ? 'rgba(99,102,241,0.35)' : 'rgba(99,102,241,0.25)'}`,
+        bgcolor: isDark ? '#16181C' : '#FFFFFF',
+        borderTop: `1px solid ${theme.palette.divider}`,
         boxShadow: isDark
-          ? '0 -4px 32px rgba(0,0,0,0.6)'
-          : '0 -4px 32px rgba(0,0,0,0.1)',
+          ? '0 -2px 8px rgba(0,0,0,0.4)'
+          : '0 -2px 8px rgba(0,0,0,0.06)',
         transition: expanded ? 'height 0.25s ease' : undefined,
       }}
     >
@@ -353,6 +356,27 @@ export default function DocumentViewer() {
 
       {/* ── Content Area ── */}
       <Box sx={{ flex: 1, overflow: 'hidden', position: 'relative' }}>
+        {/* Cited-passage banner (from a citation "View source" click) */}
+        {jumpForActive?.highlight && (
+          <Box sx={{
+            position: 'absolute', top: 8, left: 8, right: 8, zIndex: 5,
+            p: 1.25, borderRadius: '6px',
+            bgcolor: isDark ? alpha(theme.palette.primary.main, 0.16) : alpha(theme.palette.primary.main, 0.08),
+            border: `1px solid ${alpha(theme.palette.primary.main, 0.4)}`,
+            display: 'flex', alignItems: 'flex-start', gap: 1,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.12)',
+          }}>
+            <Typography sx={{ fontSize: '0.75rem', color: 'text.secondary', flex: 1 }}>
+              <strong style={{ color: theme.palette.primary.main }}>
+                Cited passage{jumpForActive.page ? ` · p.${jumpForActive.page}` : ''}:
+              </strong>{' '}
+              “{jumpForActive.highlight.slice(0, 280)}{jumpForActive.highlight.length > 280 ? '…' : ''}”
+            </Typography>
+            <IconButton size="small" onClick={clearJump} sx={{ p: 0.25, mt: -0.25 }}>
+              <CloseIcon sx={{ fontSize: 13 }} />
+            </IconButton>
+          </Box>
+        )}
         {!activeTab ? (
           <Box sx={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', color: 'text.disabled' }}>
             <Typography sx={{ fontSize: '0.85rem' }}>Select a tab to view its content</Typography>

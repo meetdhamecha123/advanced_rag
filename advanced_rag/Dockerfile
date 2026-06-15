@@ -40,6 +40,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     poppler-utils \
     libgl1 \
     libglib2.0-0 \
+    libmagic1 \
     curl \
     && rm -rf /var/lib/apt/lists/*
 

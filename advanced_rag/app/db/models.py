@@ -234,6 +234,33 @@ class MCPExecution(Base):
     )
 
 
+class UserMemory(Base):
+    """
+    Long-term, cross-session memory: salient facts/preferences for a user.
+
+    Each row stores a fact plus its dense embedding (JSON) for similarity recall.
+    Recalled facts are injected into synthesis so the assistant stays personal
+    across separate chat sessions.
+    """
+
+    __tablename__ = "user_memories"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    user_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    embedding_json: Mapped[str] = mapped_column(Text, nullable=True)  # JSON float array
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_memory_user", "user_id"),
+        Index("ix_memory_created", "created_at"),
+    )
+
+
 class MCPAuditLog(Base):
     """
     Audit log for every MCP action executed.

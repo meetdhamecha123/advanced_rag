@@ -1,9 +1,21 @@
 import { createTheme, alpha, type PaletteMode } from '@mui/material/styles';
 import { getPalette } from './palette';
 
+/**
+ * Enterprise / utilitarian theme.
+ *
+ * Principles:
+ *  - Tight radii (4px) — no pill/rounded-everything look
+ *  - Hairline 1px borders define structure; shadows are minimal/absent
+ *  - Flat buttons (no colored glow, no hover lift)
+ *  - Restrained focus ring instead of a 4px halo
+ *  - Normal heading weights (600), no negative letter-spacing
+ *  - Denser controls and list rows
+ */
 export const getAppTheme = (mode: PaletteMode) => {
   const palette = getPalette(mode);
-  
+  const isDark = mode === 'dark';
+
   return createTheme({
     palette: {
       mode,
@@ -26,128 +38,140 @@ export const getAppTheme = (mode: PaletteMode) => {
     },
 
     typography: {
-      fontFamily: '"Inter", "Roboto", "Helvetica", "Arial", sans-serif',
-      h4: { fontWeight: 800, letterSpacing: '-0.03em' },
-      h5: { fontWeight: 800, letterSpacing: '-0.02em' },
-      h6: { fontWeight: 700, letterSpacing: '-0.01em' },
+      fontFamily:
+        '"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+      // Restrained, professional hierarchy — no 800 weights, no negative tracking.
+      h4: { fontWeight: 600, fontSize: '1.5rem', letterSpacing: 0 },
+      h5: { fontWeight: 600, fontSize: '1.25rem', letterSpacing: 0 },
+      h6: { fontWeight: 600, fontSize: '1.05rem', letterSpacing: 0 },
       subtitle1: { fontWeight: 600, color: palette.text.secondary },
-      body2: { color: palette.text.secondary },
-      button: { textTransform: 'none', fontWeight: 600, letterSpacing: '0.01em' },
+      subtitle2: { fontWeight: 600, color: palette.text.secondary },
+      body1: { fontSize: '0.9rem' },
+      body2: { fontSize: '0.825rem', color: palette.text.secondary },
+      button: { textTransform: 'none', fontWeight: 500, letterSpacing: 0 },
+      caption: { fontSize: '0.75rem' },
     },
 
-    shape: { borderRadius: 16 },
+    // Tight, consistent corner radius.
+    shape: { borderRadius: 4 },
 
     components: {
       MuiCssBaseline: {
         styleOverrides: {
           body: {
-            scrollbarColor: `${alpha(palette.primary.main, 0.3)} transparent`,
-            '&::-webkit-scrollbar': { width: 6, height: 6 },
+            scrollbarColor: `${palette.border.strong} transparent`,
+            '&::-webkit-scrollbar': { width: 10, height: 10 },
             '&::-webkit-scrollbar-track': { background: 'transparent' },
             '&::-webkit-scrollbar-thumb': {
-              background: alpha(palette.primary.main, 0.3),
-              borderRadius: 3,
+              background: palette.border.strong,
+              borderRadius: 0,
+              border: `2px solid ${palette.background.default}`,
             },
             '&::-webkit-scrollbar-thumb:hover': {
-              background: alpha(palette.primary.main, 0.5),
+              background: palette.text.disabled,
             },
           },
         },
       },
 
       MuiButton: {
+        defaultProps: { disableElevation: true },
         styleOverrides: {
           root: {
-            borderRadius: 12,
-            padding: '8px 20px',
-            transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+            borderRadius: 4,
+            padding: '5px 14px',
+            fontSize: '0.825rem',
+            minHeight: 32,
+            transition: 'background-color 0.12s ease, border-color 0.12s ease',
           },
+          // Flat — no colored glow, no translate-on-hover.
           contained: {
-            boxShadow: `0 4px 14px 0 ${alpha(palette.primary.main, 0.39)}`,
-            '&:hover': { 
-              boxShadow: `0 6px 20px 0 ${alpha(palette.primary.main, 0.5)}`,
-              transform: 'translateY(-1px)'
-            },
+            boxShadow: 'none',
+            '&:hover': { boxShadow: 'none', backgroundColor: palette.primary.dark },
           },
           outlined: {
-            borderWidth: '1.5px',
             borderColor: palette.border.medium,
+            color: palette.text.primary,
             '&:hover': {
-              borderWidth: '1.5px',
+              borderColor: palette.border.strong,
               backgroundColor: palette.background.hover,
-            }
-          }
+            },
+          },
+          text: {
+            '&:hover': { backgroundColor: palette.background.hover },
+          },
         },
       },
 
+      MuiIconButton: {
+        styleOverrides: {
+          root: { borderRadius: 4 },
+        },
+      },
+
+      // Paper = structural surface defined by a hairline border, no float.
       MuiPaper: {
         styleOverrides: {
           root: {
             backgroundImage: 'none',
             border: `1px solid ${palette.border.subtle}`,
-            boxShadow: mode === 'dark' 
-              ? '0 4px 24px -4px rgba(0, 0, 0, 0.3)' 
-              : '0 4px 24px -4px rgba(15, 23, 42, 0.08)',
+            boxShadow: 'none',
           },
         },
       },
 
       MuiCard: {
+        defaultProps: { elevation: 0 },
         styleOverrides: {
           root: {
             background: palette.background.card,
             border: `1px solid ${palette.border.subtle}`,
-            borderRadius: 20,
-            boxShadow: mode === 'dark' 
-              ? '0 8px 32px -4px rgba(0, 0, 0, 0.3)' 
-              : '0 10px 40px -10px rgba(15, 23, 42, 0.08)',
-            transition: 'box-shadow 0.3s ease',
-            '&:hover': {
-              boxShadow: mode === 'dark'
-                ? '0 12px 48px -4px rgba(0, 0, 0, 0.4)'
-                : '0 12px 48px -10px rgba(15, 23, 42, 0.12)',
-            }
+            borderRadius: 6,
+            boxShadow: 'none',
+            transition: 'border-color 0.12s ease',
+            '&:hover': { borderColor: palette.border.medium },
           },
         },
       },
 
       MuiChip: {
         styleOverrides: {
-          root: { 
-            fontWeight: 600, 
-            fontSize: '0.75rem',
-            borderRadius: 8,
+          root: {
+            fontWeight: 500,
+            fontSize: '0.72rem',
+            height: 22,
+            borderRadius: 4,
           },
-          outlined: {
-            borderWidth: '1.5px',
-            borderColor: palette.border.medium,
-          }
+          outlined: { borderColor: palette.border.medium },
         },
       },
 
       MuiTextField: {
+        defaultProps: { size: 'small' },
         styleOverrides: {
           root: {
             '& .MuiOutlinedInput-root': {
-              borderRadius: 12,
-              backgroundColor: mode === 'dark' ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.8)',
-              transition: 'all 0.2s',
-              '& fieldset': { 
-                borderWidth: '1.5px',
-                borderColor: palette.border.medium 
-              },
-              '&:hover fieldset': { 
-                borderColor: palette.primary.light 
-              },
+              borderRadius: 4,
+              backgroundColor: palette.background.default,
+              transition: 'border-color 0.12s ease, box-shadow 0.12s ease',
+              '& fieldset': { borderColor: palette.border.medium },
+              '&:hover fieldset': { borderColor: palette.border.strong },
               '&.Mui-focused': {
-                backgroundColor: palette.background.card,
-                boxShadow: `0 0 0 4px ${alpha(palette.primary.main, 0.15)}`,
+                // Restrained 1px ring, not a 4px halo.
+                boxShadow: `0 0 0 1px ${palette.primary.main}`,
               },
               '&.Mui-focused fieldset': {
-                borderWidth: '1.5px',
-              }
+                borderColor: palette.primary.main,
+                borderWidth: '1px',
+              },
             },
           },
+        },
+      },
+
+      MuiOutlinedInput: {
+        styleOverrides: {
+          root: { borderRadius: 4 },
         },
       },
 
@@ -160,32 +184,42 @@ export const getAppTheme = (mode: PaletteMode) => {
         },
       },
 
+      MuiTooltip: {
+        styleOverrides: {
+          tooltip: {
+            backgroundColor: isDark ? '#2B2F36' : '#23262B',
+            fontSize: '0.72rem',
+            fontWeight: 500,
+            borderRadius: 4,
+            padding: '4px 8px',
+          },
+        },
+      },
+
       MuiListItemButton: {
         styleOverrides: {
           root: {
-            borderRadius: 12,
-            margin: '2px 12px',
-            padding: '8px 16px',
-            transition: 'all 0.2s',
+            borderRadius: 4,
+            margin: '1px 8px',
+            padding: '5px 10px',
+            transition: 'background-color 0.12s ease',
             position: 'relative',
-            '&:hover': { 
-              backgroundColor: palette.background.hover 
-            },
+            '&:hover': { backgroundColor: palette.background.hover },
             '&.Mui-selected': {
-              backgroundColor: alpha(palette.primary.main, mode === 'dark' ? 0.15 : 0.08),
+              backgroundColor: alpha(palette.primary.main, isDark ? 0.18 : 0.10),
               color: palette.primary.main,
-              '&:hover': { backgroundColor: alpha(palette.primary.main, mode === 'dark' ? 0.2 : 0.12) },
+              '&:hover': {
+                backgroundColor: alpha(palette.primary.main, isDark ? 0.24 : 0.14),
+              },
               '&::before': {
                 content: '""',
                 position: 'absolute',
-                left: -8, // Offset because of margin
-                top: '50%',
-                transform: 'translateY(-50%)',
-                height: '60%',
-                width: 4,
-                borderRadius: '0 4px 4px 0',
+                left: -8,
+                top: 0,
+                height: '100%',
+                width: 2,
                 backgroundColor: palette.primary.main,
-              }
+              },
             },
           },
         },

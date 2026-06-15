@@ -1,0 +1,9 @@
+# Development & CI dependencies (linting, type-checking, tests).
+# These are dev TOOLS only; runtime deps live in requirements.txt.
+# Install both with:  pip install -r requirements.txt -r requirements-dev.txt
+#                or:  pip install -e ".[dev]"   (pulls runtime deps too)
+
+pytest>=8.0
+pytest-asyncio>=0.23
+ruff>=0.6
+mypy>=1.11

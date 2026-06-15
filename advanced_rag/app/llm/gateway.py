@@ -18,6 +18,7 @@ Usage:
         print(chunk)
 """
 
+import time
 from typing import Optional, AsyncIterator
 
 from loguru import logger
@@ -229,8 +230,7 @@ class LLMGateway:
                 provider = self._providers[pref.provider]
                 self._metrics.record_request(pref.provider.value)
 
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 response = await provider.generate(
                     api_key=key_state.key,
@@ -241,9 +241,9 @@ class LLMGateway:
                     max_tokens=tokens,
                 )
 
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(pref.provider, key_state.key)
-                self._metrics.record_success(pref.provider.value, latency_ms)
+                self._metrics.record_success(pref.provider.value, latency_ms, self._usage_tokens(response))
                 if breaker:
                     breaker.record_success()
 
@@ -289,8 +289,7 @@ class LLMGateway:
                 provider = self._providers[provider_type]
                 self._metrics.record_request(provider_type.value)
 
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 response = await provider.generate(
                     api_key=api_key,
@@ -301,7 +300,7 @@ class LLMGateway:
                     max_tokens=tokens,
                 )
 
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
 
                 await self._key_pool.report_success(provider_type, api_key)
                 self._metrics.record_success(provider_type.value, latency_ms)
@@ -370,8 +369,6 @@ class LLMGateway:
         Returns:
             LLMResponse with content, provider, model, and usage.
         """
-        from app.llm.providers.base import LLMResponse as _LLMResponse
-
         max_retries = getattr(self.settings, "llm_max_retries_per_request", 5)
         temp = temperature if temperature is not None else self.settings.gemini_temperature
         tokens = max_tokens if max_tokens is not None else self.settings.gemini_max_tokens
@@ -394,17 +391,16 @@ class LLMGateway:
 
                 provider = self._providers[pref.provider]
                 self._metrics.record_request(pref.provider.value)
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 response = await provider.generate(
                     api_key=key_state.key, prompt=prompt, model=pref.model,
                     system_instruction=system_instruction,
                     temperature=temp, max_tokens=tokens,
                 )
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(pref.provider, key_state.key)
-                self._metrics.record_success(pref.provider.value, latency_ms)
+                self._metrics.record_success(pref.provider.value, latency_ms, self._usage_tokens(response))
                 if breaker:
                     breaker.record_success()
                 return response
@@ -428,15 +424,14 @@ class LLMGateway:
 
                 provider = self._providers[provider_type]
                 self._metrics.record_request(provider_type.value)
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 response = await provider.generate(
                     api_key=api_key, prompt=prompt, model=model,
                     system_instruction=system_instruction,
                     temperature=temp, max_tokens=tokens,
                 )
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(provider_type, api_key)
                 self._metrics.record_success(provider_type.value, latency_ms)
                 if breaker:
@@ -508,8 +503,7 @@ class LLMGateway:
                 provider = self._providers[pref.provider]
                 self._metrics.record_request(pref.provider.value)
 
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 logger.debug(
                     f"🌊 Streaming via {pref.provider.value} "
@@ -528,7 +522,7 @@ class LLMGateway:
                     yield chunk
 
                 # Stream completed successfully
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(pref.provider, key_state.key)
                 self._metrics.record_success(pref.provider.value, latency_ms)
                 if breaker:
@@ -575,8 +569,7 @@ class LLMGateway:
                 provider = self._providers[provider_type]
                 self._metrics.record_request(provider_type.value)
 
-                import time as _time
-                t0 = _time.perf_counter()
+                t0 = time.perf_counter()
 
                 logger.debug(
                     f"🌊 Streaming via {provider_type.value} "
@@ -594,7 +587,7 @@ class LLMGateway:
                     yield chunk
 
                 # Stream completed successfully
-                latency_ms = (_time.perf_counter() - t0) * 1000
+                latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(provider_type, api_key)
                 self._metrics.record_success(provider_type.value, latency_ms)
                 if breaker:
@@ -658,6 +651,17 @@ class LLMGateway:
     def get_metrics(self) -> dict:
         """Get performance metrics for all providers."""
         return self._metrics.get_metrics()
+
+    @staticmethod
+    def _usage_tokens(response) -> int:
+        """Extract total token usage from a provider response, if available."""
+        usage = getattr(response, "usage", None)
+        if isinstance(usage, dict):
+            total = usage.get("total_tokens")
+            if total:
+                return int(total)
+            return int(usage.get("prompt_tokens", 0)) + int(usage.get("completion_tokens", 0))
+        return 0
 
     @classmethod
     def get_instance(cls) -> "LLMGateway":

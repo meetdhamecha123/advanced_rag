@@ -262,6 +262,27 @@ async def _run_ingestion_pipeline(
     filename: str,
 ) -> None:
     """
+    Dispatch ingestion: hand off to the durable ARQ queue when Redis is
+    configured, otherwise run inline (original behaviour). All existing call
+    sites (upload, batch, startup recovery) get durability with no change.
+    """
+    try:
+        from app.workers.queue import enqueue_ingestion
+        if await enqueue_ingestion(document_id, file_path, mime_type, filename):
+            logger.info(f"📨 Queued ingestion via ARQ: {filename} [{document_id[:8]}]")
+            return
+    except Exception as e:
+        logger.debug(f"ARQ enqueue unavailable ({e}); running inline")
+    await _run_ingestion_pipeline_inline(document_id, file_path, mime_type, filename)
+
+
+async def _run_ingestion_pipeline_inline(
+    document_id: str,
+    file_path: str,
+    mime_type: str,
+    filename: str,
+) -> None:
+    """
     True async background task — runs the full ingestion pipeline.
 
     Runs on the asyncio event loop independently of any HTTP request.

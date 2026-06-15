@@ -20,6 +20,22 @@ from typing import Optional
 from loguru import logger
 
 
+# Approximate blended price per 1M tokens (USD). These are rough public-list
+# estimates for budgeting/visibility, NOT billing-accurate — tune per contract.
+_PRICE_PER_1M_USD: dict[str, float] = {
+    "gemini": 0.30,
+    "groq": 0.20,
+    "openrouter": 0.00,   # free-tier models by default
+    "nvidia": 0.00,
+    "bedrock": 2.00,
+}
+
+
+def estimate_cost_usd(provider: str, tokens: int) -> float:
+    """Rough cost estimate for a provider given total tokens used."""
+    return (tokens / 1_000_000) * _PRICE_PER_1M_USD.get(provider, 0.0)
+
+
 @dataclass
 class LatencyWindow:
     """Sliding window of latency samples for percentile calculation."""
@@ -102,6 +118,7 @@ class ProviderMetrics:
             "error_rate": round(self.error_rate * 100, 1),
             "circuit_breaker_trips": self.circuit_breaker_trips,
             "total_tokens_used": self.total_tokens_used,
+            "estimated_cost_usd": round(estimate_cost_usd(self.provider_name, self.total_tokens_used), 4),
             "latency": self.latency.to_dict(),
             "uptime_seconds": round(self.uptime_seconds, 0),
         }
@@ -173,6 +190,11 @@ class MetricsCollector:
         total_success = sum(m.successful_requests for m in self._providers.values())
         total_failures = sum(m.failed_requests for m in self._providers.values())
         total_rate_limits = sum(m.rate_limit_hits for m in self._providers.values())
+        total_tokens = sum(m.total_tokens_used for m in self._providers.values())
+        total_cost = sum(
+            estimate_cost_usd(name, m.total_tokens_used)
+            for name, m in self._providers.items()
+        )
 
         return {
             "uptime_seconds": round(time.time() - self._global_start, 0),
@@ -180,6 +202,8 @@ class MetricsCollector:
             "total_successful": total_success,
             "total_failed": total_failures,
             "total_rate_limits": total_rate_limits,
+            "total_tokens_used": total_tokens,
+            "total_estimated_cost_usd": round(total_cost, 4),
             "global_success_rate": round(
                 (total_success / total_requests * 100) if total_requests > 0 else 100, 1
             ),
