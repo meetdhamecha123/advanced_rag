@@ -1,0 +1,34 @@
+# --- Core NL2SQL engine ---
+langgraph>=0.2.0
+langchain-aws>=0.2.0
+boto3>=1.34.0
+sqlalchemy>=2.0.0
+sqlparse>=0.5.0
+
+# --- Web app (FastAPI + SSE) ---
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9      # required by FastAPI for file uploads
+python-dotenv>=1.0.0
+
+# --- CLI ---
+rich>=13.0.0
+
+# --- MCP server ---
+fastmcp>=2.0.0
+
+# --- Tests ---
+pytest>=8.0.0
+
+# --- Optional DB drivers (install the ones you actually connect to) ---
+PyMySQL>=1.1.0            # MySQL / MariaDB
+psycopg2-binary>=2.9.0   # PostgreSQL
+pyodbc>=5.0.0            # Microsoft SQL Server
+
+# Add to requirements.txt
+slowapi>=0.1.0          # Rate limiting
+pyjwt>=2.8.0            # Authentication
+redis>=5.0.0            # Session store (production)
+chromadb>=0.5.0          # RAG vector store (Phase 3)
+openpyxl>=3.1.0          # Excel export
+cryptography>=42.0.0     # Encrypt saved connection URLs at rest

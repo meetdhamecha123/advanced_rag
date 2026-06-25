@@ -30,6 +30,22 @@ export interface SafetyAnalysisData {
   is_safe: boolean;
 }
 
+// F4 — dynamic chart recommendation spec streamed from the backend.
+export type ChartType =
+  | 'bar' | 'line' | 'area' | 'pie' | 'doughnut'
+  | 'scatter' | 'histogram' | 'kpi' | 'table' | 'none';
+
+export interface ChartSpec {
+  type: ChartType;
+  x: string | null;
+  y: string[];
+  series: string | null;
+  title: string;
+  reason: string;
+  options: ChartType[];
+  hide_table: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -48,6 +64,8 @@ export interface ChatMessage {
   timestamp: number;
   loading?: boolean;
   error?: string;
+  // F4 — dynamic visualization spec for the result (rendered as a chart/table toggle).
+  chart?: ChartSpec;
   // Intent & Confirmation workflow
   intent?: IntentData;
   safety_analysis?: SafetyAnalysisData;
@@ -75,6 +93,7 @@ interface DatabaseStore {
   // ── Schema ───────────────────────────────────────────────────────────────
   schemas: Record<string, SchemaResponse>;
   setSchema: (connId: string, schema: SchemaResponse) => void;
+  clearSchemas: () => void;
 
   // ── Active Table ─────────────────────────────────────────────────────────
   activeTable: string | null;
@@ -142,6 +161,7 @@ export const useDatabaseStore = create<DatabaseStore>((set) => ({
 
   schemas: {},
   setSchema: (connId, schema) => set((s) => ({ schemas: { ...s.schemas, [connId]: schema } })),
+  clearSchemas: () => set({ schemas: {} }),
 
   activeTable: null,
   setActiveTable: (table) => set({ activeTable: table, tableData: null }),

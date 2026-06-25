@@ -1,5 +1,7 @@
+import asyncio
 import json
 import shutil
+from contextlib import suppress
 from pathlib import Path
 from typing import Optional
 
@@ -21,8 +23,51 @@ from app.api.v1.schemas.database import (
 router = APIRouter(prefix="/db", tags=["Database"])
 settings = get_settings()
 
+# Emit an SSE keep-alive comment after this many seconds of agent silence so the
+# dev proxy / browser never drops a long-running stream during slow LLM calls.
+_SSE_HEARTBEAT_SECONDS = 15
+
+
+def _json_default(o):
+    """Fallback serializer for values json.dumps can't handle natively.
+
+    DuckDB/MySQL/Postgres rows can contain datetime, date, time, timedelta,
+    Decimal, bytes, UUID, etc. Without this, SSE streaming dies with
+    "Object of type datetime is not JSON serializable". Handles every common
+    DB scalar so any table streams cleanly regardless of column types.
+    """
+    import datetime as _dt
+    from decimal import Decimal
+    import uuid as _uuid
+
+    if isinstance(o, (_dt.datetime, _dt.date, _dt.time)):
+        return o.isoformat()
+    if isinstance(o, _dt.timedelta):
+        return o.total_seconds()
+    if isinstance(o, Decimal):
+        return float(o)
+    if isinstance(o, (bytes, bytearray, memoryview)):
+        try:
+            return bytes(o).decode("utf-8", errors="replace")
+        except Exception:
+            return str(o)
+    if isinstance(o, _uuid.UUID):
+        return str(o)
+    if isinstance(o, set):
+        return list(o)
+    if hasattr(o, "item"):  # numpy scalar (np.int64, np.float64, ...)
+        try:
+            return o.item()
+        except Exception:
+            pass
+    return str(o)
+
 _db_storage_dir = str(Path(settings.upload_dir).parent / "db_connections")
-_encryption_key = getattr(settings, "db_encryption_key", None) or None
+# Reuse the persistent OAuth key when DB_ENCRYPTION_KEY is unset (matches the
+# fallback used everywhere else). Without a persistent key, CredentialEncryptor
+# generates an ephemeral key on every restart and stored DB passwords become
+# undecryptable → schema/query 500s. DB key wins if explicitly set.
+_encryption_key = settings.db_encryption_key or settings.oauth_encryption_key or None
 _conn_manager = ConnectionManager(storage_dir=_db_storage_dir, encryption_key=_encryption_key)
 
 
@@ -162,6 +207,7 @@ async def upload_database_file(file: UploadFile = File(...), name: Optional[str]
         shutil.copyfileobj(file.file, f)
 
     display_name = name or Path(file.filename).stem
+    config = None
     try:
         config = await _conn_manager.create_connection(name=display_name,
                                                         connector_type=connector_type,
@@ -175,7 +221,15 @@ async def upload_database_file(file: UploadFile = File(...), name: Optional[str]
             message=f"'{file.filename}' uploaded successfully",
         )
     except Exception as e:
-        if file_path.exists(): file_path.unlink()
+        # Roll back both artifacts: don't leave a saved connection pointing at a
+        # file we're about to delete (that orphan later 500s with "unable to open
+        # database file"), and don't leave the upload on disk.
+        if config is not None:
+            with suppress(Exception):
+                await _conn_manager.delete_connection(config.id)
+        if file_path.exists():
+            with suppress(Exception):
+                file_path.unlink()
         logger.error(f"Upload error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -185,6 +239,7 @@ async def upload_database_file(file: UploadFile = File(...), name: Optional[str]
 class NLQueryRequest(BaseModel):
     question: str
     connection_ids: list[str]
+    session_id: Optional[str] = None   # conversation-memory key for follow-ups
 
 
 @router.post("/nl-query/stream")
@@ -202,15 +257,53 @@ async def nl_query_stream(request: NLQueryRequest):
     agent = DBAgent(conn_manager=_conn_manager)
 
     async def event_stream():
+        # The agent can spend tens of seconds inside a single slow LLM call
+        # between events (multi-step reads on a slow model). A silent SSE stream
+        # gets dropped by the dev proxy / browser → the client sees "network
+        # error" while the backend keeps working. A producer task drains the
+        # agent into a queue; the reader emits a keep-alive comment whenever the
+        # agent goes quiet, so the connection never idles out.
+        #
+        # We drain via a queue rather than `wait_for(agen.__anext__())` because
+        # cancelling __anext__ on a timeout would corrupt the async generator.
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def producer():
+            try:
+                async for event in agent.run_stream(
+                    question=request.question,
+                    connection_ids=request.connection_ids,
+                    session_id=request.session_id,
+                ):
+                    await queue.put(("event", event))
+            except Exception as e:
+                logger.error(f"NL query stream error: {e}")
+                await queue.put(("error", str(e)))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(producer())
         try:
-            async for event in agent.run_stream(
-                question=request.question,
-                connection_ids=request.connection_ids,
-            ):
-                yield f"data: {json.dumps(event)}\n\n"
-        except Exception as e:
-            logger.error(f"NL query stream error: {e}")
-            yield f"data: {json.dumps({'type': 'error', 'data': str(e)})}\n\n"
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    # SSE comment line — ignored by the client parser, but it
+                    # keeps the TCP connection alive through the proxy/browser.
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'data': payload}, default=_json_default)}\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=_json_default)}\n\n"
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     return StreamingResponse(
         event_stream(),
@@ -236,6 +329,7 @@ async def nl_query(request: NLQueryRequest):
     state = await agent.run(
         question=request.question,
         connection_ids=request.connection_ids,
+        session_id=request.session_id,
     )
 
     if state.error:
@@ -283,23 +377,34 @@ async def confirm_nl_query(request: ConfirmationRequest):
             answer="Operation cancelled.",
         )
 
-    pending = get_pending(request.confirmation_id)
-    if not pending:
-        return ConfirmationResponse(
-            success=False,
-            confirmation_id=request.confirmation_id,
-            action=request.action,
-            error="Confirmation expired or not found. Please regenerate the query.",
-        )
-
     agent = DBAgent(conn_manager=_conn_manager)
+    pending = get_pending(request.confirmation_id)
 
     try:
-        edited_sql = request.edited_sql if request.action == "edit" else None
-        state = await agent.execute_confirmed(
-            confirmation_id=request.confirmation_id,
-            edited_sql=edited_sql,
-        )
+        if pending:
+            # Normal path: server-side pending state is still available.
+            edited_sql = request.edited_sql if request.action == "edit" else None
+            state = await agent.execute_confirmed(
+                confirmation_id=request.confirmation_id,
+                edited_sql=edited_sql,
+            )
+        else:
+            # Resilient fallback: the in-memory pending was lost (reload / TTL /
+            # other worker). The user already confirmed in the UI, so execute the
+            # SQL they echoed back. It's re-validated server-side before running.
+            sql = request.edited_sql if request.action == "edit" else request.sql
+            if not sql or not request.connection_ids:
+                return ConfirmationResponse(
+                    success=False,
+                    confirmation_id=request.confirmation_id,
+                    action=request.action,
+                    error="Confirmation expired or not found. Please regenerate the query.",
+                )
+            state = await agent.execute_direct(
+                sql=sql,
+                connection_ids=request.connection_ids,
+                session_id=request.session_id,
+            )
 
         if state.error:
             return ConfirmationResponse(
@@ -336,3 +441,23 @@ async def confirm_nl_query(request: ConfirmationRequest):
             action=request.action,
             error=str(e),
         )
+
+
+# ── Query History (F2) ────────────────────────────────────────────────────────
+
+
+@router.get("/history")
+async def get_query_history(
+    connection_id: str = Query(..., description="Owning connection to scope history to"),
+    limit: int = Query(50, ge=1, le=500),
+):
+    """Recent persisted query turns for a connection (newest first).
+
+    The heavy `result_rows` snapshot is omitted from the list payload — it's only
+    read on demand by the export endpoint (F3)."""
+    from app.database_comm import metadata_store
+
+    rows = await metadata_store.get_history(connection_id, limit)
+    for r in rows:
+        r.pop("result_rows", None)
+    return {"history": rows, "total": len(rows)}

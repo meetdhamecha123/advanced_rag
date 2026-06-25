@@ -26,16 +26,29 @@ class BedrockProvider(LLMProvider):
     provider_type = ProviderType.BEDROCK
 
     def _get_client(self):
-        """Create a Bedrock Runtime client using boto3."""
+        """Create a Bedrock Runtime client using boto3.
+
+        An explicit botocore Config bounds how long a call can stall: without
+        connect/read timeouts boto3 waits up to its (very long) defaults and
+        retries, so a slow or unreachable model hangs the request indefinitely.
+        Fail fast instead, so the gateway can fail over to another provider.
+        """
         import boto3
+        from botocore.config import Config
         from app.config.settings import get_settings
 
         settings = get_settings()
+        cfg = Config(
+            connect_timeout=10,
+            read_timeout=getattr(settings, "llm_request_timeout_seconds", 90),
+            retries={"max_attempts": 2, "mode": "standard"},
+        )
         return boto3.client(
             "bedrock-runtime",
             region_name=settings.aws_default_region,
             aws_access_key_id=settings.aws_access_key_id,
             aws_secret_access_key=settings.aws_secret_access_key,
+            config=cfg,
         )
 
     async def generate(
@@ -59,7 +72,7 @@ class BedrockProvider(LLMProvider):
             "messages": messages,
             "inferenceConfig": {
                 "temperature": temperature,
-                "maxTokens": max_tokens,
+                "maxTokens": self._effective_max_tokens(max_tokens),
             },
         }
 
@@ -73,7 +86,9 @@ class BedrockProvider(LLMProvider):
                 None, lambda: client.converse(**kwargs)
             )
 
-            # Extract content from response
+            # Extract content from response. Reasoning models (e.g. gpt-oss) also
+            # emit a "reasoningContent" block — we deliberately keep only the
+            # final "text" answer, not the chain-of-thought.
             output = response.get("output", {})
             message = output.get("message", {})
             content_blocks = message.get("content", [])
@@ -84,7 +99,14 @@ class BedrockProvider(LLMProvider):
                     text += block["text"]
 
             if not text:
-                raise LLMError(message="Bedrock returned empty response")
+                stop = response.get("stopReason", "")
+                raise LLMError(
+                    message=(
+                        "Bedrock returned no text — the model spent its whole token "
+                        "budget on reasoning before answering. Increase maxTokens."
+                        if stop == "max_tokens" else "Bedrock returned empty response"
+                    )
+                )
 
             # Extract token usage
             usage_data = response.get("usage", {})
@@ -133,7 +155,7 @@ class BedrockProvider(LLMProvider):
             "messages": messages,
             "inferenceConfig": {
                 "temperature": temperature,
-                "maxTokens": max_tokens,
+                "maxTokens": self._effective_max_tokens(max_tokens),
             },
         }
 
@@ -172,6 +194,18 @@ class BedrockProvider(LLMProvider):
         except Exception as e:
             logger.error(f"Bedrock streaming failed: {e}")
             self._handle_error(e)
+
+    # Reasoning models (gpt-oss-120b, etc.) burn output tokens on a hidden
+    # reasoning pass before the final answer. Too small a budget → only reasoning
+    # is produced and the text answer is empty (Bedrock then returns no text and
+    # we raise). Enforce a generous floor so every call has room to reason AND
+    # answer. Harmless for non-reasoning models (they stop early at end_turn and
+    # aren't billed for unused tokens).
+    _MIN_MAX_TOKENS = 4096
+
+    @classmethod
+    def _effective_max_tokens(cls, max_tokens: Optional[int]) -> int:
+        return max(int(max_tokens or 0), cls._MIN_MAX_TOKENS)
 
     def validate_key(self, api_key: str) -> bool:
         """Bedrock uses IAM credentials, not API keys. Always returns True."""

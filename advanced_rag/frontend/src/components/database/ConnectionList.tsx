@@ -60,6 +60,18 @@ function ConnectionNode({ conn }: { conn: { id: string; name: string; connector_
     }
   };
 
+  /** Re-fetch schema from the live DB (fresh row counts). */
+  const handleRefreshSchema = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      const s = await databaseApi.getSchema(conn.id);
+      setSchema(conn.id, s);
+      enqueueSnackbar('Schema refreshed', { variant: 'success' });
+    } catch (err: unknown) {
+      enqueueSnackbar(`Refresh failed: ${(err as Error).message}`, { variant: 'error' });
+    }
+  };
+
   return (
     <Box>
       {/* Connection Row */}
@@ -142,20 +154,32 @@ function ConnectionNode({ conn }: { conn: { id: string; name: string; connector_
 
         {/* Delete — appears on hover */}
         {hovered && (
-          <Tooltip title="Remove connection" arrow placement="right">
-            <IconButton
-              size="small"
-              onClick={(e) => { e.stopPropagation(); deleteMut.mutate(conn.id); }}
-              disabled={deleteMut.isPending}
-              aria-label="Delete connection"
-              sx={{ p: 0.3, color: 'text.disabled', '&:hover': { color: 'error.main' }, flexShrink: 0 }}
-            >
-              {deleteMut.isPending
-                ? <CircularProgress size={10} />
-                : <Trash2 size={12} />
-              }
-            </IconButton>
-          </Tooltip>
+          <Box sx={{ display: 'flex', gap: 0.25 }}>
+            <Tooltip title="Refresh schema" arrow placement="top">
+              <IconButton
+                size="small"
+                onClick={handleRefreshSchema}
+                aria-label="Refresh schema"
+                sx={{ p: 0.3, color: 'text.disabled', '&:hover': { color: 'primary.main' }, flexShrink: 0 }}
+              >
+                <RotateCcw size={11} />
+              </IconButton>
+            </Tooltip>
+            <Tooltip title="Remove connection" arrow placement="right">
+              <IconButton
+                size="small"
+                onClick={(e) => { e.stopPropagation(); deleteMut.mutate(conn.id); }}
+                disabled={deleteMut.isPending}
+                aria-label="Delete connection"
+                sx={{ p: 0.3, color: 'text.disabled', '&:hover': { color: 'error.main' }, flexShrink: 0 }}
+              >
+                {deleteMut.isPending
+                  ? <CircularProgress size={10} />
+                  : <Trash2 size={12} />
+                }
+              </IconButton>
+            </Tooltip>
+          </Box>
         )}
       </Box>
 
@@ -234,7 +258,7 @@ function ConnectionNode({ conn }: { conn: { id: string; name: string; connector_
 export default function ConnectionList() {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
-  const { setConnectionDialogOpen, selectedConnectionIds, deselectAllConnections } = useDatabaseStore();
+  const { setConnectionDialogOpen, selectedConnectionIds, deselectAllConnections, clearSchemas } = useDatabaseStore();
 
   const { data, isLoading, refetch, isFetching } = useQuery({
     queryKey: ['db-connections'],
@@ -287,7 +311,7 @@ export default function ConnectionList() {
         <Tooltip title="Refresh" arrow>
           <IconButton
             size="small"
-            onClick={() => refetch()}
+            onClick={() => { clearSchemas(); refetch(); }}
             aria-label="Refresh connections"
             sx={{
               p: 0.4, color: 'text.disabled',

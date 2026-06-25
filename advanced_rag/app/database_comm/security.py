@@ -6,6 +6,7 @@ Expanded from the original read-only sanitizer to support:
   - DuckDB-specific dangerous pattern blocking (COPY, LOAD, PRAGMA)
   - Risk assessment and impact analysis for DML/DDL operations
   - Safety rules for destructive operations (DELETE/UPDATE without WHERE)
+  - Deterministic SQL classification via sqlparse (F6)
 """
 
 import re
@@ -14,6 +15,14 @@ from typing import Optional
 from dataclasses import dataclass, field
 from cryptography.fernet import Fernet
 from loguru import logger
+
+try:
+    import sqlparse
+    from sqlparse.sql import Statement as _SqlparseStatement
+    _HAS_SQLPARSE = True
+except ImportError:
+    _HAS_SQLPARSE = False
+    _SqlparseStatement = None
 
 
 # ── Credential Encryption ─────────────────────────────────────────────────────
@@ -32,6 +41,92 @@ class CredentialEncryptor:
 
     def decrypt(self, ciphertext: str) -> str:
         return self._fernet.decrypt(ciphertext.encode()).decode()
+
+
+# ── Deterministic SQL Classification (F6) ─────────────────────────────────────
+# Ported from Test_db_comm/engine.py — uses sqlparse to classify the *generated*
+# SQL (not the NL question) so the LLM can never smuggle a write behind a read.
+
+_DQL_KEYWORDS = {"SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "VALUES", "TABLE", "PRAGMA"}
+_DML_KEYWORDS = {"INSERT", "UPDATE", "DELETE", "REPLACE", "MERGE", "LOAD", "CALL",
+                 "EXEC", "EXECUTE", "COPY", "UPSERT"}
+_DDL_KEYWORDS = {"CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME", "VACUUM", "ANALYZE", "REINDEX", "COMMENT"}
+_DCL_KEYWORDS = {"GRANT", "REVOKE", "DENY"}
+_TCL_KEYWORDS = {"COMMIT", "ROLLBACK", "SAVEPOINT", "START", "BEGIN", "SET", "USE"}
+
+
+def _first_keyword(stmt) -> str:
+    """Extract the first meaningful keyword from a sqlparse Statement."""
+    if not _HAS_SQLPARSE:
+        return ""
+    for token in stmt.tokens:
+        if token.is_whitespace:
+            continue
+        if token.ttype in (sqlparse.tokens.Keyword, sqlparse.tokens.Keyword.DDL,
+                           sqlparse.tokens.Keyword.DML, sqlparse.tokens.Keyword.CTE):
+            return token.value.upper()
+        # sqlparse sometimes wraps the leading word differently
+        val = str(token).strip().split()[0].upper() if str(token).strip() else ""
+        if val:
+            return val
+    return ""
+
+
+def classify_sql(sql: str) -> str:
+    """
+    Deterministically classify a single SQL statement using sqlparse.
+
+    Returns one of: 'DQL', 'DML', 'DDL', 'DCL', 'TCL', 'UNKNOWN', 'EMPTY', 'MULTI'.
+
+    'MULTI' is returned when more than one executable statement is present; we treat
+    that as unsafe-by-default so the LLM cannot smuggle a write behind a read.
+    """
+    if not sql or not sql.strip():
+        return "EMPTY"
+
+    if not _HAS_SQLPARSE:
+        # Fallback: regex-based classification when sqlparse is unavailable
+        upper = sql.strip().upper()
+        first_word = upper.split()[0] if upper.split() else ""
+        if first_word in _DQL_KEYWORDS:
+            return "DQL"
+        if first_word in _DML_KEYWORDS:
+            return "DML"
+        if first_word in _DDL_KEYWORDS:
+            return "DDL"
+        if first_word in _DCL_KEYWORDS:
+            return "DCL"
+        if first_word in _TCL_KEYWORDS:
+            return "TCL"
+        return "UNKNOWN"
+
+    statements = [s for s in sqlparse.parse(sql) if str(s).strip().rstrip(";").strip()]
+    if len(statements) > 1:
+        return "MULTI"
+    if not statements:
+        return "EMPTY"
+
+    stmt = statements[0]
+    first_kw = _first_keyword(stmt)
+
+    # CTE special case: WITH ... SELECT is read-only; WITH ... DELETE/UPDATE is a write.
+    if first_kw == "WITH":
+        body = str(stmt).upper()
+        if any(re.search(rf"\)\s*{w}\b", body) for w in ("INSERT", "UPDATE", "DELETE")):
+            return "DML"
+        return "DQL"
+
+    if first_kw in _DQL_KEYWORDS:
+        return "DQL"
+    if first_kw in _DML_KEYWORDS:
+        return "DML"
+    if first_kw in _DDL_KEYWORDS:
+        return "DDL"
+    if first_kw in _DCL_KEYWORDS:
+        return "DCL"
+    if first_kw in _TCL_KEYWORDS:
+        return "TCL"
+    return "UNKNOWN"
 
 
 # ── Pattern Definitions ───────────────────────────────────────────────────────
@@ -146,11 +241,32 @@ class QuerySanitizer:
         # ── Always blocked: DuckDB-specific dangerous operations ──────────
         QuerySanitizer._check_dangerous_patterns(sql)
 
-        # ── Mode-specific checks ─────────────────────────────────────────
-        if read_only and not QuerySanitizer.is_read_only(sql):
+        # ── Deterministic SQL classification (F6) ─────────────────────────
+        sql_class = classify_sql(sql)
+        if sql_class == "MULTI":
             raise ValueError(
-                "Write operations blocked in read-only mode."
+                "Multiple SQL statements detected. Submit one statement at a time. "
+                "This prevents write operations from being smuggled behind a read."
             )
+        if sql_class == "EMPTY":
+            raise ValueError("Empty SQL statement.")
+        if sql_class == "UNKNOWN":
+            raise ValueError(
+                "Unrecognized SQL statement type. The query could not be classified "
+                "as a known safe operation."
+            )
+
+        # ── Mode-specific checks ─────────────────────────────────────────
+        if read_only:
+            if sql_class not in ("DQL",):
+                raise ValueError(
+                    f"Write operation ({sql_class}) blocked in read-only mode. "
+                    f"Only SELECT/read queries are allowed."
+                )
+            if not QuerySanitizer.is_read_only(sql):
+                raise ValueError(
+                    "Write operations blocked in read-only mode."
+                )
 
         if not read_only:
             # Even in write mode, apply safety checks

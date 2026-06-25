@@ -1,0 +1,4 @@
+storage/metadata.db-shm
+storage/metadata.db-wal
+storage/db_connections/uploads/
+__pycache__/

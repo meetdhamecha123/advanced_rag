@@ -44,6 +44,12 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("🗄️  SQLite database OK")
 
+    # Initialize DB Comm Metadata Store
+    import asyncio
+    from app.database_comm.metadata_store import init_db as init_metadata_db
+    await asyncio.to_thread(init_metadata_db)
+    logger.info("🗄️  Metadata store OK")
+
     # Initialize Qdrant collection (create if needed)
     try:
         from app.vectorstore.qdrant_manager import QdrantManager

@@ -18,6 +18,7 @@ Usage:
         print(chunk)
 """
 
+import asyncio
 import time
 from typing import Optional, AsyncIterator
 
@@ -64,6 +65,11 @@ class LLMGateway:
         self._initialized = True
 
         self.settings = get_settings()
+
+        # Hard per-call timeout (seconds). A provider that stalls past this is
+        # cancelled and treated as a failure, so the gateway fails over to the
+        # next key/provider instead of hanging the request forever.
+        self._request_timeout = getattr(self.settings, "llm_request_timeout_seconds", 90)
 
         # Initialize providers
         self._providers: dict[ProviderType, LLMProvider] = {
@@ -232,13 +238,16 @@ class LLMGateway:
 
                 t0 = time.perf_counter()
 
-                response = await provider.generate(
-                    api_key=key_state.key,
-                    prompt=prompt,
-                    model=pref.model,
-                    system_instruction=system_instruction,
-                    temperature=temp,
-                    max_tokens=tokens,
+                response = await asyncio.wait_for(
+                    provider.generate(
+                        api_key=key_state.key,
+                        prompt=prompt,
+                        model=pref.model,
+                        system_instruction=system_instruction,
+                        temperature=temp,
+                        max_tokens=tokens,
+                    ),
+                    timeout=self._request_timeout,
                 )
 
                 latency_ms = (time.perf_counter() - t0) * 1000
@@ -291,13 +300,16 @@ class LLMGateway:
 
                 t0 = time.perf_counter()
 
-                response = await provider.generate(
-                    api_key=api_key,
-                    prompt=prompt,
-                    model=model,
-                    system_instruction=system_instruction,
-                    temperature=temp,
-                    max_tokens=tokens,
+                response = await asyncio.wait_for(
+                    provider.generate(
+                        api_key=api_key,
+                        prompt=prompt,
+                        model=model,
+                        system_instruction=system_instruction,
+                        temperature=temp,
+                        max_tokens=tokens,
+                    ),
+                    timeout=self._request_timeout,
                 )
 
                 latency_ms = (time.perf_counter() - t0) * 1000
@@ -393,10 +405,13 @@ class LLMGateway:
                 self._metrics.record_request(pref.provider.value)
                 t0 = time.perf_counter()
 
-                response = await provider.generate(
-                    api_key=key_state.key, prompt=prompt, model=pref.model,
-                    system_instruction=system_instruction,
-                    temperature=temp, max_tokens=tokens,
+                response = await asyncio.wait_for(
+                    provider.generate(
+                        api_key=key_state.key, prompt=prompt, model=pref.model,
+                        system_instruction=system_instruction,
+                        temperature=temp, max_tokens=tokens,
+                    ),
+                    timeout=self._request_timeout,
                 )
                 latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(pref.provider, key_state.key)
@@ -426,10 +441,13 @@ class LLMGateway:
                 self._metrics.record_request(provider_type.value)
                 t0 = time.perf_counter()
 
-                response = await provider.generate(
-                    api_key=api_key, prompt=prompt, model=model,
-                    system_instruction=system_instruction,
-                    temperature=temp, max_tokens=tokens,
+                response = await asyncio.wait_for(
+                    provider.generate(
+                        api_key=api_key, prompt=prompt, model=model,
+                        system_instruction=system_instruction,
+                        temperature=temp, max_tokens=tokens,
+                    ),
+                    timeout=self._request_timeout,
                 )
                 latency_ms = (time.perf_counter() - t0) * 1000
                 await self._key_pool.report_success(provider_type, api_key)

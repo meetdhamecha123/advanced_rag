@@ -39,27 +39,21 @@ class ModelPreference:
 # ── Task → Model Preferences ─────────────────────────────────────────────────
 # Each task has a ranked list. The Gateway tries them in order.
 # If all are unavailable, it falls back to normal round-robin.
+#
+# SINGLE GLOBAL MODEL: all task types are intentionally left empty so every LLM
+# call falls through to the gateway's round-robin path, which uses the provider
+# from LLM_PROVIDER_PRIORITY and that provider's configured model (for Bedrock,
+# BEDROCK_MODEL_ID). This makes ".env" the single source of truth for the model
+# used across SQL generation, classification, summarization, and general chat —
+# change BEDROCK_MODEL_ID and every operation follows. To pin a specific model
+# per task again, add ModelPreference entries below.
 
 TASK_PREFERENCES: dict[TaskType, list[ModelPreference]] = {
-    TaskType.CLASSIFY: [
-        # Nova Micro — fastest + cheapest for classification tasks
-        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-micro-v1:0"),
-    ],
-    TaskType.SYNTHESIZE: [
-        # Nova Pro — best quality for answer generation and summarization
-        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
-    ],
-    TaskType.CODE: [
-        # Nova Pro — strongest reasoning for SQL and code generation
-        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
-    ],
-    TaskType.REASON: [
-        # Nova Pro — best for multi-hop reasoning and validation
-        ModelPreference(ProviderType.BEDROCK, "apac.amazon.nova-pro-v1:0"),
-    ],
-    TaskType.GENERAL: [
-        # No explicit preference → Gateway uses round-robin (hits Bedrock Nova Pro)
-    ],
+    TaskType.CLASSIFY: [],
+    TaskType.SYNTHESIZE: [],
+    TaskType.CODE: [],
+    TaskType.REASON: [],
+    TaskType.GENERAL: [],
 }
 
 

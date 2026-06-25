@@ -138,6 +138,7 @@ export default function DataGrid() {
   const {
     activeConnectionId, activeTable, schemas,
     tableData, setTableData, tableLoading, setTableLoading,
+    setSchema,
   } = useDatabaseStore();
 
   const [page, setPage] = useState(1);
@@ -147,7 +148,7 @@ export default function DataGrid() {
   const schema = activeConnectionId ? schemas[activeConnectionId] : null;
   const tableSchema = schema?.tables.find((t) => t.name === activeTable);
 
-  const loadData = useCallback(async (p = 1, sc?: string, sd?: string) => {
+  const loadData = useCallback(async (p = 1, sc?: string, sd?: string, refreshSchema = false) => {
     if (!activeConnectionId || !activeTable) return;
     setTableLoading(true);
     try {
@@ -155,12 +156,16 @@ export default function DataGrid() {
         page: p, page_size: PAGE_SIZE, sort_column: sc, sort_order: sd,
       });
       setTableData(result);
+      // Optionally refresh schema (sidebar row counts) alongside data
+      if (refreshSchema) {
+        databaseApi.getSchema(activeConnectionId).then((s) => setSchema(activeConnectionId, s)).catch(() => {});
+      }
     } catch {
       setTableData(null);
     } finally {
       setTableLoading(false);
     }
-  }, [activeConnectionId, activeTable, setTableData, setTableLoading]);
+  }, [activeConnectionId, activeTable, setTableData, setTableLoading, setSchema]);
 
   useEffect(() => {
     if (activeTable) { setPage(1); setSortCol(undefined); loadData(1); }
@@ -241,7 +246,7 @@ export default function DataGrid() {
 
         <Tooltip title="Refresh" arrow>
           <IconButton
-            size="small" onClick={() => loadData(page, sortCol, sortDir)}
+            size="small" onClick={() => loadData(page, sortCol, sortDir, true)}
             aria-label="Refresh table data"
             sx={{ p: 0.5, color: 'text.disabled', '&:hover': { color: 'text.primary' } }}
           >

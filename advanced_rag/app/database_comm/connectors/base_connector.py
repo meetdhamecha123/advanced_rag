@@ -94,3 +94,8 @@ class BaseConnector(ABC):
             f"{self.__class__.__name__} does not support write operations"
         )
 
+    def get_attach_spec(self) -> Optional[dict]:
+        """Return info to attach this source into a shared (federated) DuckDB
+        session for cross-database joins, or None if not federatable."""
+        return None
+

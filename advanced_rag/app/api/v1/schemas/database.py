@@ -96,6 +96,12 @@ class ConfirmationRequest(BaseModel):
     confirmation_id: str
     action: str = Field(..., pattern=r"^(execute|cancel|edit)$")
     edited_sql: Optional[str] = None
+    # Resilience: the client echoes back the SQL + connection so the operation
+    # still executes if the in-memory pending state was lost (server reload,
+    # TTL expiry, or a different worker). The SQL is re-validated server-side.
+    sql: Optional[str] = None
+    connection_ids: Optional[list[str]] = None
+    session_id: Optional[str] = None
 
 
 class IntentResponse(BaseModel):

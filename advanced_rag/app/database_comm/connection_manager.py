@@ -116,6 +116,9 @@ class ConnectionManager:
         elif ct in ("csv", "excel", "parquet", "json"):
             from app.database_comm.connectors.csv_connector import CSVConnector
             return CSVConnector()
+        elif ct in ("mysql", "mariadb"):
+            from app.database_comm.connectors.mysql_connector import MySQLConnector
+            return MySQLConnector()
         else:
             raise ValueError(f"Unsupported connector: {ct}")
 
@@ -162,6 +165,25 @@ class ConnectionManager:
         """Execute a write (DML/DDL) operation via the connector."""
         connector = await self.get_connector(conn_id)
         return await connector.execute_write(sql)
+
+    async def get_federation_specs(self, conn_ids: list) -> list:
+        """Collect attach specs for the given connections (connecting as needed)
+        and assign each a unique DuckDB alias for cross-database queries."""
+        from app.database_comm.federation import FederationManager
+        specs = []
+        for cid in conn_ids:
+            connector = await self.get_connector(cid)
+            spec = connector.get_attach_spec()
+            if spec:
+                spec["connection_id"] = cid
+                specs.append(spec)
+        FederationManager.assign_aliases(specs)
+        return specs
+
+    async def execute_federated_query(self, specs: list, sql: str, page: int = 1, page_size: int = 200):
+        """Run a read query across multiple attached connections."""
+        from app.database_comm.federation import FederationManager
+        return await FederationManager.execute_query(specs, sql, page, page_size)
 
     async def disconnect_all(self):
         for c in self._active_connectors.values():

@@ -15,6 +15,13 @@ class CSVConnector(BaseConnector):
         self._file_path = None
         self._table_name = "data"
 
+    def get_attach_spec(self) -> dict:
+        """Info for loading this file into a shared (federated) DuckDB session."""
+        from pathlib import Path as _P
+        return {"type": "file", "path": self._file_path,
+                "suffix": _P(self._file_path).suffix.lower() if self._file_path else "",
+                "default_alias": self._table_name}
+
     async def connect(self, **kwargs) -> bool:
         file_path: str = kwargs.get("file_path") or kwargs.get("database", "")
         if not file_path:

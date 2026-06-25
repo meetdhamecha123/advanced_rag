@@ -1,0 +1,22 @@
+# Secrets — never commit
+.env
+*.env
+storage/.conn_key
+
+# Uploaded / runtime databases
+storage/uploads/
+*.sqlite
+*.sqlite3
+*.db
+*.db-shm
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+
+# OS
+Thumbs.db
+.DS_Store

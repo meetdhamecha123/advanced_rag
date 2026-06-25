@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>NexusDB Chat</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;600;700&amp;family=Inter:wght@400;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+          darkMode: "class",
+          theme: {
+            extend: {
+              "colors": {
+                      "on-secondary": "#002e6a",
+                      "on-primary": "#3c0091",
+                      "inverse-primary": "#6d3bd7",
+                      "error-container": "#93000a",
+                      "error": "#ffb4ab",
+                      "background": "#131315",
+                      "secondary-fixed-dim": "#adc6ff",
+                      "on-tertiary": "#003640",
+                      "primary-fixed-dim": "#d0bcff",
+                      "on-primary-fixed": "#23005c",
+                      "surface-tint": "#d0bcff",
+                      "outline": "#958ea0",
+                      "primary-container": "#a078ff",
+                      "secondary-fixed": "#d8e2ff",
+                      "on-error": "#690005",
+                      "surface-dim": "#131315",
+                      "on-secondary-fixed": "#001a42",
+                      "surface-container-low": "#1c1b1d",
+                      "tertiary-fixed-dim": "#4cd7f6",
+                      "on-surface-variant": "#cbc3d7",
+                      "secondary-container": "#0566d9",
+                      "tertiary-fixed": "#acedff",
+                      "secondary": "#adc6ff",
+                      "surface-container-high": "#2a2a2c",
+                      "on-primary-fixed-variant": "#5516be",
+                      "on-background": "#e5e1e4",
+                      "on-error-container": "#ffdad6",
+                      "on-primary-container": "#340080",
+                      "primary": "#d0bcff",
+                      "surface-container-lowest": "#0e0e10",
+                      "inverse-surface": "#e5e1e4",
+                      "on-tertiary-container": "#002f38",
+                      "surface-container-highest": "#353437",
+                      "surface": "#131315",
+                      "surface-container": "#201f21",
+                      "on-surface": "#e5e1e4",
+                      "outline-variant": "#494454",
+                      "on-tertiary-fixed-variant": "#004e5c",
+                      "on-tertiary-fixed": "#001f26",
+                      "surface-variant": "#353437",
+                      "primary-fixed": "#e9ddff",
+                      "on-secondary-container": "#e6ecff",
+                      "inverse-on-surface": "#313032",
+                      "surface-bright": "#39393b",
+                      "on-secondary-fixed-variant": "#004395",
+                      "tertiary": "#4cd7f6",
+                      "tertiary-container": "#009eb9"
+              },
+              "borderRadius": {
+                      "DEFAULT": "0.25rem",
+                      "lg": "0.5rem",
+                      "xl": "0.75rem",
+                      "full": "9999px"
+              },
+              "spacing": {
+                      "container-padding": "24px",
+                      "base": "8px",
+                      "gutter": "16px",
+                      "stack-md": "12px",
+                      "stack-sm": "4px",
+                      "stack-lg": "32px"
+              },
+              "fontFamily": {
+                      "body-lg": [
+                              "Inter"
+                      ],
+                      "display-lg": [
+                              "Geist"
+                      ],
+                      "code-sm": [
+                              "JetBrains Mono"
+                      ],
+                      "label-xs": [
+                              "Inter"
+                      ],
+                      "headline-md": [
+                              "Geist"
+                      ],
+                      "body-md": [
+                              "Inter"
+                      ],
+                      "headline-sm": [
+                              "Geist"
+                      ]
+              },
+              "fontSize": {
+                      "body-lg": [
+                              "16px",
+                              {
+                                      "lineHeight": "26px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "display-lg": [
+                              "48px",
+                              {
+                                      "lineHeight": "56px",
+                                      "letterSpacing": "-0.02em",
+                                      "fontWeight": "700"
+                              }
+                      ],
+                      "code-sm": [
+                              "13px",
+                              {
+                                      "lineHeight": "18px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "label-xs": [
+                              "11px",
+                              {
+                                      "lineHeight": "16px",
+                                      "letterSpacing": "0.05em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "headline-md": [
+                              "24px",
+                              {
+                                      "lineHeight": "32px",
+                                      "letterSpacing": "-0.01em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "body-md": [
+                              "14px",
+                              {
+                                      "lineHeight": "20px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "headline-sm": [
+                              "18px",
+                              {
+                                      "lineHeight": "24px",
+                                      "fontWeight": "600"
+                              }
+                      ]
+              }
+            },
+          },
+        }
+      </script>
+<style>
+          /* Minimal Custom Scrollbar */
+          ::-webkit-scrollbar {
+              width: 6px;
+              height: 6px;
+          }
+          ::-webkit-scrollbar-track {
+              background: transparent;
+          }
+          ::-webkit-scrollbar-thumb {
+              background-color: #353437; /* surface-variant */
+              border-radius: 9999px;
+          }
+          ::-webkit-scrollbar-thumb:hover {
+              background-color: #494454; /* outline-variant */
+          }
+
+          /* Loading skeleton shimmer — a light sweep over the pulsing placeholder bars */
+          .skeleton-shimmer {
+              position: relative;
+              overflow: hidden;
+          }
+          .skeleton-shimmer::after {
+              content: "";
+              position: absolute;
+              inset: 0;
+              transform: translateX(-100%);
+              background: linear-gradient(
+                  90deg,
+                  transparent,
+                  rgba(208, 188, 255, 0.12), /* primary tint */
+                  transparent
+              );
+              animation: skeleton-sweep 1.6s ease-in-out infinite;
+          }
+          @keyframes skeleton-sweep {
+              100% { transform: translateX(100%); }
+          }
+      </style>
+</head>
+<body class="bg-background text-on-surface h-screen overflow-hidden flex font-body-md text-body-md">
+<!-- Top Navigation (Mobile Hidden, Web Fixed) -->
+<header class="hidden md:flex justify-between items-center px-container-padding bg-white/3 dark:bg-white/3 backdrop-blur-[20px] fixed top-0 right-0 w-[calc(100%-280px)] h-16 border-b border-white/10 z-20">
+<div class="flex items-center gap-gutter">
+<!-- Brand excluded here as per JSON intent to use SideNav for main brand, but JSON TopNavBar includes it. Using JSON. -->
+<span class="font-display-lg text-headline-sm text-primary">NexusDB</span>
+<nav class="flex gap-gutter ml-stack-lg">
+<a class="text-primary border-b-2 border-primary pb-1 font-headline-sm text-headline-sm" href="#">Explorer</a>
+<a class="text-on-surface-variant hover:text-primary transition-all cursor-pointer font-headline-sm text-headline-sm" href="#">Optimization</a>
+<a class="text-on-surface-variant hover:text-primary transition-all cursor-pointer font-headline-sm text-headline-sm" href="#">Logs</a>
+</nav>
+</div>
+<div class="flex items-center gap-gutter">
+<!-- Search on right per JSON -->
+<div class="relative">
+<span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant text-[18px]">search</span>
+<input id="global-search" class="bg-surface-container-low border border-outline-variant rounded-full pl-10 pr-4 py-1.5 text-body-md focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary w-72" placeholder="Find a value across all tables…  (Ctrl+K)" type="text"/>
+</div>
+<button class="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors cursor-pointer" data-icon="notifications">notifications</button>
+<button class="material-symbols-outlined text-on-surface-variant hover:text-primary transition-colors cursor-pointer" data-icon="help">help</button>
+<button class="bg-gradient-to-r from-primary to-secondary text-on-primary font-label-xs text-label-xs px-4 py-2 rounded-lg hover:shadow-[0_0_15px_rgba(208,188,255,0.5)] transition-all">Deploy</button>
+<img alt="User profile" class="w-8 h-8 rounded-full border border-outline-variant" src="https://lh3.googleusercontent.com/aida-public/AB6AXuAGnqQblDGjqR3d5LkUC9eaaMePl3qZnP6906DXW1TL8zMVA9D5uj9hW65bfot4Kq-4wuU4ew2wUhDIFUJK5wI9H51loAYtbCEFRbpKydVFS1BWZ968zRL6aGT-EVaoSkBT7tLs_9mv_qUfF8y5_bc_jl9Epj0LtFQ7syfBzMGV-PTx0vV1M1uaujpOYSy4Y6bOtp03LEXhs4BuFgTxZCx4i3dBatMttSYDg-fMbnmLSK_XxzSctbS-MJbz1Yg9cwNaBKAr4Tmau9pL"/>
+</div>
+</header>
+<!-- Side Navigation -->
+<aside class="w-[280px] h-full fixed left-0 top-0 bg-white/3 dark:bg-white/3 backdrop-blur-[20px] border-r border-white/10 shadow-[0_0_40px_rgba(139,92,246,0.1)] flex flex-col py-stack-lg z-30 overflow-y-auto">
+<!-- Header -->
+<div class="px-container-padding mb-stack-lg">
+<div class="flex items-center gap-base mb-base">
+<div class="w-8 h-8 rounded-lg bg-gradient-to-br from-primary to-secondary flex items-center justify-center">
+<span class="material-symbols-outlined text-on-primary text-[20px]">database</span>
+</div>
+<div>
+<h1 class="font-display-lg text-headline-md text-primary">DB Engine</h1>
+</div>
+</div>
+<div class="flex items-center gap-2">
+<div id="status-dot" class="w-2 h-2 rounded-full bg-red-400"></div>
+<span id="connection-status" class="text-on-surface-variant text-label-xs font-label-xs">Not Connected</span>
+</div>
+</div>
+<!-- Main Nav -->
+<nav class="flex-1 px-base space-y-1">
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-primary font-bold bg-white/5 active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="chat">chat</span>
+<span>Queries</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="database">database</span>
+<span>Connections</span>
+</a>
+<a id="nav-dashboard" class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+<span>Dashboard</span>
+</a>
+<a id="nav-schema" class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="schema">schema</span>
+<span>Schema</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="variable">data_object</span> <!-- variable isn't standard material icon, using data_object -->
+<span>Variables</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors active:scale-95 duration-150 group" href="#">
+<span class="material-symbols-outlined" data-icon="settings">settings</span>
+<span>Settings</span>
+</a>
+</nav>
+<!-- Schema Browser Panel -->
+<div id="schema-panel" class="px-container-padding mt-stack-md border-t border-white/10 pt-stack-md">
+<div class="flex items-center justify-between mb-stack-md">
+<h3 class="font-headline-sm text-headline-sm text-on-surface flex items-center gap-2">
+<span class="material-symbols-outlined text-[18px]">schema</span> Schema
+</h3>
+<button id="schema-refresh" class="material-symbols-outlined text-on-surface-variant hover:text-primary text-[18px] transition-colors active:rotate-180 duration-300" title="Reload schema">refresh</button>
+</div>
+<div class="relative mb-stack-sm">
+<span class="material-symbols-outlined absolute left-2 top-1/2 -translate-y-1/2 text-outline text-[15px]">search</span>
+<input id="schema-search" class="w-full bg-surface-container-low border border-outline-variant rounded-lg pl-7 pr-2 py-1.5 text-label-xs font-label-xs focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary" placeholder="Search tables / columns" type="text"/>
+</div>
+<div id="schema-tree" class="space-y-0.5 max-h-[260px] overflow-y-auto pr-1">
+<p class="text-label-xs font-label-xs text-outline">Connect to load schema.</p>
+</div>
+</div>
+<!-- Query History Panel -->
+<div class="px-container-padding mt-stack-md border-t border-white/10 pt-stack-md">
+<div class="flex items-center justify-between mb-stack-md">
+<h3 class="font-headline-sm text-headline-sm text-on-surface flex items-center gap-2">
+<span class="material-symbols-outlined text-[18px]">history</span> History
+</h3>
+<button id="history-refresh" class="material-symbols-outlined text-on-surface-variant hover:text-primary text-[18px] transition-colors active:rotate-180 duration-300" title="Refresh history">refresh</button>
+</div>
+<div id="history-list" class="space-y-0.5 max-h-[220px] overflow-y-auto pr-1">
+<p class="text-label-xs font-label-xs text-outline">No queries yet.</p>
+</div>
+</div>
+<!-- Business Glossary Panel (semantic layer) -->
+<div class="px-container-padding mt-stack-md border-t border-white/10 pt-stack-md">
+<h3 class="font-headline-sm text-headline-sm text-on-surface flex items-center gap-2 mb-stack-md">
+<span class="material-symbols-outlined text-[18px]">menu_book</span> Glossary
+</h3>
+<div class="space-y-stack-sm">
+<input id="glossary-term" class="w-full bg-surface-container-low border border-outline-variant rounded-lg px-3 py-1.5 text-body-md focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary" placeholder="Term (e.g. MRR)" type="text"/>
+<textarea id="glossary-def" rows="2" class="w-full bg-surface-container-low border border-outline-variant rounded-lg px-3 py-1.5 text-body-md resize-none focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary" placeholder="Definition (e.g. SUM(amount) WHERE type='recurring')"></textarea>
+<button id="glossary-add" class="w-full bg-primary/15 hover:bg-primary/25 text-primary text-label-xs font-label-xs py-1.5 rounded-lg transition-colors flex items-center justify-center gap-1">
+<span class="material-symbols-outlined text-[15px]">add</span> Add term
+</button>
+</div>
+<div id="glossary-list" class="mt-stack-md space-y-1 max-h-[180px] overflow-y-auto pr-1">
+<p class="text-label-xs font-label-xs text-outline">No terms yet.</p>
+</div>
+</div>
+<!-- Connection Panel (Injected from user prompt requirements, fitting within sidebar flow) -->
+<div class="px-container-padding mt-stack-lg border-t border-white/10 pt-stack-lg">
+<h3 class="font-headline-sm text-headline-sm text-on-surface mb-stack-md">Connection</h3>
+<!-- Saved (persistent) connections — reconnect without re-uploading -->
+<div id="saved-connections-wrap" class="mb-stack-md hidden">
+<span class="text-label-xs font-label-xs text-on-surface-variant">Saved Connections</span>
+<div id="saved-connections" class="mt-stack-sm space-y-1 max-h-[160px] overflow-y-auto pr-1"></div>
+</div>
+<div class="space-y-stack-md">
+<!-- Dropzone -->
+<div id="upload-zone" class="border border-dashed border-outline-variant hover:border-primary/50 bg-surface-container-low/50 rounded-lg p-4 text-center cursor-pointer transition-colors group">
+<span class="material-symbols-outlined text-outline group-hover:text-primary transition-colors mb-2">upload_file</span>
+<p class="text-label-xs font-label-xs text-on-surface-variant">Upload SQLite File</p>
+<input type="file" id="file-input" style="display: none" accept=".db,.sqlite,.sqlite3" />
+</div>
+<!-- URL Input -->
+<div class="space-y-stack-sm">
+<label class="text-label-xs font-label-xs text-on-surface-variant">Connect to Server DB</label>
+<div class="relative">
+<input id="url-input" class="w-full bg-surface-container-low border border-outline-variant rounded-lg pl-3 pr-10 py-2 text-body-md focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary shadow-[0_0_15px_rgba(139,92,246,0.05)]" placeholder="postgresql://..." type="text"/>
+<button id="connect-url-btn" class="absolute right-2 top-1/2 -translate-y-1/2 material-symbols-outlined text-primary text-[18px] hover:scale-110 transition-transform">bolt</button>
+</div>
+</div>
+</div>
+</div>
+<!-- Footer -->
+<div class="px-base mt-stack-lg pt-4 border-t border-white/10 space-y-1">
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors group" href="#">
+<span class="material-symbols-outlined" data-icon="menu_book">menu_book</span>
+<span>Docs</span>
+</a>
+<a class="flex items-center gap-3 px-3 py-2 rounded-lg text-on-surface-variant hover:bg-white/10 transition-colors group" href="#">
+<span class="material-symbols-outlined" data-icon="logout">logout</span>
+<span>Logout</span>
+</a>
+</div>
+</aside>
+<!-- Main Canvas -->
+<main class="ml-[280px] w-[calc(100%-280px)] mt-16 h-[calc(100vh-64px)] flex flex-col relative bg-background">
+<!-- Subtle Background Glow -->
+<div class="absolute inset-0 pointer-events-none overflow-hidden">
+<div class="absolute top-1/4 left-1/4 w-[500px] h-[500px] bg-primary/5 rounded-full blur-[120px]"></div>
+<div class="absolute bottom-1/4 right-1/4 w-[400px] h-[400px] bg-secondary/5 rounded-full blur-[100px]"></div>
+</div>
+<!-- Chat History -->
+<div class="flex-1 overflow-y-auto p-container-padding space-y-stack-lg z-10 relative">
+<div id="chat-history" class="max-w-[900px] mx-auto space-y-stack-lg pb-[120px]">
+<!-- Empty-state onboarding: shown until the first message, hidden once a chat starts -->
+<div id="empty-state" class="pt-stack-lg flex flex-col items-center text-center">
+<!-- Hero -->
+<div class="relative mb-gutter">
+<div class="absolute inset-0 bg-primary/20 blur-2xl rounded-full"></div>
+<div class="relative w-16 h-16 rounded-2xl bg-gradient-to-br from-primary to-secondary flex items-center justify-center shadow-[0_0_40px_rgba(208,188,255,0.3)]">
+<span class="material-symbols-outlined text-on-primary text-[34px]" style="font-variation-settings: 'FILL' 1;">database</span>
+</div>
+</div>
+<h2 class="font-display-lg text-headline-md text-on-surface mb-2">Welcome to NexusDB Chat</h2>
+<p class="text-body-md text-on-surface-variant max-w-[460px] mb-stack-lg">Talk to your database in plain English. Pick a connection method below to get started.</p>
+
+<!-- 3 connection methods -->
+<div class="grid grid-cols-1 sm:grid-cols-3 gap-gutter w-full max-w-[760px]">
+<!-- 1. Upload SQLite -->
+<button type="button" data-onboard="upload" class="onboard-card group text-left bg-surface-container-low/60 border border-outline-variant/50 rounded-xl p-4 hover:border-primary/60 hover:bg-primary/5 transition-all active:scale-[0.98]">
+<div class="w-10 h-10 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center mb-stack-md group-hover:bg-primary/20 transition-colors">
+<span class="material-symbols-outlined text-primary text-[22px]">upload_file</span>
+</div>
+<div class="flex items-center gap-1 mb-1">
+<span class="font-headline-sm text-headline-sm text-on-surface">Upload SQLite</span>
+<span class="text-label-xs font-label-xs text-outline">1</span>
+</div>
+<p class="text-label-xs font-label-xs text-on-surface-variant leading-relaxed">Drop or pick a local <span class="text-primary/80">.db / .sqlite</span> file. Best for quick exploration.</p>
+</button>
+<!-- 2. Server database URL -->
+<button type="button" data-onboard="server" class="onboard-card group text-left bg-surface-container-low/60 border border-outline-variant/50 rounded-xl p-4 hover:border-primary/60 hover:bg-primary/5 transition-all active:scale-[0.98]">
+<div class="w-10 h-10 rounded-lg bg-secondary/10 border border-secondary/20 flex items-center justify-center mb-stack-md group-hover:bg-secondary/20 transition-colors">
+<span class="material-symbols-outlined text-secondary text-[22px]">dns</span>
+</div>
+<div class="flex items-center gap-1 mb-1">
+<span class="font-headline-sm text-headline-sm text-on-surface">Server Database</span>
+<span class="text-label-xs font-label-xs text-outline">2</span>
+</div>
+<p class="text-label-xs font-label-xs text-on-surface-variant leading-relaxed">Connect to <span class="text-secondary/80">PostgreSQL · MySQL · SQL Server</span> with a connection URL.</p>
+</button>
+<!-- 3. Local DB / .sql file by path -->
+<button type="button" data-onboard="path" class="onboard-card group text-left bg-surface-container-low/60 border border-outline-variant/50 rounded-xl p-4 hover:border-primary/60 hover:bg-primary/5 transition-all active:scale-[0.98]">
+<div class="w-10 h-10 rounded-lg bg-tertiary/10 border border-tertiary/20 flex items-center justify-center mb-stack-md group-hover:bg-tertiary/20 transition-colors">
+<span class="material-symbols-outlined text-tertiary text-[22px]">terminal</span>
+</div>
+<div class="flex items-center gap-1 mb-1">
+<span class="font-headline-sm text-headline-sm text-on-surface">SQL Dump / Path</span>
+<span class="text-label-xs font-label-xs text-outline">3</span>
+</div>
+<p class="text-label-xs font-label-xs text-on-surface-variant leading-relaxed">Point to a <span class="text-tertiary/80">.sql script</span> or DB file path the server can read.</p>
+</button>
+</div>
+<p class="text-label-xs font-label-xs text-outline mt-stack-lg flex items-center gap-1.5">
+<span class="material-symbols-outlined text-[14px]">keyboard</span>
+Tip: press <span class="text-on-surface-variant">Ctrl + /</span> to jump to the chat box anytime.
+</p>
+</div>
+</div>
+</div>
+<!-- Input Area (Fixed Bottom) -->
+<div class="absolute bottom-0 left-0 right-0 p-container-padding bg-gradient-to-t from-background via-background/90 to-transparent z-20">
+<div class="max-w-[900px] mx-auto">
+<div class="relative group">
+<!-- Query autocomplete dropdown (schema-aware suggestions) -->
+<div id="suggest-box" class="hidden absolute left-0 right-0 bottom-full mb-2 bg-surface-container border border-outline-variant/50 rounded-xl shadow-2xl max-h-[300px] overflow-y-auto z-40 backdrop-blur-[40px]"></div>
+<div class="absolute -inset-0.5 bg-gradient-to-r from-primary to-secondary rounded-xl blur opacity-20 group-focus-within:opacity-50 transition duration-500"></div>
+<div class="relative bg-surface-container border border-outline-variant/50 rounded-xl p-2 flex items-end gap-2 backdrop-blur-[40px] focus-within:border-primary transition-colors">
+<button class="p-2 text-on-surface-variant hover:text-primary transition-colors mb-1 rounded-lg hover:bg-white/5">
+<span class="material-symbols-outlined text-[20px]">add_circle</span>
+</button>
+<textarea id="chat-input" class="flex-1 bg-transparent border-none text-on-surface resize-none focus:ring-0 py-3 max-h-[150px] font-body-lg text-body-lg placeholder:text-outline" placeholder="Ask a question about the database..." rows="1" style="min-height: 48px;"></textarea>
+<button id="send-btn" class="p-3 bg-white/5 hover:bg-primary/20 text-tertiary rounded-lg transition-all mb-1 flex items-center justify-center relative overflow-hidden group/btn">
+<div class="absolute inset-0 bg-tertiary/20 blur-md opacity-0 group-hover/btn:opacity-100 transition-opacity"></div>
+<span class="material-symbols-outlined relative z-10" style="font-variation-settings: 'FILL' 1;">send</span>
+</button>
+</div>
+</div>
+<div class="flex justify-center gap-4 mt-3">
+<span class="text-label-xs font-label-xs text-outline">Press Enter to send, Shift+Enter for new line</span>
+</div>
+</div>
+</div>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts-gl@2.0.9/dist/echarts-gl.min.js"></script>
+<!-- Client-side PDF report: jsPDF (text + table), AutoTable (typeset data table),
+     html2canvas (only to snapshot the chart figure) -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script src="/static/charts.js"></script>
+<script src="/static/app.js"></script>
+</body></html>

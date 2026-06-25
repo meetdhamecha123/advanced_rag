@@ -170,7 +170,7 @@ export default function App() {
             </BrowserRouter>
           </SnackbarProvider>
         </ThemeProvider>
-        <ReactQueryDevtools initialIsOpen={false} />
+        {/* <ReactQueryDevtools initialIsOpen={false} buttonPosition="bottom-left" /> */}
       </QueryClientProvider>
     </ErrorBoundary>
   );

@@ -12,11 +12,14 @@ import {
 import {
   ArrowUp, Bot, RotateCcw, ChevronDown, ChevronUp,
   Copy, Trash2, Sparkles, ShieldAlert, Check, X, Edit3, AlertTriangle,
+  BarChart3, Table2,
 } from 'lucide-react';
 import { useTheme } from '@mui/material/styles';
-import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData } from '@/stores/useDatabaseStore';
+import type { Theme } from '@mui/material/styles';
+import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData, type ChartSpec, type ChartType } from '@/stores/useDatabaseStore';
 import { databaseApi } from '@/api/database';
 import { useSnackbar } from 'notistack';
+import ChartView from './ChartView';
 
 // ── Inline Markdown ──────────────────────────────────────────────────────────
 function MD({ text }: { text: string }) {
@@ -275,6 +278,93 @@ function ResultTable({ results }: { results: ChatMessage['results'] }) {
   );
 }
 
+// ── Result View (Chart / Table toggle) ─────────────────────────────────────────
+function ToggleBtn({
+  active, onClick, icon, label, theme,
+}: { active: boolean; onClick: () => void; icon: React.ReactNode; label: string; theme: Theme }) {
+  return (
+    <Box
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } }}
+      sx={{
+        display: 'flex', alignItems: 'center', gap: 0.5, px: 0.9, height: 22,
+        borderRadius: '6px', cursor: 'pointer', userSelect: 'none', outline: 'none',
+        color: active ? theme.palette.primary.main : 'text.secondary',
+        bgcolor: active ? alpha(theme.palette.primary.main, 0.1) : 'transparent',
+        border: `1px solid ${active ? alpha(theme.palette.primary.main, 0.3) : 'transparent'}`,
+        transition: 'all 0.12s',
+        '&:hover': { bgcolor: alpha(theme.palette.primary.main, active ? 0.12 : 0.05) },
+        '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
+      }}
+    >
+      {icon}
+      <Typography variant="caption" sx={{ fontSize: 10.5, fontWeight: 600 }}>{label}</Typography>
+    </Box>
+  );
+}
+
+function ResultView({ results, chart }: { results: ChatMessage['results']; chart?: ChartSpec }) {
+  const theme = useTheme();
+  const hasChart = !!chart && chart.type !== 'none' && chart.type !== 'table'
+    && !!results && Array.isArray(results.rows) && results.rows.length > 0;
+  const [mode, setMode] = useState<'chart' | 'table'>('table');
+  const [activeType, setActiveType] = useState<ChartType | undefined>(undefined);
+
+  // When a real chart spec arrives, default to the chart view (runs once per spec).
+  useEffect(() => {
+    if (hasChart && chart) {
+      setActiveType(chart.type);
+      setMode('chart');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chart?.type]);
+
+  if (!results) return null;
+  if (!hasChart || !chart) return <ResultTable results={results} />;
+
+  const altTypes: ChartType[] = (chart.options ?? [])
+    .filter((o) => o !== 'none' && o !== 'table');
+  const typeOptions = altTypes.includes(chart.type) ? altTypes : [chart.type, ...altTypes];
+
+  return (
+    <Box sx={{ my: 1.25 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.75, flexWrap: 'wrap' }}>
+        <ToggleBtn active={mode === 'chart'} onClick={() => setMode('chart')} icon={<BarChart3 size={12} />} label="Chart" theme={theme} />
+        <ToggleBtn active={mode === 'table'} onClick={() => setMode('table')} icon={<Table2 size={12} />} label="Table" theme={theme} />
+        {mode === 'chart' && typeOptions.length > 1 && (
+          <Box sx={{ display: 'flex', gap: 0.4, ml: 0.75, flexWrap: 'wrap' }}>
+            {typeOptions.map((o) => (
+              <Box
+                key={o}
+                role="button"
+                tabIndex={0}
+                onClick={() => setActiveType(o)}
+                onKeyDown={(e) => { if (e.key === 'Enter') setActiveType(o); }}
+                sx={{
+                  px: 0.7, height: 20, display: 'flex', alignItems: 'center',
+                  borderRadius: '5px', cursor: 'pointer', userSelect: 'none', outline: 'none',
+                  fontSize: 9.5, fontWeight: 600, textTransform: 'capitalize',
+                  color: activeType === o ? 'primary.main' : 'text.disabled',
+                  bgcolor: activeType === o ? alpha(theme.palette.primary.main, 0.08) : 'transparent',
+                  border: `1px solid ${activeType === o ? alpha(theme.palette.primary.main, 0.25) : (theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)')}`,
+                  '&:hover': { color: 'text.secondary', borderColor: alpha(theme.palette.primary.main, 0.3) },
+                }}
+              >
+                {o}
+              </Box>
+            ))}
+          </Box>
+        )}
+      </Box>
+      {mode === 'chart'
+        ? <ChartView spec={chart} columns={results.columns} rows={results.rows} typeOverride={activeType} />
+        : <ResultTable results={results} />}
+    </Box>
+  );
+}
+
 // ── Typing Animation ────────────────────────────────────────────────────────────
 function TypingDots() {
   const theme = useTheme();
@@ -410,6 +500,9 @@ function ConfirmationBar({ msg }: { msg: ChatMessage }) {
         msg.confirmation_id!,
         editing ? 'edit' : 'execute',
         editing ? editedSql : undefined,
+        // Echo SQL + connections so the op still runs if server pending was lost.
+        editing ? editedSql : msg.sql,
+        useDatabaseStore.getState().selectedConnectionIds,
       );
       if (result.success) {
         updateMessageById(msg.id, {
@@ -425,6 +518,13 @@ function ConfirmationBar({ msg }: { msg: ChatMessage }) {
           loading: false,
         });
         enqueueSnackbar('Operation executed successfully', { variant: 'success' });
+        // Auto-refresh schemas so sidebar row counts update immediately
+        const connIds = useDatabaseStore.getState().selectedConnectionIds;
+        connIds.forEach((cid) => {
+          databaseApi.getSchema(cid)
+            .then((s) => useDatabaseStore.getState().setSchema(cid, s))
+            .catch(() => {});
+        });
       } else {
         updateMessageById(msg.id, {
           error: result.error || 'Execution failed',
@@ -593,7 +693,7 @@ function Bubble({ msg }: { msg: ChatMessage }) {
         {msg.confirmation_id && msg.confirmation_status === 'pending' && (
           <ConfirmationBar msg={msg} />
         )}
-        {msg.results && <ResultTable results={msg.results} />}
+        {msg.results && <ResultView results={msg.results} chart={msg.chart} />}
         {msg.content && <MD text={msg.content} />}
         {msg.loading && <TypingDots />}
         {msg.error && (
@@ -627,6 +727,11 @@ export default function DatabaseChat() {
   const { enqueueSnackbar } = useSnackbar();
   const scrollRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
+  // Stable per-mount conversation id so the backend can remember context
+  // for follow-up questions ("delete those", "only the 2024 ones").
+  const sessionIdRef = useRef<string>(
+    (globalThis.crypto?.randomUUID?.() ?? `sess-${Date.now()}-${Math.random().toString(36).slice(2)}`),
+  );
   const [input, setInput] = useState('');
 
   const {
@@ -673,6 +778,7 @@ export default function DatabaseChat() {
             break;
           case 'sql': updateLastMessage({ sql: event.data as string }); break;
           case 'results': updateLastMessage({ results: event.data as ChatMessage['results'] }); break;
+          case 'chart': updateLastMessage({ chart: event.data as ChartSpec }); break;
           case 'safety_analysis':
             updateLastMessage({ safety_analysis: event.data as SafetyAnalysisData });
             break;
@@ -702,9 +808,24 @@ export default function DatabaseChat() {
             break;
           case 'text': updateLastMessage({ content: event.data as string, loading: false }); break;
           case 'error': updateLastMessage({ error: event.data as string, loading: false }); break;
-          case 'done': updateLastMessage({ loading: false }); break;
+          case 'done': {
+            updateLastMessage({ loading: false });
+            // Auto-refresh schemas after a write so sidebar counts update immediately
+            const doneData = event.data as { intent?: string; operation?: string };
+            const op = doneData?.operation?.toUpperCase() ?? '';
+            const isWriteOp = ['INSERT', 'UPDATE', 'DELETE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE', 'DML', 'DDL'].includes(op);
+            if (isWriteOp) {
+              const connIds = useDatabaseStore.getState().selectedConnectionIds;
+              connIds.forEach((cid) => {
+                databaseApi.getSchema(cid)
+                  .then((s) => useDatabaseStore.getState().setSchema(cid, s))
+                  .catch(() => {});
+              });
+            }
+            break;
+          }
         }
-      });
+      }, sessionIdRef.current);
     } catch (e) {
       updateLastMessage({ error: (e as Error).message, loading: false });
     } finally {

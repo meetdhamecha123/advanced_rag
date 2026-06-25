@@ -99,9 +99,23 @@ class Settings(BaseSettings):
     llm_provider_priority: str = "groq,gemini,openrouter,nvidia"   # Groq first — fastest
     llm_key_cooldown_seconds: int = 60
     llm_max_retries_per_request: int = 3
+    # Hard per-call ceiling. A provider that stalls past this is treated as a
+    # failure so the gateway fails over instead of hanging the whole request.
+    llm_request_timeout_seconds: int = 90
 
     # ── Database Communicator ─────────────────────────────────────────────
     db_encryption_key: str = Field(default="", description="Fernet key for encrypting DB credentials. Generate with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'")
+    # Write autonomy for the NL DB agent:
+    #   "confirm_all"      → every INSERT/UPDATE/DELETE/DDL needs confirmation
+    #   "destructive_only" → auto-run safe writes; confirm DELETE/DROP/TRUNCATE
+    #                        and any HIGH/CRITICAL-risk statement (recommended)
+    #   "full"             → execute everything, no confirmation (DANGEROUS)
+    db_agent_autonomy: str = Field(default="destructive_only", description="DB agent write autonomy: confirm_all | destructive_only | full")
+    db_agent_max_steps: int = Field(default=6, description="Max SQL steps the agent may chain in one multi-step request")
+    # F1 — RAG schema linking: above this table count, send only the top-K
+    # question-relevant tables to the LLM instead of the whole schema.
+    db_schema_rag_threshold: int = Field(default=15, description="Table count above which RAG schema linking kicks in")
+    db_schema_rag_top_k: int = Field(default=5, description="How many relevant tables to retrieve (before FK-hop expansion)")
 
     # ── Google OAuth2 ────────────────────────────────────────────────────
     google_client_id: str = Field(default="", description="Google OAuth2 Client ID from Google Cloud Console")

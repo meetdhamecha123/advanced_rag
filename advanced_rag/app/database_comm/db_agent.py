@@ -19,6 +19,7 @@ New SSE event types:
   clarification_needed → agent gives up, asks user
 """
 
+import asyncio
 import time
 import re
 import uuid
@@ -26,10 +27,11 @@ from typing import AsyncIterator, Optional
 from dataclasses import dataclass, field
 from loguru import logger
 
+from app.config.settings import get_settings
 from app.llm.gateway import LLMGateway
 from app.llm.task_router import TaskType
 from app.database_comm.connection_manager import ConnectionManager
-from app.database_comm.security import QuerySanitizer, SafetyAnalysis, RiskLevel
+from app.database_comm.security import QuerySanitizer, SafetyAnalysis, RiskLevel, classify_sql
 from app.database_comm.intent_detector import IntentDetector, IntentResult, QueryIntent
 
 
@@ -72,6 +74,70 @@ def remove_pending(confirmation_id: str) -> None:
     _pending_confirmations.pop(confirmation_id, None)
 
 
+# ── Confirmation Helpers ──────────────────────────────────────────────────────
+
+def _confirmation_required(intent, safety) -> bool:
+    """Decide whether a write needs user confirmation, per DB_AGENT_AUTONOMY.
+
+    - full             → never confirm (execute everything)
+    - confirm_all      → always confirm any write
+    - destructive_only → confirm only destructive ops or HIGH/CRITICAL risk
+    """
+    from app.config.settings import get_settings
+    mode = (getattr(get_settings(), "db_agent_autonomy", "destructive_only") or "destructive_only").lower()
+    if mode == "full":
+        return False
+    if mode == "confirm_all":
+        return True
+    # destructive_only (default)
+    if intent and intent.operation in ("DELETE", "DROP TABLE", "DROP DATABASE", "TRUNCATE"):
+        return True
+    if safety and getattr(safety, "risk_level", None) in (RiskLevel.HIGH, RiskLevel.CRITICAL):
+        return True
+    if safety and not getattr(safety, "is_safe", True):
+        return True
+    return False
+
+
+def _needs_typed_confirmation(intent, safety) -> bool:
+    """High-impact operations require the user to type the keyword to confirm."""
+    if intent and intent.operation in ("DELETE", "DROP TABLE", "TRUNCATE"):
+        return True
+    if safety and safety.risk_level in (RiskLevel.HIGH, RiskLevel.CRITICAL):
+        return True
+    return False
+
+
+def _safety_payload(safety) -> dict:
+    """Serialize a SafetyAnalysis for the safety_analysis SSE event."""
+    if not safety:
+        return {}
+    rl = safety.risk_level
+    return {
+        "operation": safety.operation,
+        "target_tables": safety.target_tables,
+        "risk_level": rl.value if hasattr(rl, "value") else str(rl),
+        "estimated_affected_rows": safety.estimated_affected_rows,
+        "warnings": safety.warnings,
+        "is_safe": safety.is_safe,
+    }
+
+
+def _create_pending(state: "DBAgentState") -> str:
+    """Register a pending confirmation for the current write and return its id."""
+    confirmation_id = str(uuid.uuid4())
+    state.confirmation_id = confirmation_id
+    state.requires_confirmation = True
+    _pending_confirmations[confirmation_id] = PendingConfirmation(
+        confirmation_id=confirmation_id,
+        sql=state.generated_sql,
+        intent=state.intent,
+        safety=state.safety_analysis,
+        state=state,
+    )
+    return confirmation_id
+
+
 # ── State ────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -96,6 +162,12 @@ class DBAgentState:
     safety_analysis: Optional[SafetyAnalysis] = None
     requires_confirmation: bool = False
     confirmation_id: Optional[str] = None
+    # God-mode fields
+    session_id: Optional[str] = None              # conversation memory key
+    is_federated: bool = False                     # cross-DB execution active
+    federation_specs: list = field(default_factory=list)
+    step_results: list = field(default_factory=list)  # multi-step read history
+    steps_taken: int = 0
 
     def add_step(self, agent: str, step: str, icon: str = "🔄"):
         self.thinking_steps.append({
@@ -142,12 +214,314 @@ def _build_schema_text(schemas: list[dict]) -> str:
             for c in table.get("columns", []):
                 pk = " [PK]" if c.get("is_primary_key") else ""
                 fk = f" -> {c['foreign_key']}" if c.get("foreign_key") else ""
-                cols.append(f"  {c['name']} {c['data_type']}{pk}{fk}")
+                nn = " NOT NULL" if c.get("nullable") is False else ""
+                default = f" DEFAULT {c['default_value']}" if c.get("default_value") else ""
+                cols.append(f"  {c['name']} {c['data_type']}{pk}{nn}{default}{fk}")
             row_count = f"  -- {table.get('row_count', '?')} rows" if table.get('row_count') is not None else ""
             qualified = table['name'] if no_prefix else f"{alias}.{table['name']}"
             col_block = "\n".join(cols)
             parts.append(f"TABLE {qualified}{row_count}\n{col_block}")
     return "\n\n".join(parts)
+
+
+# ── F1: RAG Schema Linking (large-schema accuracy) ────────────────────────────
+# On big databases, dumping every table into the prompt blows the token budget
+# and tanks accuracy (and makes the LLM slow / prone to invalid SQL). For schemas
+# above a threshold we index the tables and send only the top-K most relevant to
+# the question, expanded by one foreign-key hop so joins still resolve.
+
+# Cache linkers per connection-set + table signature so we don't re-embed every
+# request. The key includes table names, so it auto-invalidates on schema change.
+_linker_cache: dict = {}
+
+
+def _linker_cache_key(state: "DBAgentState") -> str:
+    parts = []
+    for s in state.schemas:
+        cid = s.get("connection_id")
+        names = ",".join(sorted(t["name"] for t in s.get("tables", [])))
+        parts.append(f"{cid}:{names}")
+    return "|".join(parts)
+
+
+def _rag_schema_text(state: "DBAgentState", question: str, total: int) -> Optional[str]:
+    """Build (or reuse) a SchemaLinker, retrieve the top-K relevant tables, expand
+    by one FK hop, and render ONLY those tables via the existing `_build_schema_text`
+    (so alias qualification is preserved). Returns None to signal a full-schema
+    fallback. Runs synchronously — call it via asyncio.to_thread (chroma embedding
+    is blocking)."""
+    from app.database_comm.schema_linker import SchemaLinker
+
+    # Flatten the union of all selected schemas into (unique_key, table) pairs.
+    # The key encodes the schema index so same-named tables across federated DBs
+    # don't collide.
+    items: list[tuple[str, dict]] = []
+    key_to_table: dict[str, tuple[int, dict]] = {}
+    name_to_key: dict[tuple[int, str], str] = {}
+    for si, s in enumerate(state.schemas):
+        for t in s.get("tables", []):
+            key = f"{si}::{t['name']}"
+            items.append((key, t))
+            key_to_table[key] = (si, t)
+            name_to_key[(si, t["name"])] = key
+
+    cache_key = _linker_cache_key(state)
+    linker = _linker_cache.get(cache_key)
+    if linker is None:
+        linker = SchemaLinker(f"schema_{uuid.uuid4().hex[:8]}")
+        linker.build(items)
+        _linker_cache[cache_key] = linker
+
+    top_k = max(1, getattr(get_settings(), "db_schema_rag_top_k", 5))
+    selected = set(linker.retrieve(question, top_k))
+
+    # Expand by one FK hop (within the same schema) so referenced tables are
+    # available for joins. foreign_key is a "ref_table.ref_col" string.
+    for key in list(selected):
+        si, t = key_to_table[key]
+        for c in t.get("columns", []):
+            fk = c.get("foreign_key")
+            if fk:
+                ref_table = str(fk).split(".")[0]
+                ref_key = name_to_key.get((si, ref_table))
+                if ref_key:
+                    selected.add(ref_key)
+
+    # Rebuild filtered schema dicts (only selected tables) and render them.
+    filtered = []
+    for si, s in enumerate(state.schemas):
+        sel = [t for t in s.get("tables", []) if f"{si}::{t['name']}" in selected]
+        if sel:
+            fs = dict(s)
+            fs["tables"] = sel
+            filtered.append(fs)
+    if not filtered:
+        return None  # never send an empty schema — fall back to full
+
+    n_sel = sum(len(fs["tables"]) for fs in filtered)
+    header = (f"-- RAG schema linking: showing {n_sel} of {total} tables "
+              f"most relevant to this question.\n")
+    state.add_step(
+        "schema_analyzer",
+        f"Large schema ({total} tables) — selected {n_sel} relevant tables via RAG linking",
+        "🔎",
+    )
+    return header + _build_schema_text(filtered)
+
+
+async def _schema_text_for_question(state: "DBAgentState", question: str) -> str:
+    """Schema text for the NL2SQL prompt. Small schemas get the full schema (unchanged
+    behavior); large schemas get only the question-relevant tables. Never raises —
+    always falls back to the full schema."""
+    total = sum(len(s.get("tables", [])) for s in state.schemas)
+    threshold = max(1, getattr(get_settings(), "db_schema_rag_threshold", 15))
+    if total <= threshold:
+        return _build_schema_text(state.schemas)
+    try:
+        text = await asyncio.to_thread(_rag_schema_text, state, question, total)
+        return text or _build_schema_text(state.schemas)
+    except Exception as e:
+        logger.warning(f"Schema linking failed, using full schema: {e}")
+        return _build_schema_text(state.schemas)
+
+
+# ── Metadata Question Short-Circuit ───────────────────────────────────────────
+# Questions like "how many tables" or "list the tables" are about the schema
+# itself, which the agent already loaded in analyze_schema(). Answer them
+# directly instead of asking the LLM to write a SQL query — that avoids the
+# ugly "SELECT 'a' UNION ALL SELECT 'b' ..." enumerations and is instant.
+
+# How many tables are there — many phrasings: "count the tables", "table count",
+# "how many tables", "number of tables", "give me the count of table", etc.
+_COUNT_TABLES_RE = re.compile(
+    r"\b(how many|number of|count)\b.*\btables?\b"
+    r"|\btables?\b.*\bcount\b",
+    re.I,
+)
+_LIST_TABLES_RE = re.compile(
+    r"(list|show|display|what|which|give me|tell me|name)\b.*\btables\b"
+    r"|\btables\b.*\bname",
+    re.I,
+)
+# "row counts" across the whole DB. The loaded schema already carries per-table
+# row_count, so these are answerable directly — and generating SQL for them
+# produces a giant UNION ALL across every table that overflows the LLM token
+# budget and gets truncated into invalid SQL ("syntax error at end of input").
+_ROW_COUNT_RE = re.compile(
+    r"\brow\s*counts?\b|\bcount\s+(?:of\s+)?rows\b|\bnumber\s+of\s+rows\b|\bhow\s+many\s+rows\b",
+    re.I,
+)
+
+
+def _metadata_kind(question: str) -> Optional[str]:
+    """Return 'count_tables' / 'list_tables' if the question is a table-metadata
+    question we can answer directly from the loaded schema, else None.
+
+    Answering these from the schema (instead of generating information_schema SQL)
+    makes them deterministic — the LLM otherwise guesses table_schema/table_catalog
+    differently per phrasing and returns inconsistent counts (e.g. 35 vs 0)."""
+    ql = question.lower()
+
+    # Detailed schema requests (columns/structure) should go through normal SQL.
+    if any(w in ql for w in ("column", "describe", "structure", "data type", "datatype")):
+        return None
+
+    mentions_tables = bool(re.search(r"\btables?\b", ql))
+    about_rows = bool(re.search(r"\b(rows?|records?)\b", ql))
+
+    # Row-counts spanning all/each table → answer from the loaded schema
+    # (list_tables already renders "<table> (<n> rows)"). Scoped so a single
+    # table count like "how many rows in customers" still goes through SQL.
+    if _ROW_COUNT_RE.search(ql) and (
+        "tables" in ql or "each" in ql or "every" in ql
+        or "per table" in ql or ("all" in ql and "table" in ql)
+    ):
+        return "list_tables"
+
+    # Table-level metadata only when the question is about tables, not rows/records
+    # ("count the customers" or "how many rows in X" must still hit real SQL).
+    if mentions_tables and not about_rows:
+        if _COUNT_TABLES_RE.search(ql):
+            return "count_tables"
+        if _LIST_TABLES_RE.search(ql):
+            return "list_tables"
+    return None
+
+
+def _collect_tables(state: DBAgentState) -> list[tuple[str, Optional[int]]]:
+    out: list[tuple[str, Optional[int]]] = []
+    for s in state.schemas:
+        for t in s.get("tables", []):
+            out.append((t["name"], t.get("row_count")))
+    return out
+
+
+def _primary_db_name(state: DBAgentState) -> Optional[str]:
+    for s in state.schemas:
+        if s.get("connector_type") in ("mysql", "mariadb", "postgresql") and s.get("database_name"):
+            return s["database_name"]
+    return None
+
+
+def _answer_metadata_question(state: DBAgentState) -> bool:
+    """If the question is a table-metadata question, populate state.answer /
+    state.results directly and return True. Otherwise return False."""
+    kind = _metadata_kind(state.question)
+    if not kind:
+        return False
+
+    tables = _collect_tables(state)
+    n = len(tables)
+    db = _primary_db_name(state)
+    where = f" WHERE table_schema = '{db}'" if db else ""
+
+    state.add_step("schema_analyzer", "Answered directly from the loaded schema (no SQL generated)", "📊")
+
+    if kind == "count_tables":
+        state.generated_sql = f"SELECT COUNT(*) FROM information_schema.tables{where};"
+        state.results = {
+            "columns": ["table_name", "row_count"],
+            "rows": [[name, cnt] for name, cnt in tables],
+            "row_count": n,
+            "total_rows": n,
+            "execution_time_ms": 0.0,
+            "query": state.generated_sql,
+        }
+        listing = "\n".join(f"- {name}" for name, _ in tables)
+        where_txt = f" in **{db}**" if db else ""
+        state.answer = f"There are **{n} tables**{where_txt}:\n\n{listing}"
+    else:  # list_tables
+        state.generated_sql = f"SELECT table_name FROM information_schema.tables{where};"
+        state.results = {
+            "columns": ["table_name", "row_count"],
+            "rows": [[name, cnt] for name, cnt in tables],
+            "row_count": n,
+            "total_rows": n,
+            "execution_time_ms": 0.0,
+            "query": state.generated_sql,
+        }
+        listing = "\n".join(
+            f"- {name}" + (f" ({cnt} rows)" if cnt is not None else "")
+            for name, cnt in tables
+        )
+        where_txt = f" in **{db}**" if db else ""
+        state.answer = f"There are **{n} tables**{where_txt}:\n\n{listing}"
+
+    return True
+
+
+# ── Conversational Short-Circuit ──────────────────────────────────────────────
+# Greetings, thanks, and "what can you do" messages aren't data questions.
+# Without this, a "hi" gets turned into an arbitrary "SELECT * FROM <first table>"
+# which is confusing (and can surface serialization/perf issues). Answer these
+# conversationally and skip the whole SQL pipeline.
+
+_GREETING_RE = re.compile(
+    r"^(hi+|hey+|hello+|hiya|yo|sup|howdy|greetings|namaste|"
+    r"good\s+(morning|afternoon|evening|day)|"
+    r"how\s+are\s+you|how'?s\s+it\s+going|what'?s\s+up|wassup)\b",
+    re.I,
+)
+_THANKS_RE = re.compile(
+    r"^(thanks|thank\s+you|thx|ty|cheers|appreciate\s+it|nice|cool|great|awesome|ok|okay)\b",
+    re.I,
+)
+_HELP_RE = re.compile(
+    r"\b(what\s+can\s+you\s+do|who\s+are\s+you|what\s+are\s+you|"
+    r"how\s+do\s+(i|you)\s+work|what\s+do\s+you\s+do|your\s+capabilities)\b",
+    re.I,
+)
+
+
+def _smalltalk_kind(question: str) -> Optional[str]:
+    """Return 'greeting' / 'thanks' / 'help' for conversational messages, else None."""
+    q = question.strip().lower().rstrip("!.? ")
+    if not q:
+        return None
+    # Only treat SHORT messages as greetings/thanks so we don't swallow real
+    # questions that happen to start with one (e.g. "ok now show me all orders").
+    word_count = len(q.split())
+    if _HELP_RE.search(q):
+        return "help"
+    if _THANKS_RE.search(q) and word_count <= 4:
+        return "thanks"
+    if _GREETING_RE.search(q) and word_count <= 5:
+        return "greeting"
+    return None
+
+
+def _answer_smalltalk(state: DBAgentState) -> bool:
+    """If the message is small talk, set state.answer directly and return True."""
+    kind = _smalltalk_kind(state.question)
+    if not kind:
+        return False
+
+    state.add_step("assistant", "Responding to a conversational message (no query needed)", "💬")
+
+    if kind == "greeting":
+        state.answer = (
+            "👋 Hi! I'm your database assistant. Ask me anything about your connected "
+            "database in plain English — for example:\n"
+            "- *\"How many tables are there?\"*\n"
+            "- *\"Show all tables and row counts\"*\n"
+            "- *\"List the 10 most recent orders\"*\n"
+            "- *\"Add a new row to ...\"* (I'll confirm before writing)\n\n"
+            "What would you like to know?"
+        )
+    elif kind == "thanks":
+        state.answer = (
+            "You're welcome! 😊 Let me know if there's anything else you'd like to query."
+        )
+    else:  # help
+        state.answer = (
+            "I'm your **database assistant**. I can:\n"
+            "- Answer questions about your data in plain English — I write the SQL for you\n"
+            "- Summarize tables, counts, and trends\n"
+            "- List tables and explain your schema\n"
+            "- Run inserts / updates / deletes (read-only by default; I confirm before writing)\n\n"
+            "Just describe what you want — e.g. *\"show the 5 newest customers\"*."
+        )
+    return True
 
 
 # ── Agent Nodes ──────────────────────────────────────────────────────────────
@@ -189,6 +563,8 @@ async def analyze_schema(state: DBAgentState, conn_manager: ConnectionManager) -
                         "columns": [
                             {"name": c.name, "data_type": c.data_type,
                              "is_primary_key": c.is_primary_key,
+                             "nullable": c.nullable,
+                             "default_value": c.default_value,
                              "foreign_key": c.foreign_key}
                             for c in t.columns
                         ]
@@ -198,6 +574,32 @@ async def analyze_schema(state: DBAgentState, conn_manager: ConnectionManager) -
             })
         except Exception as e:
             logger.warning(f"Schema load failed for {conn_id}: {e}")
+
+    # Cross-DB federation: when 2+ connections are selected, attach them all into
+    # one DuckDB session so the LLM can JOIN across them. Re-point each schema's
+    # alias to the unique federation alias so generated SQL matches execution.
+    if len(state.connection_ids) > 1 and len(state.schemas) > 1:
+        try:
+            specs = await conn_manager.get_federation_specs(state.connection_ids)
+            by_conn = {sp.get("connection_id"): sp for sp in specs}
+            for s in state.schemas:
+                sp = by_conn.get(s.get("connection_id"))
+                if sp:
+                    # file-type sources have no schema prefix in their own connector,
+                    # but in federation they become a real table alias.
+                    s["duckdb_alias"] = sp["alias"]
+            state.federation_specs = specs
+            state.is_federated = len(specs) > 1
+            if state.is_federated:
+                state.add_step(
+                    "schema_analyzer",
+                    f"Cross-database mode: federated {len(specs)} connections "
+                    f"({', '.join(sp['alias'] for sp in specs)})",
+                    "🔗",
+                )
+        except Exception as e:
+            logger.warning(f"Federation setup failed, falling back to single-connection: {e}")
+            state.is_federated = False
 
     all_tables = []
     for s in state.schemas:
@@ -213,11 +615,92 @@ async def analyze_schema(state: DBAgentState, conn_manager: ConnectionManager) -
     return state
 
 
+def _memory_context(state: DBAgentState) -> str:
+    """Rendered recent-conversation block for prompts (empty if no session)."""
+    from app.database_comm.conversation_memory import get_memory
+    return get_memory().render(state.session_id)
+
+
+async def classify_scope(state: DBAgentState) -> str:
+    """Decide whether the question should be answered from the database (SQL) or
+    as a general conversational/world-knowledge question.
+
+    Returns 'database' or 'general'. Defaults to 'database' on any failure so the
+    existing SQL pipeline behaviour is preserved when the classifier is unsure.
+    """
+    table_names: list[str] = []
+    for s in state.schemas:
+        for t in s.get("tables", []):
+            table_names.append(t["name"])
+    tables_preview = ", ".join(table_names[:60]) if table_names else "(none)"
+
+    mem = _memory_context(state)
+    mem_block = f"\n{mem}\n" if mem else ""
+
+    prompt = f"""Classify the user's message into exactly one category.
+
+- "database": asks about data, records, rows, counts, tables, schema, or anything
+  answerable by querying the connected database below. Follow-ups that refer to a
+  previous query/result ("those", "that table", "only the 2024 ones") are "database".
+- "general": general knowledge, world facts, math, coding help, opinions,
+  chit-chat, or anything NOT about the connected database's data.
+
+Connected database tables: {tables_preview}
+{mem_block}
+User message: "{state.question}"
+
+Reply with ONLY one word: database OR general"""
+
+    try:
+        gateway = LLMGateway.get_instance()
+        result = await gateway.generate(
+            prompt=prompt,
+            system_instruction="You are a precise router. Reply with exactly one word: 'database' or 'general'.",
+            temperature=0.0,
+            max_tokens=512,  # reasoning models need headroom before the 1-word answer
+            task_type=TaskType.CLASSIFY,
+        )
+        decision = (result or "").strip().lower()
+        return "general" if "general" in decision else "database"
+    except Exception as e:
+        logger.warning(f"Scope classification failed, defaulting to database: {e}")
+        return "database"
+
+
+async def answer_general(state: DBAgentState) -> DBAgentState:
+    """Answer a non-database question conversationally via the LLM."""
+    state.add_step("assistant", "Answering as a general question (no database query needed)", "💬")
+    mem = _memory_context(state)
+    prompt = f"{mem}\n\nUser question: {state.question}" if mem else state.question
+    try:
+        gateway = LLMGateway.get_instance()
+        answer = await gateway.generate(
+            prompt=prompt,
+            system_instruction=(
+                "You are a helpful, friendly AI assistant. Answer the user's question "
+                "clearly and accurately using markdown. Be concise. You are also connected "
+                "to the user's database, so if it's relevant you may remind them they can "
+                "ask questions about their data."
+            ),
+            temperature=0.4,
+            max_tokens=800,
+            task_type=TaskType.GENERAL,
+        )
+        state.answer = (answer or "").strip()
+        state.add_step("assistant", "Answer generated", "✅")
+    except Exception as e:
+        state.error = f"General answer failed: {str(e)}"
+        state.add_step("assistant", f"Failed: {str(e)[:100]}", "❌")
+    return state
+
+
 async def generate_sql(state: DBAgentState) -> DBAgentState:
     """Use LLM to generate SQL from natural language question + schema context."""
     state.add_step("query_generator", "Generating SQL from your question...", "🤖")
 
-    schema_text = _build_schema_text(state.schemas)
+    # F1: on large schemas, send only the question-relevant tables (RAG schema
+    # linking); small schemas get the full schema unchanged.
+    schema_text = await _schema_text_for_question(state, state.question)
     intent = state.intent
 
     # Determine dialect constraints based on intent and schemas
@@ -233,8 +716,37 @@ async def generate_sql(state: DBAgentState) -> DBAgentState:
             "DO NOT use DuckDB-specific functions (like generate_series). Use standard SQLite features only."
         )
 
+    mem = _memory_context(state)
+    mem_block = f"\n{mem}\n" if mem else ""
+
+    fed_block = ""
+    if state.is_federated:
+        fed_block = (
+            "\nCROSS-DATABASE MODE: the tables below come from MULTIPLE attached databases, "
+            "each under its own alias. You CAN JOIN across them using their qualified names "
+            "(alias.table or alias.schema.table exactly as shown). Treat them as one database.\n"
+        )
+
+    steps_block = ""
+    if state.step_results:
+        lines = ["\nRESULTS FROM PREVIOUS STEPS (build the next query on these facts):"]
+        for i, sr in enumerate(state.step_results, 1):
+            lines.append(f"  Step {i} SQL: {sr.get('sql', '')}")
+            lines.append(f"  Step {i} returned: {sr.get('summary', '')}")
+        steps_block = "\n".join(lines) + "\n"
+
     # Build intent-aware prompt
     if intent and intent.is_write:
+        ddl_rule = ""
+        if intent.intent == QueryIntent.DDL or intent.operation in (
+            "CREATE TABLE", "ALTER TABLE", "DROP TABLE"
+        ):
+            ddl_rule = (
+                "\n7. DDL RULES:"
+                "\n   - Use standard SQL DDL valid for the target engine shown in the schema."
+                "\n   - CREATE TABLE: pick sensible column types and declare a PRIMARY KEY."
+                "\n   - Qualify the table with its alias exactly as shown in the schema."
+            )
         pk_rule = (
             "\n6. PRIMARY KEY / AUTO-INCREMENT RULE (CRITICAL to avoid UNIQUE constraint errors):"
             "\n   - NEVER hardcode integer primary key values like 1, 2, 3 — these likely already exist!"
@@ -245,11 +757,21 @@ async def generate_sql(state: DBAgentState) -> DBAgentState:
             "\n     INSERT INTO invoices (CustomerId, InvoiceDate, ...) VALUES (1, '2024-01-01', ...), ..."
             "\n     -- Notice: InvoiceId is NOT listed — SQLite assigns it automatically."
         ) if is_sqlite else ""
+        fk_rule = (
+            "\n8. FOREIGN KEY RULE (CRITICAL — avoid FK constraint failures):"
+            "\n   - When inserting into a table with foreign key columns (marked '-> ref_table.ref_col' in the schema),"
+            "\n     you MUST use values that ACTUALLY EXIST in the referenced table."
+            "\n   - NEVER guess or hardcode FK values like 1, 2, 3 — they may not exist!"
+            "\n   - Use a subquery to pick a valid value, for example:"
+            "\n     (SELECT id FROM ref_table LIMIT 1)"
+            "\n   - Or use (SELECT id FROM ref_table ORDER BY RAND() LIMIT 1) for variety."
+            "\n   - If the referenced table might be empty, make the FK column NULL if it's nullable."
+        )
         intent_instruction = f"""
 The user wants to perform a {intent.operation} operation.
 Generate the appropriate {intent.operation} SQL statement.
 You ARE allowed to generate {intent.operation} statements — this has been pre-authorized.
-{pk_rule}
+{pk_rule}{ddl_rule}{fk_rule}
 """
     else:
         intent_instruction = """
@@ -260,7 +782,7 @@ Generate a SELECT query to answer the user's question.
 
 DATABASE SCHEMA:
 {schema_text}
-
+{fed_block}{mem_block}{steps_block}
 OPERATION TYPE: {intent.operation if intent else 'SELECT'}
 {intent_instruction}
 
@@ -273,6 +795,8 @@ CRITICAL RULES — follow these exactly:
 3. Return ONLY the SQL query — no explanations, no markdown code fences
 4. For counting rows across tables use subqueries, not file paths
 5. When the user asks about "tables", query the schema info already provided above
+6. If the question refers to a previous result ("those", "that", "them"), use the
+   recent conversation and previous-step results above to resolve it.
 
 USER QUESTION: {state.question}
 
@@ -293,7 +817,7 @@ SQL:"""
             prompt=prompt,
             system_instruction=system_instruction_txt,
             temperature=0.05,
-            max_tokens=600,
+            max_tokens=1500,  # avoid truncating long queries into invalid SQL
             task_type=TaskType.CODE,
         )
         # Clean up any accidental markdown fences
@@ -319,6 +843,39 @@ async def validate_sql(state: DBAgentState) -> DBAgentState:
     is_read_only = intent is None or intent.intent == QueryIntent.READ
 
     try:
+        # F6: Cross-check — if intent says READ but the SQL is actually a write,
+        # upgrade to write mode and force confirmation.
+        sql_class = classify_sql(state.generated_sql)
+        if is_read_only and sql_class in ("DML", "DDL", "DCL", "TCL"):
+            logger.warning(
+                f"Intent said READ but classify_sql says {sql_class} — "
+                f"upgrading to write mode. SQL: {state.generated_sql[:100]}"
+            )
+            state.add_step(
+                "validator",
+                f"⚠️ SQL classification mismatch: intent=READ but SQL is {sql_class}. "
+                f"Treating as a write operation (confirmation will be required).",
+                "⚠️",
+            )
+            is_read_only = False
+            # Patch the intent so downstream confirmation logic works correctly
+            if state.intent:
+                state.intent = IntentResult(
+                    intent=QueryIntent.DML if sql_class == "DML" else QueryIntent.DDL,
+                    operation=sql_class,
+                    risk_level="high",
+                    summary=f"SQL classified as {sql_class} (overridden from READ)",
+                    requires_confirmation=True,
+                )
+            else:
+                state.intent = IntentResult(
+                    intent=QueryIntent.DML if sql_class == "DML" else QueryIntent.DDL,
+                    operation=sql_class,
+                    risk_level="high",
+                    summary=f"SQL classified as {sql_class}",
+                    requires_confirmation=True,
+                )
+
         sanitized = QuerySanitizer.sanitize(state.generated_sql, read_only=is_read_only)
         state.generated_sql = sanitized
         state.sql_valid = True
@@ -337,9 +894,9 @@ async def validate_sql(state: DBAgentState) -> DBAgentState:
 
             state.add_step(
                 "validator",
-                f"SQL validated — {intent.operation} operation, "
+                f"SQL validated — {state.intent.operation if state.intent else 'WRITE'} operation, "
                 f"risk: {safety.risk_level.value}, "
-                f"{'confirmation required' if intent.requires_confirmation else 'safe to execute'}",
+                f"{'confirmation required' if state.intent and state.intent.requires_confirmation else 'safe to execute'}",
                 "⚠️" if safety.risk_level in (RiskLevel.HIGH, RiskLevel.CRITICAL) else "✅",
             )
         else:
@@ -370,10 +927,18 @@ async def execute_sql(
         start = time.perf_counter()
 
         if read_only:
-            result = await conn_manager.execute_query(
-                conn_id=conn_id, sql=state.generated_sql,
-                page=1, page_size=200,
-            )
+            # Cross-DB reads run against the federated session; single-connection
+            # reads use the owning connector. (Writes always go single-connection.)
+            if state.is_federated and state.federation_specs:
+                result = await conn_manager.execute_federated_query(
+                    specs=state.federation_specs, sql=state.generated_sql,
+                    page=1, page_size=200,
+                )
+            else:
+                result = await conn_manager.execute_query(
+                    conn_id=conn_id, sql=state.generated_sql,
+                    page=1, page_size=200,
+                )
             elapsed = (time.perf_counter() - start) * 1000
             state.results = {
                 "columns": result.columns,
@@ -450,18 +1015,41 @@ async def format_results(state: DBAgentState) -> DBAgentState:
     columns = state.results["columns"]
     row_count = state.results["row_count"]
 
+    # F4: attach a dynamic chart recommendation for this read result. The recommender
+    # never raises (table fallback contract); guard the import too so charts can never
+    # break the request path.
+    try:
+        from app.database_comm.charts import chart_for_results
+        state.results["chart"] = chart_for_results(
+            question=state.question,
+            sql=state.generated_sql,
+            operation="DQL",
+            columns=columns,
+            rows=state.results["rows"],
+        )
+    except Exception as e:
+        logger.debug(f"Chart recommendation skipped: {e}")
+
     results_text = f"Columns: {', '.join(columns)}\n"
     results_text += f"Total rows returned: {row_count}\n"
     results_text += "Sample data:\n"
     for row in preview_rows:
         results_text += "  " + " | ".join(str(v) if v is not None else "NULL" for v in row) + "\n"
 
+    # Multi-step: include earlier steps so the answer reflects the whole chain.
+    steps_text = ""
+    if len(state.step_results) > 1:
+        lines = ["This answer combines multiple query steps:"]
+        for i, sr in enumerate(state.step_results, 1):
+            lines.append(f"  Step {i}: {sr.get('sql','')} -> {sr.get('summary','')}")
+        steps_text = "\n".join(lines) + "\n"
+
     prompt = f"""You are a helpful data analyst. Summarize the SQL query results to answer the user's question.
 
 USER QUESTION: {state.question}
 SQL EXECUTED: {state.generated_sql}
 ROWS RETURNED: {row_count}
-
+{steps_text}
 RESULTS:
 {results_text}
 
@@ -496,6 +1084,141 @@ Write a clear, friendly answer:
     return state
 
 
+# ── Multi-Step (Agentic) Read Helpers ─────────────────────────────────────────
+
+def _summarize_results(results: Optional[dict], max_rows: int = 5) -> str:
+    """Compact one-line summary of a result set for step memory / planning."""
+    if not results:
+        return "no results"
+    cols = results.get("columns", [])
+    rows = results.get("rows", [])
+    n = results.get("row_count", len(rows))
+    sample = "; ".join(", ".join(str(v) for v in r) for r in rows[:max_rows])
+    out = f"{n} row(s); columns: {', '.join(map(str, cols))}"
+    if sample:
+        out += f"; sample: {sample[:400]}"
+    return out
+
+
+async def _read_step(state: DBAgentState, conn_manager: ConnectionManager) -> bool:
+    """Run ONE read step (generate → validate → execute) with retries.
+
+    Mutates state; returns True on success, False on unrecoverable error.
+    Does not yield — callers stream by slicing state.thinking_steps.
+    """
+    for attempt in range(state.max_retries + 1):
+        state.retry_count = attempt
+        await generate_sql(state)
+        if state.error:
+            return False
+        await validate_sql(state)
+        if not state.sql_valid:
+            if attempt < state.max_retries:
+                state.add_step("agent", f"Retrying SQL generation (attempt {attempt + 2})...", "🔄")
+                continue
+            state.error = f"SQL validation failed after {state.max_retries + 1} attempts"
+            return False
+        await execute_sql(state, conn_manager, read_only=True)
+        if state.error and "Execution failed" in state.error:
+            if attempt < state.max_retries:
+                state.validation_error = state.error
+                state.error = None
+                state.add_step("agent", f"Retrying after execution error (attempt {attempt + 2})...", "🔄")
+                continue
+            return False
+        return True
+    return False
+
+
+async def _need_more_steps(state: DBAgentState) -> bool:
+    """Ask the LLM whether another query is needed to fully answer the question."""
+    lines = [f"Step {i}: {sr.get('sql','')} -> {sr.get('summary','')}"
+             for i, sr in enumerate(state.step_results, 1)]
+    prompt = (
+        f"User question: {state.question}\n\n"
+        f"Queries run so far and their results:\n" + "\n".join(lines) +
+        "\n\nIs MORE data from another SQL query needed to FULLY answer the question? "
+        "If the question is already answerable from the results above, say no. "
+        "Reply with ONLY 'yes' or 'no'."
+    )
+    try:
+        gateway = LLMGateway.get_instance()
+        out = await gateway.generate(
+            prompt=prompt,
+            system_instruction="You decide if another query is needed. Reply only 'yes' or 'no'.",
+            temperature=0.0, max_tokens=512, task_type=TaskType.CLASSIFY,
+        )
+        return (out or "").strip().lower().startswith("y")
+    except Exception:
+        return False
+
+
+# ── Persistent History / Audit Log (F2) ───────────────────────────────────────
+# Strong refs to in-flight background log tasks so they aren't GC'd mid-write.
+_history_tasks: set = set()
+
+
+async def _persist_history(state: "DBAgentState", status: str = "completed") -> None:
+    """Best-effort write of this turn to the persistent query_log (F2). Never raises.
+
+    Stores a JSON snapshot of the result (columns + rows) so the turn can later be
+    re-displayed in the History panel and exported to CSV/XLSX (F3). Tenant-scoped
+    by the owning connection_id (the first selected connection)."""
+    try:
+        from app.database_comm import metadata_store
+        conn_id = state.connection_ids[0] if state.connection_ids else None
+        results = state.results or None
+        snapshot = None
+        rows_returned = 0
+        if results:
+            snapshot = {"columns": results.get("columns", []), "rows": results.get("rows", [])}
+            rows_returned = results.get("row_count", len(results.get("rows", []) or []))
+        await metadata_store.log_query(
+            connection_id=conn_id,
+            session_id=state.session_id,
+            question=state.question,
+            sql=state.generated_sql or "",
+            status=status,
+            rows_returned=rows_returned,
+            result_rows=snapshot,
+            intent=(state.intent.intent.value if state.intent else None),
+            operation=(state.intent.operation if state.intent else None),
+            execution_time_ms=state.execution_time_ms,
+        )
+    except Exception as e:
+        logger.debug(f"History log skipped: {e}")
+
+
+def _fire_history(state: "DBAgentState", status: str = "completed") -> None:
+    """Schedule a best-effort history write without blocking the response path."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_persist_history(state, status))
+    _history_tasks.add(task)
+    task.add_done_callback(_history_tasks.discard)
+
+
+def _save_turn(state: DBAgentState) -> None:
+    """Persist this exchange to conversation memory for follow-ups."""
+    _fire_history(state)  # F2: also record it in the persistent audit log
+    try:
+        from app.database_comm.conversation_memory import get_memory, Turn
+        if not state.session_id:
+            return
+        summary = _summarize_results(state.results) if state.results else ""
+        get_memory().add(state.session_id, Turn(
+            question=state.question,
+            sql=state.generated_sql,
+            answer=state.answer or "",
+            result_summary=summary,
+            intent=state.intent.intent.value if state.intent else "READ",
+        ))
+    except Exception as e:
+        logger.debug(f"Memory save skipped: {e}")
+
+
 # ── Main Agent Runner ────────────────────────────────────────────────────────
 
 class DBAgent:
@@ -508,10 +1231,15 @@ class DBAgent:
         self.conn_manager = conn_manager
 
     async def run(
-        self, question: str, connection_ids: list[str]
+        self, question: str, connection_ids: list[str], session_id: Optional[str] = None
     ) -> DBAgentState:
         """Execute the full NL-to-SQL pipeline (non-streaming)."""
-        state = DBAgentState(question=question, connection_ids=connection_ids)
+        state = DBAgentState(question=question, connection_ids=connection_ids, session_id=session_id)
+
+        # Conversational short-circuit: greetings / thanks / help need no SQL.
+        if _answer_smalltalk(state):
+            _save_turn(state)
+            return state
 
         # Step 1: Detect intent
         state = await detect_intent(state)
@@ -522,38 +1250,69 @@ class DBAgent:
             state.error = "No schemas loaded — check connections"
             return state
 
-        # Step 3-4: Generate → Validate (with retries)
-        for attempt in range(state.max_retries + 1):
-            state.retry_count = attempt
-            state = await generate_sql(state)
-            if state.error:
-                return state
+        # Route: general (non-database) questions are answered conversationally.
+        if await classify_scope(state) == "general":
+            await answer_general(state)
+            _save_turn(state)
+            return state
 
-            state = await validate_sql(state)
-            if not state.sql_valid:
-                if attempt < state.max_retries:
-                    state.add_step("agent", f"Retrying SQL generation (attempt {attempt + 2})...", "🔄")
-                    continue
-                else:
+        # Short-circuit: answer table-metadata questions from the loaded schema.
+        if _answer_metadata_question(state):
+            _save_turn(state)
+            return state
+
+        is_write = bool(state.intent and state.intent.is_write)
+
+        if is_write:
+            # ── Write path: single statement → validate → confirmation gate ──
+            for attempt in range(state.max_retries + 1):
+                state.retry_count = attempt
+                await generate_sql(state)
+                if state.error:
+                    return state
+                await validate_sql(state)
+                if not state.sql_valid:
+                    if attempt < state.max_retries:
+                        state.add_step("agent", f"Retrying SQL generation (attempt {attempt + 2})...", "🔄")
+                        continue
                     state.error = f"SQL validation failed after {state.max_retries + 1} attempts"
                     return state
 
-            # Step 5: Execute — write ops run directly (no confirmation gate)
-            is_read = state.intent is None or state.intent.intent == QueryIntent.READ
-            state = await execute_sql(state, self.conn_manager, read_only=is_read)
-
-            if state.error and "Execution failed" in state.error:
-                if attempt < state.max_retries:
-                    state.validation_error = state.error
-                    state.error = None
-                    state.add_step("agent", f"Retrying after execution error (attempt {attempt + 2})...", "🔄")
-                    continue
-                else:
+                if _confirmation_required(state.intent, state.safety_analysis):
+                    _create_pending(state)
+                    state.add_step("confirmation", "Waiting for your confirmation before executing", "⏸️")
                     return state
-            break
 
-        # Step 7: Format results
+                await execute_sql(state, self.conn_manager, read_only=False)
+                if state.error and "Execution failed" in state.error:
+                    if attempt < state.max_retries:
+                        state.validation_error = state.error
+                        state.error = None
+                        state.add_step("agent", f"Retrying after execution error (attempt {attempt + 2})...", "🔄")
+                        continue
+                    return state
+                break
+        else:
+            # ── Multi-step read path: chain queries until the question is answered ──
+            max_steps = max(1, getattr(get_settings(), "db_agent_max_steps", 6))
+            for step in range(max_steps):
+                state.steps_taken = step + 1
+                state.validation_error = ""
+                if not await _read_step(state, self.conn_manager):
+                    return state
+                state.step_results.append({
+                    "sql": state.generated_sql,
+                    "summary": _summarize_results(state.results),
+                    "results": state.results,
+                })
+                if step + 1 >= max_steps:
+                    break
+                if not await _need_more_steps(state):
+                    break
+
+        # Format results / synthesize
         state = await format_results(state)
+        _save_turn(state)
         return state
 
     async def execute_confirmed(
@@ -598,8 +1357,41 @@ class DBAgent:
 
         return state
 
+    async def execute_direct(
+        self, sql: str, connection_ids: list[str], session_id: Optional[str] = None
+    ) -> DBAgentState:
+        """Execute a user-confirmed write straight from client-provided SQL.
+
+        Used when the in-memory pending confirmation is gone (server reload, TTL,
+        different worker). The SQL is re-classified and re-validated (safety
+        analysis + sanitizer) before running — confirmation already happened in
+        the UI, so this runs the write without re-prompting.
+        """
+        state = DBAgentState(
+            question="(confirmed operation)", connection_ids=connection_ids, session_id=session_id,
+        )
+        state.generated_sql = (sql or "").strip()
+        if not state.generated_sql:
+            state.error = "No SQL provided to execute."
+            return state
+        if not connection_ids:
+            state.error = "No connection selected for the confirmed operation."
+            return state
+
+        # Re-detect intent from the SQL so validation runs in write mode.
+        state.intent = await IntentDetector().detect(state.generated_sql)
+        state = await validate_sql(state)
+        if not state.sql_valid:
+            return state
+
+        state = await execute_sql(state, self.conn_manager, read_only=False)
+        if not state.error:
+            state = await format_results(state)
+            _save_turn(state)
+        return state
+
     async def run_stream(
-        self, question: str, connection_ids: list[str]
+        self, question: str, connection_ids: list[str], session_id: Optional[str] = None
     ) -> AsyncIterator[dict]:
         """
         Streaming version: yields SSE events as the agent works.
@@ -616,8 +1408,24 @@ class DBAgent:
           {"type": "error", "data": "..."}              — error message
           {"type": "clarification_needed", "data": "..."} — agent asks user
         """
-        state = DBAgentState(question=question, connection_ids=connection_ids)
+        state = DBAgentState(question=question, connection_ids=connection_ids, session_id=session_id)
         start_time = time.perf_counter()
+
+        # Conversational short-circuit: greetings / thanks / help need no SQL.
+        if _answer_smalltalk(state):
+            for step in state.thinking_steps:
+                yield {"type": "thinking", "data": step}
+            _save_turn(state)
+            yield {"type": "text", "data": state.answer}
+            yield {"type": "done", "data": {
+                "total_ms": round((time.perf_counter() - start_time) * 1000, 1),
+                "execution_ms": 0.0,
+                "retries": 0,
+                "sql": "",
+                "intent": "READ",
+                "operation": "NONE",
+            }}
+            return
 
         # Step 1: Detect intent
         state = await detect_intent(state)
@@ -646,75 +1454,157 @@ class DBAgent:
             yield {"type": "error", "data": "No schemas loaded — check your connections"}
             return
 
-        # Step 3-4: Generate → Validate (with retries)
-        for attempt in range(state.max_retries + 1):
-            state.retry_count = attempt
-            prev_steps = len(state.thinking_steps)
-
-            state = await generate_sql(state)
+        # Route: general (non-database) questions are answered conversationally.
+        prev_steps = len(state.thinking_steps)
+        if await classify_scope(state) == "general":
+            state = await answer_general(state)
             for step in state.thinking_steps[prev_steps:]:
                 yield {"type": "thinking", "data": step}
             if state.error:
                 yield {"type": "error", "data": state.error}
                 return
+            _save_turn(state)
+            yield {"type": "text", "data": state.answer}
+            yield {"type": "done", "data": {
+                "total_ms": round((time.perf_counter() - start_time) * 1000, 1),
+                "execution_ms": 0.0,
+                "retries": 0,
+                "sql": "",
+                "intent": "GENERAL",
+                "operation": "NONE",
+            }}
+            return
 
-            # Yield SQL
+        # Short-circuit: answer table-metadata questions from the loaded schema.
+        prev_steps = len(state.thinking_steps)
+        if _answer_metadata_question(state):
+            for step in state.thinking_steps[prev_steps:]:
+                yield {"type": "thinking", "data": step}
             yield {"type": "sql", "data": state.generated_sql}
+            if state.results:
+                yield {"type": "results", "data": state.results}
+            _save_turn(state)
+            yield {"type": "text", "data": state.answer}
+            total_ms = (time.perf_counter() - start_time) * 1000
+            yield {"type": "done", "data": {
+                "total_ms": round(total_ms, 1),
+                "execution_ms": 0.0,
+                "retries": 0,
+                "sql": state.generated_sql,
+                "intent": state.intent.intent.value if state.intent else "READ",
+                "operation": state.intent.operation if state.intent else "SELECT",
+            }}
+            return
 
-            prev_steps = len(state.thinking_steps)
-            state = await validate_sql(state)
-            for step in state.thinking_steps[prev_steps:]:
-                yield {"type": "thinking", "data": step}
+        is_write = bool(state.intent and state.intent.is_write)
 
-            if not state.sql_valid:
-                if attempt < state.max_retries:
-                    yield {"type": "thinking", "data": {
-                        "agent": "agent", "step": f"Retrying (attempt {attempt + 2})...", "icon": "🔄"
-                    }}
-                    continue
-                else:
-                    # Exhausted retries — ask for clarification
-                    yield {
-                        "type": "clarification_needed",
-                        "data": (
-                            f"I couldn't generate a valid SQL query after {state.max_retries + 1} attempts. "
-                            f"Last error: {state.validation_error}\n\n"
-                            f"Could you rephrase your question or provide more details?"
-                        ),
-                    }
-                    return
-
-            # Step 5: Execute — write ops run directly (no confirmation gate)
-            prev_steps = len(state.thinking_steps)
-            is_read = state.intent is None or state.intent.intent == QueryIntent.READ
-            state = await execute_sql(state, self.conn_manager, read_only=is_read)
-            for step in state.thinking_steps[prev_steps:]:
-                yield {"type": "thinking", "data": step}
-
-            if state.error and "Execution failed" in state.error:
-                if attempt < state.max_retries:
-                    state.validation_error = state.error
-                    state.error = None
-                    yield {"type": "thinking", "data": {
-                        "agent": "agent", "step": f"Retrying after execution error (attempt {attempt + 2})...", "icon": "🔄"
-                    }}
-                    continue
-                else:
+        if is_write:
+            # ── Write path: single statement → validate → confirmation gate ──
+            for attempt in range(state.max_retries + 1):
+                state.retry_count = attempt
+                prev_steps = len(state.thinking_steps)
+                await generate_sql(state)
+                for step in state.thinking_steps[prev_steps:]:
+                    yield {"type": "thinking", "data": step}
+                if state.error:
                     yield {"type": "error", "data": state.error}
                     return
-            break
+                yield {"type": "sql", "data": state.generated_sql}
 
-        # Yield results
-        if state.results:
-            yield {"type": "results", "data": state.results}
+                prev_steps = len(state.thinking_steps)
+                await validate_sql(state)
+                for step in state.thinking_steps[prev_steps:]:
+                    yield {"type": "thinking", "data": step}
+                if not state.sql_valid:
+                    if attempt < state.max_retries:
+                        yield {"type": "thinking", "data": {
+                            "agent": "agent", "step": f"Retrying (attempt {attempt + 2})...", "icon": "🔄"}}
+                        continue
+                    yield {"type": "clarification_needed", "data": (
+                        f"I couldn't generate a valid SQL query after {state.max_retries + 1} attempts. "
+                        f"Last error: {state.validation_error}\n\nCould you rephrase your question?")}
+                    return
 
-        # Step 7: Format
+                # Confirmation gate — pause unless autonomy says otherwise.
+                if _confirmation_required(state.intent, state.safety_analysis):
+                    confirmation_id = _create_pending(state)
+                    state.add_step("confirmation", "Waiting for your confirmation before executing", "⏸️")
+                    yield {"type": "thinking", "data": state.thinking_steps[-1]}
+                    if state.safety_analysis:
+                        yield {"type": "safety_analysis", "data": _safety_payload(state.safety_analysis)}
+                    yield {"type": "confirmation_required", "data": {
+                        "confirmation_id": confirmation_id,
+                        "sql": state.generated_sql,
+                        "operation": state.intent.operation,
+                        "risk_level": state.intent.risk_level,
+                        "summary": state.intent.summary,
+                        "requires_typed_confirmation": _needs_typed_confirmation(
+                            state.intent, state.safety_analysis),
+                    }}
+                    yield {"type": "done", "data": {
+                        "total_ms": round((time.perf_counter() - start_time) * 1000, 1),
+                        "execution_ms": 0.0, "retries": state.retry_count,
+                        "sql": state.generated_sql, "intent": state.intent.intent.value,
+                        "operation": state.intent.operation}}
+                    return
+
+                prev_steps = len(state.thinking_steps)
+                await execute_sql(state, self.conn_manager, read_only=False)
+                for step in state.thinking_steps[prev_steps:]:
+                    yield {"type": "thinking", "data": step}
+                if state.error and "Execution failed" in state.error:
+                    if attempt < state.max_retries:
+                        state.validation_error = state.error
+                        state.error = None
+                        yield {"type": "thinking", "data": {
+                            "agent": "agent", "step": f"Retrying after execution error (attempt {attempt + 2})...", "icon": "🔄"}}
+                        continue
+                    yield {"type": "error", "data": state.error}
+                    return
+                break
+            if state.results:
+                yield {"type": "results", "data": state.results}
+        else:
+            # ── Multi-step read path: chain queries until the answer is complete ──
+            max_steps = max(1, getattr(get_settings(), "db_agent_max_steps", 6))
+            for step_idx in range(max_steps):
+                state.steps_taken = step_idx + 1
+                state.validation_error = ""
+                if max_steps > 1 and step_idx > 0:
+                    yield {"type": "thinking", "data": {
+                        "agent": "agent", "step": f"Step {step_idx + 1}: gathering more data...", "icon": "🧩"}}
+                prev_steps = len(state.thinking_steps)
+                ok = await _read_step(state, self.conn_manager)
+                for s in state.thinking_steps[prev_steps:]:
+                    yield {"type": "thinking", "data": s}
+                if not ok:
+                    yield {"type": "error", "data": state.error or "Query failed"}
+                    return
+                yield {"type": "sql", "data": state.generated_sql}
+                if state.results:
+                    yield {"type": "results", "data": state.results}
+                state.step_results.append({
+                    "sql": state.generated_sql,
+                    "summary": _summarize_results(state.results),
+                    "results": state.results,
+                })
+                if step_idx + 1 >= max_steps:
+                    break
+                if not await _need_more_steps(state):
+                    break
+
+        # Synthesize the final answer
         prev_steps = len(state.thinking_steps)
         state = await format_results(state)
         for step in state.thinking_steps[prev_steps:]:
             yield {"type": "thinking", "data": step}
 
-        # Stream the answer
+        # F4: stream the dynamic chart spec (separate event — the results event was
+        # already emitted inside the read loop above). The frontend renders Chart/Table.
+        if state.results and state.results.get("chart"):
+            yield {"type": "chart", "data": state.results["chart"]}
+
+        _save_turn(state)
         if state.answer:
             yield {"type": "text", "data": state.answer}
 

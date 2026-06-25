@@ -136,11 +136,12 @@ export const databaseApi = {
     question: string,
     connectionIds: string[],
     onEvent: (event: { type: string; data: unknown }) => void,
+    sessionId?: string,
   ): Promise<void> => {
     const res = await fetch(`${API_BASE}/db/nl-query/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ question, connection_ids: connectionIds }),
+      body: JSON.stringify({ question, connection_ids: connectionIds, session_id: sessionId }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -198,6 +199,9 @@ export const databaseApi = {
     confirmationId: string,
     action: 'execute' | 'cancel' | 'edit',
     editedSql?: string,
+    sql?: string,
+    connectionIds?: string[],
+    sessionId?: string,
   ) =>
     apiFetch<{
       success: boolean;
@@ -212,6 +216,11 @@ export const databaseApi = {
         confirmation_id: confirmationId,
         action,
         edited_sql: editedSql,
+        // Echo the SQL + connection so the server can still run it if the
+        // in-memory pending confirmation was lost (reload / TTL / other worker).
+        sql,
+        connection_ids: connectionIds,
+        session_id: sessionId,
       }),
     }),
 };
