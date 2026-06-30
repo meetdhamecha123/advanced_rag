@@ -12,12 +12,12 @@ import {
 import {
   ArrowUp, Bot, RotateCcw, ChevronDown, ChevronUp,
   Copy, Trash2, Sparkles, ShieldAlert, Check, X, Edit3, AlertTriangle,
-  BarChart3, Table2,
+  BarChart3, Table2, History as HistoryIcon, Download,
 } from 'lucide-react';
 import { useTheme } from '@mui/material/styles';
 import type { Theme } from '@mui/material/styles';
-import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData, type ChartSpec, type ChartType } from '@/stores/useDatabaseStore';
-import { databaseApi } from '@/api/database';
+import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData, type ChartSpec, type ChartType, type LocateData } from '@/stores/useDatabaseStore';
+import { databaseApi, type HistoryItem } from '@/api/database';
 import { useSnackbar } from 'notistack';
 import ChartView from './ChartView';
 
@@ -305,6 +305,88 @@ function ToggleBtn({
   );
 }
 
+// F3 — trigger a browser download for a server export URL (Content-Disposition
+// attachment makes the browser save rather than navigate).
+function triggerDownload(url: string) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.rel = 'noopener';
+  a.click();
+}
+
+// F3 — client-side CSV of an in-memory result block (no query_id needed; instant).
+function downloadResultCsv(results: ChatMessage['results']) {
+  if (!results) return;
+  const esc = (v: unknown) => {
+    if (v === null || v === undefined) return '';
+    const s = String(v);
+    return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const lines = [results.columns.map(esc).join(',')];
+  for (const r of results.rows) lines.push(r.map(esc).join(','));
+  const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'result.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function CsvBtn({ results, theme }: { results: ChatMessage['results']; theme: Theme }) {
+  if (!results || !results.rows?.length) return null;
+  return (
+    <Box
+      role="button"
+      tabIndex={0}
+      onClick={() => downloadResultCsv(results)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); downloadResultCsv(results); } }}
+      sx={{
+        display: 'flex', alignItems: 'center', gap: 0.4, px: 0.9, height: 22,
+        borderRadius: '6px', cursor: 'pointer', userSelect: 'none', outline: 'none',
+        color: 'text.secondary', border: '1px solid transparent',
+        '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.05), color: 'primary.main' },
+        '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
+      }}
+    >
+      <Download size={12} />
+      <Typography variant="caption" sx={{ fontSize: 10.5, fontWeight: 600 }}>CSV</Typography>
+    </Box>
+  );
+}
+
+// F5 — grouped cross-table value-locator hits.
+function LocateView({ locate }: { locate: LocateData }) {
+  const theme = useTheme();
+  if (!locate.groups?.length) return null;
+  return (
+    <Box sx={{ my: 1.25, display: 'flex', flexDirection: 'column', gap: 1.25 }}>
+      {locate.groups.map((g, i) => (
+        <Box key={`${g.connection_id}-${g.table}-${i}`}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.5, flexWrap: 'wrap' }}>
+            <Typography variant="caption" sx={{ fontSize: 12, fontWeight: 700, color: 'text.primary' }}>
+              {g.table}
+            </Typography>
+            {g.columns.map((c) => (
+              <Box key={c} sx={{
+                px: 0.7, height: 18, display: 'flex', alignItems: 'center', borderRadius: '5px',
+                bgcolor: alpha(theme.palette.primary.main, 0.1),
+                border: `1px solid ${alpha(theme.palette.primary.main, 0.25)}`,
+              }}>
+                <Typography variant="caption" sx={{ fontSize: 9.5, fontWeight: 600, color: 'primary.main' }}>{c}</Typography>
+              </Box>
+            ))}
+            <Typography variant="caption" sx={{ fontSize: 10, color: 'text.disabled' }}>
+              {g.rowcount} row(s)
+            </Typography>
+          </Box>
+          <ResultTable results={{ columns: g.result.columns, rows: g.result.rows, row_count: g.rowcount }} />
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 function ResultView({ results, chart }: { results: ChatMessage['results']; chart?: ChartSpec }) {
   const theme = useTheme();
   const hasChart = !!chart && chart.type !== 'none' && chart.type !== 'table'
@@ -322,7 +404,14 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
   }, [chart?.type]);
 
   if (!results) return null;
-  if (!hasChart || !chart) return <ResultTable results={results} />;
+  if (!hasChart || !chart) return (
+    <Box sx={{ my: 1.25 }}>
+      {!!results.rows?.length && (
+        <Box sx={{ display: 'flex', mb: 0.5 }}><CsvBtn results={results} theme={theme} /></Box>
+      )}
+      <ResultTable results={results} />
+    </Box>
+  );
 
   const altTypes: ChartType[] = (chart.options ?? [])
     .filter((o) => o !== 'none' && o !== 'table');
@@ -333,6 +422,7 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.75, flexWrap: 'wrap' }}>
         <ToggleBtn active={mode === 'chart'} onClick={() => setMode('chart')} icon={<BarChart3 size={12} />} label="Chart" theme={theme} />
         <ToggleBtn active={mode === 'table'} onClick={() => setMode('table')} icon={<Table2 size={12} />} label="Table" theme={theme} />
+        <CsvBtn results={results} theme={theme} />
         {mode === 'chart' && typeOptions.length > 1 && (
           <Box sx={{ display: 'flex', gap: 0.4, ml: 0.75, flexWrap: 'wrap' }}>
             {typeOptions.map((o) => (
@@ -693,6 +783,7 @@ function Bubble({ msg }: { msg: ChatMessage }) {
         {msg.confirmation_id && msg.confirmation_status === 'pending' && (
           <ConfirmationBar msg={msg} />
         )}
+        {msg.locate && <LocateView locate={msg.locate} />}
         {msg.results && <ResultView results={msg.results} chart={msg.chart} />}
         {msg.content && <MD text={msg.content} />}
         {msg.loading && <TypingDots />}
@@ -734,10 +825,37 @@ export default function DatabaseChat() {
   );
   const [input, setInput] = useState('');
 
+  // F2 — query history panel
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<HistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
   const {
     selectedConnectionIds, chatMessages, addChatMessage,
     updateLastMessage, chatLoading, setChatLoading, clearChat,
   } = useDatabaseStore();
+
+  const loadHistory = useCallback(async () => {
+    const cid = useDatabaseStore.getState().selectedConnectionIds[0];
+    if (!cid) { setHistoryItems([]); return; }
+    setHistoryLoading(true);
+    try {
+      const res = await databaseApi.getHistory(cid, 50);
+      setHistoryItems(res.history);
+    } catch {
+      setHistoryItems([]);
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  const toggleHistory = useCallback(() => {
+    setHistoryOpen((open) => {
+      const next = !open;
+      if (next) loadHistory();
+      return next;
+    });
+  }, [loadHistory]);
 
   // Auto-scroll
   useEffect(() => {
@@ -779,6 +897,7 @@ export default function DatabaseChat() {
           case 'sql': updateLastMessage({ sql: event.data as string }); break;
           case 'results': updateLastMessage({ results: event.data as ChatMessage['results'] }); break;
           case 'chart': updateLastMessage({ chart: event.data as ChartSpec }); break;
+          case 'locate': updateLastMessage({ locate: event.data as LocateData }); break;
           case 'safety_analysis':
             updateLastMessage({ safety_analysis: event.data as SafetyAnalysisData });
             break;
@@ -860,6 +979,15 @@ export default function DatabaseChat() {
           </Box>
         )}
 
+        {selectedConnectionIds.length > 0 && (
+          <Tooltip title="Query history" arrow>
+            <IconButton size="small" onClick={toggleHistory} aria-label="Query history"
+              sx={{ p: 0.4, color: historyOpen ? 'primary.main' : 'text.disabled', '&:hover': { color: 'text.secondary' } }}>
+              <HistoryIcon size={14} />
+            </IconButton>
+          </Tooltip>
+        )}
+
         {chatMessages.length > 0 && (
           <Tooltip title="Clear conversation" arrow>
             <IconButton size="small" onClick={clearChat} aria-label="Clear chat" sx={{ p: 0.4, color: 'text.disabled', '&:hover': { color: 'text.secondary' } }}>
@@ -868,6 +996,88 @@ export default function DatabaseChat() {
           </Tooltip>
         )}
       </Box>
+
+      {/* ── History panel (F2) ── */}
+      <Collapse in={historyOpen} sx={{ flexShrink: 0 }}>
+        <Box sx={{
+          maxHeight: 220, overflowY: 'auto',
+          borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)'}`,
+          bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
+        }}>
+          <Box sx={{ px: 1.5, py: 0.75, display: 'flex', alignItems: 'center', gap: 0.5 }}>
+            <HistoryIcon size={12} style={{ color: theme.palette.text.secondary }} />
+            <Typography variant="caption" sx={{ fontSize: 10.5, fontWeight: 600, color: 'text.secondary', flex: 1 }}>
+              Recent queries
+            </Typography>
+            <Tooltip title="Refresh" arrow>
+              <IconButton size="small" onClick={loadHistory} aria-label="Refresh history" sx={{ p: 0.3, color: 'text.disabled' }}>
+                <RotateCcw size={11} />
+              </IconButton>
+            </Tooltip>
+          </Box>
+          {historyLoading ? (
+            <Box sx={{ px: 1.5, py: 1, display: 'flex', justifyContent: 'center' }}>
+              <CircularProgress size={14} />
+            </Box>
+          ) : historyItems.length === 0 ? (
+            <Typography variant="caption" sx={{ display: 'block', px: 1.5, pb: 1, fontSize: 11, color: 'text.disabled' }}>
+              No past queries yet.
+            </Typography>
+          ) : (
+            historyItems.map((h) => {
+              const cid = h.connection_id || selectedConnectionIds[0];
+              return (
+                <Box
+                  key={h.id}
+                  sx={{
+                    px: 1.5, py: 0.6, display: 'flex', alignItems: 'center', gap: 0.75,
+                    borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'}`,
+                    '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.06) },
+                  }}
+                >
+                  <Box
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => { setInput(h.question); setHistoryOpen(false); textRef.current?.focus(); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { setInput(h.question); setHistoryOpen(false); } }}
+                    sx={{ flex: 1, minWidth: 0, cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 0.15, outline: 'none' }}
+                  >
+                    <Typography variant="caption" sx={{ fontSize: 11.5, color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {h.question}
+                    </Typography>
+                    <Typography variant="caption" sx={{ fontSize: 9.5, color: 'text.disabled' }}>
+                      {(h.operation || h.intent || '—')} · {h.rows_returned ?? 0} rows
+                    </Typography>
+                  </Box>
+                  {!!h.rows_returned && !!cid && (
+                    <Box sx={{ display: 'flex', gap: 0.3, flexShrink: 0 }}>
+                      {(['csv', 'xlsx'] as const).map((fmt) => (
+                        <Tooltip key={fmt} title={`Download ${fmt.toUpperCase()}`} arrow>
+                          <Box
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => triggerDownload(databaseApi.exportUrl(h.id, cid, fmt))}
+                            onKeyDown={(e) => { if (e.key === 'Enter') triggerDownload(databaseApi.exportUrl(h.id, cid, fmt)); }}
+                            sx={{
+                              px: 0.6, height: 18, display: 'flex', alignItems: 'center',
+                              borderRadius: '4px', cursor: 'pointer', userSelect: 'none', outline: 'none',
+                              fontSize: 9, fontWeight: 700, letterSpacing: 0.3, color: 'text.disabled',
+                              border: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)'}`,
+                              '&:hover': { color: 'primary.main', borderColor: alpha(theme.palette.primary.main, 0.4) },
+                            }}
+                          >
+                            {fmt.toUpperCase()}
+                          </Box>
+                        </Tooltip>
+                      ))}
+                    </Box>
+                  )}
+                </Box>
+              );
+            })
+          )}
+        </Box>
+      </Collapse>
 
       {/* ── Messages ── */}
       <Box

@@ -4,6 +4,7 @@ from loguru import logger
 
 _GLOBAL_OVERRIDES = {
     ("gmail", "send_email"): ActionSafety.WRITE_DESTRUCTIVE,
+    ("gmail", "send_email_with_attachment"): ActionSafety.WRITE_DESTRUCTIVE,
     ("gmail", "forward_email"): ActionSafety.WRITE_DESTRUCTIVE,
     ("drive", "delete_file"): ActionSafety.IRREVERSIBLE,
     ("drive", "share_file"): ActionSafety.WRITE_DESTRUCTIVE,

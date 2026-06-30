@@ -152,9 +152,9 @@ export default function Integrations() {
     }
   };
 
-  const handleDisconnect = async (providerId: string, email: string) => {
+  const handleDisconnect = async (providerId: string, userId: string) => {
     try {
-      await disconnectProvider(providerId, email);
+      await disconnectProvider(providerId, userId);
       loadData();
     } catch (err: any) {
       setError(err.message);
@@ -313,7 +313,7 @@ export default function Integrations() {
                     <Tooltip title="Disconnect">
                       <IconButton
                         size="small"
-                        onClick={() => handleDisconnect(provider.id, conn.email)}
+                        onClick={() => handleDisconnect(provider.id, conn.user_id)}
                         sx={{ color: theme.palette.error.main }}
                       >
                         <DisconnectIcon fontSize="small" />

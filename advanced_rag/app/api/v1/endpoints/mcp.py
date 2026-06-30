@@ -59,6 +59,11 @@ class MCPActionsResponse(BaseModel):
 
 # ── Provider Registry ────────────────────────────────────────────────────────
 
+# Providers authenticated by a server-side API key (settings/.env) rather than a
+# per-user OAuth token — the token gate is skipped for these.
+_NO_AUTH_PROVIDERS = {"web"}
+
+
 def _get_provider(provider_name: str):
     """Get an MCP provider instance by name."""
     if provider_name == "gmail":
@@ -81,6 +86,10 @@ def _get_provider(provider_name: str):
         from app.integrations.providers.slack.tools import SlackReadTool, SlackWriteTool
         return {"read": SlackReadTool(), "write": SlackWriteTool()}
 
+    elif provider_name == "web":
+        from app.integrations.providers.web.tools import WebSearchTool
+        return {"read": WebSearchTool()}
+
     raise HTTPException(status_code=400, detail=f"Unknown provider: {provider_name}")
 
 
@@ -100,6 +109,38 @@ def _find_tool_for_action(provider_name: str, action: str):
         detail=f"Unknown action '{action}' for provider '{provider_name}'. "
                f"Available: {all_actions}",
     )
+
+
+# ── Action Catalog (built once, cached) ──────────────────────────────────────
+
+_ACTION_CATALOG: str | None = None
+
+
+def _build_action_catalog() -> str:
+    """Build a text catalog of all MCP actions for LLM planner system prompts.
+
+    Used by the unified Agent service to tell the planner which tools exist.
+    """
+    global _ACTION_CATALOG
+    if _ACTION_CATALOG:
+        return _ACTION_CATALOG
+
+    lines = []
+    for prov_name in ["gmail", "drive", "docs", "sheets", "slack", "web"]:
+        try:
+            tools = _get_provider(prov_name)
+            for tool in tools.values():
+                for a in tool.list_actions():
+                    param_str = ", ".join(f'{k}: {v}' for k, v in a.get("params", {}).items())
+                    lines.append(
+                        f'  - {prov_name}.{a["action"]}({param_str}) '
+                        f'[{a["safety"]}] — {a["description"]}'
+                    )
+        except Exception as e:
+            logger.warning(f"⚠️ Failed to load MCP provider '{prov_name}': {e}")
+
+    _ACTION_CATALOG = "\n".join(lines)
+    return _ACTION_CATALOG
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -133,23 +174,27 @@ async def execute_action(
 
     token_store = TokenStore(encryption_key)
 
-    # Map provider to OAuth provider name
-    oauth_provider_map = {"gmail": "google", "drive": "google", "docs": "google", "sheets": "google", "slack": "slack"}
-    oauth_provider = oauth_provider_map.get(request.provider, request.provider)
+    # API-key providers (e.g. web search) don't use OAuth — skip the token gate.
+    if request.provider in _NO_AUTH_PROVIDERS:
+        access_token = ""
+    else:
+        # Map provider to OAuth provider name
+        oauth_provider_map = {"gmail": "google", "drive": "google", "docs": "google", "sheets": "google", "slack": "slack"}
+        oauth_provider = oauth_provider_map.get(request.provider, request.provider)
 
-    # Get valid access token (auto-refreshes if expired)
-    access_token = await token_store.get_valid_access_token(
-        user_id=request.user_id,
-        provider=oauth_provider,
-        db=db,
-    )
-
-    if not access_token:
-        raise HTTPException(
-            status_code=401,
-            detail=f"No OAuth connection found for user '{request.user_id}' with provider '{oauth_provider}'. "
-                   f"Connect first via POST /api/v1/integrations/connect/{oauth_provider}",
+        # Get valid access token (auto-refreshes if expired)
+        access_token = await token_store.get_valid_access_token(
+            user_id=request.user_id,
+            provider=oauth_provider,
+            db=db,
         )
+
+        if not access_token:
+            raise HTTPException(
+                status_code=401,
+                detail=f"No OAuth connection found for user '{request.user_id}' with provider '{oauth_provider}'. "
+                       f"Connect first via POST /api/v1/integrations/connect/{oauth_provider}",
+            )
 
     # Find and execute the tool
     tool = _find_tool_for_action(request.provider, request.action)

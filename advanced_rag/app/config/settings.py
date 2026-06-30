@@ -132,6 +132,18 @@ class Settings(BaseSettings):
     mcp_confirmation_timeout_seconds: int = 300  # 5 min timeout for confirmations
     mcp_max_workflow_steps: int = 10             # Max steps in a single workflow
     mcp_write_rate_limit_per_min: int = 10       # Max write/destructive actions per user/min
+    # "God mode": when true, write/destructive actions execute WITHOUT the
+    # human-in-the-loop confirmation modal. Single-user convenience — set
+    # MCP_AUTO_CONFIRM=false in .env to restore confirmation prompts.
+    mcp_auto_confirm: bool = True
+    # Max think→act rounds the autonomous agent loop will run before composing a
+    # final answer. Higher = more persistent (and more LLM calls).
+    agent_max_iterations: int = 12
+    # ── Web Search (Tavily) — API-key provider, no OAuth ─────────────────
+    tavily_api_key: str = Field(default="", description="Tavily web search API key (https://tavily.com)")
+    # "basic" = 1 credit/search (fast); "advanced" = 2 credits (deeper crawl,
+    # better relevance/extraction). Set TAVILY_SEARCH_DEPTH=advanced in .env.
+    tavily_search_depth: str = Field(default="basic", description="Tavily search depth: basic | advanced")
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA
@@ -173,7 +185,8 @@ class Settings(BaseSettings):
     page_index_top_k: int = 5
 
     # ── CAG Semantic Cache ───────────────────────────────────────────────
-    cache_enabled: bool = True
+    # Disabled by default. Set CACHE_ENABLED=true (env) to turn it back on.
+    cache_enabled: bool = False
     cache_dir: str = str(STORAGE_DIR / "cache")
     cache_similarity_threshold: float = 0.92
     cache_ttl_seconds: int = 86400  # 24 hours

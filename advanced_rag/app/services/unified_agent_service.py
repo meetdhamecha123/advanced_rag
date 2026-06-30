@@ -113,6 +113,9 @@ User: "What were total revenues in Q1?"
 
 User: "Post 'deploy done' to #eng on Slack"
 {{"needs_rag": false, "rag_query": "", "actions": [{{"provider": "slack", "action": "send_message", "params": {{"channel": "eng", "text": "deploy done"}}}}]}}
+
+User: "Send a random greeting message to all Slack channels"
+{{"needs_rag": false, "rag_query": "", "actions": [{{"provider": "slack", "action": "broadcast_message", "params": {{"text": "Hello everyone! Hope you're all having a great day!"}}}}]}}
 """
 
 
@@ -222,6 +225,21 @@ class UnifiedAgentService:
                         else None
                     ),
                 }
+
+                # If the prompt was answered purely by an action (no RAG), the
+                # action's RETURNED DATA is the answer the user wants to see
+                # (e.g. "list my Drive files"). Synthesize it into result.answer
+                # so the UI has something to render — otherwise the reply is blank.
+                if not result.answer:
+                    tool_results = [
+                        {"provider": s.provider, "action": s.action, "data": s.result.data}
+                        for s in wf.steps
+                        if s.status == "completed"
+                        and s.result and s.result.success
+                        and s.result.data is not None
+                    ]
+                    if tool_results:
+                        result.answer = await self._synthesize_action_results(prompt, tool_results)
             except Exception as e:
                 logger.error(f"Unified workflow failed: {e}")
                 result.error = f"Action execution failed: {str(e)[:200]}"
@@ -232,7 +250,7 @@ class UnifiedAgentService:
 
     async def _plan(self, prompt: str) -> dict:
         """Ask the LLM to split the prompt into a RAG question + action steps."""
-        from app.api.v1.endpoints.mcp_chat import _build_action_catalog
+        from app.api.v1.endpoints.mcp import _build_action_catalog
 
         gateway = LLMGateway.get_instance()
         system = _PLANNER_SYSTEM.format(
@@ -269,6 +287,50 @@ class UnifiedAgentService:
                 .replace("\n", "\\n").replace("\t", "\\t")
             )
             return json.loads(sanitized)
+
+    async def _synthesize_action_results(self, prompt: str, results: list[dict]) -> str:
+        """Turn raw tool output (e.g. a Drive file list) into a readable answer.
+
+        Used when a prompt is satisfied by a read action rather than RAG, so the
+        returned data is itself the answer. Mirrors the synthesis step in the
+        MCP chat endpoint. Falls back to a plain text listing if the LLM fails.
+        """
+        data_str = json.dumps(results, indent=2, default=str)
+        if len(data_str) > 8000:
+            data_str = data_str[:8000] + "\n... (truncated)"
+
+        synthesis_prompt = (
+            f'User asked: "{prompt}"\n\n'
+            f"Data retrieved from the connected tools:\n{data_str}\n\n"
+            f"Write a clear, helpful answer based on this data. Use bullet points "
+            f"or a table where it helps. For files, show name, type, and modified "
+            f"date. Be concise. Do not mention raw JSON or that this came from a tool."
+        )
+        try:
+            gateway = LLMGateway.get_instance()
+            reply = await gateway.generate(
+                prompt=synthesis_prompt,
+                system_instruction="You format tool results into a concise, readable answer.",
+                temperature=0.3,
+                max_tokens=1200,
+                task_type=TaskType.SYNTHESIZE,
+            )
+            return reply.strip()
+        except Exception as e:
+            logger.warning(f"Action-result synthesis failed, using fallback: {e}")
+            lines: list[str] = []
+            for r in results:
+                data = r.get("data")
+                if isinstance(data, list):
+                    for item in data[:25]:
+                        if isinstance(item, dict):
+                            name = item.get("name") or item.get("subject") or item.get("title") or item.get("id", "")
+                            lines.append(f"- {name}")
+                        else:
+                            lines.append(f"- {item}")
+                elif data is not None:
+                    lines.append(f"- {data}")
+            return "\n".join(lines) if lines else "The action completed, but returned no data to show."
 
     @staticmethod
     def _inject_answer(actions: list[dict], answer: str) -> list[dict]:

@@ -176,7 +176,7 @@ class DBAgentState:
         })
 
 
-# ── Schema Prompt Builder ────────────────────────────────────────────────────
+# ── Schema Prompt Builder ─────────    ───────────────────────────────────────────
 
 def _build_schema_text(schemas: list[dict]) -> str:
     """Format schema info into a compact text representation for the LLM.
@@ -351,6 +351,18 @@ _ROW_COUNT_RE = re.compile(
     r"\brow\s*counts?\b|\bcount\s+(?:of\s+)?rows\b|\bnumber\s+of\s+rows\b|\bhow\s+many\s+rows\b",
     re.I,
 )
+# "Which table has the MOST / FEWEST records?" — a ranking of tables by size.
+# Answered from the loaded per-table row counts (the LLM otherwise emits a giant
+# per-table UNION that overflows the token budget). _EXTREME_MIN_RE picks the
+# direction (smallest vs largest).
+_EXTREME_RE = re.compile(
+    r"\b(most|max(?:imum)?|highest|largest|biggest|greatest|top|"
+    r"least|min(?:imum)?|lowest|smallest|fewest|bottom)\b",
+    re.I,
+)
+_EXTREME_MIN_RE = re.compile(
+    r"\b(least|min(?:imum)?|lowest|smallest|fewest|bottom)\b", re.I,
+)
 
 
 def _metadata_kind(question: str) -> Optional[str]:
@@ -368,6 +380,14 @@ def _metadata_kind(question: str) -> Optional[str]:
 
     mentions_tables = bool(re.search(r"\btables?\b", ql))
     about_rows = bool(re.search(r"\b(rows?|records?)\b", ql))
+
+    # "Which table has the most/fewest records?" / "largest table?" — rank tables
+    # by their loaded row counts. Checked first so the superlative isn't lost to
+    # the row-count / list branches below.
+    if mentions_tables and _EXTREME_RE.search(ql) and (
+        about_rows or re.search(r"\b(large|larg(?:est|er)|big(?:gest|ger)?|small(?:est|er)?|size)\b", ql)
+    ):
+        return "least_records" if _EXTREME_MIN_RE.search(ql) else "most_records"
 
     # Row-counts spanning all/each table → answer from the loaded schema
     # (list_tables already renders "<table> (<n> rows)"). Scoped so a single
@@ -414,6 +434,34 @@ def _answer_metadata_question(state: DBAgentState) -> bool:
     n = len(tables)
     db = _primary_db_name(state)
     where = f" WHERE table_schema = '{db}'" if db else ""
+
+    if kind in ("most_records", "least_records"):
+        # Rank tables by their loaded row counts; pick the extreme. Falls through
+        # to normal SQL if no counts are available (e.g. a connector that didn't
+        # populate row_count).
+        counted = [(name, cnt) for name, cnt in tables if cnt is not None]
+        if not counted:
+            return False
+        want_max = kind == "most_records"
+        ranked = sorted(counted, key=lambda x: x[1], reverse=True)
+        top_name, top_cnt = ranked[0] if want_max else ranked[-1]
+        state.add_step("schema_analyzer", "Ranked tables by their loaded row counts (no SQL generated)", "📊")
+        state.generated_sql = (
+            "SELECT table_name, record_count FROM (per-table COUNT(*)) t "
+            f"ORDER BY record_count {'DESC' if want_max else 'ASC'} LIMIT 1;"
+        )
+        state.results = {
+            "columns": ["table_name", "record_count"],
+            "rows": [[name, cnt] for name, cnt in ranked],
+            "row_count": len(ranked),
+            "total_rows": len(ranked),
+            "execution_time_ms": 0.0,
+            "query": state.generated_sql,
+        }
+        sup = "most" if want_max else "fewest"
+        db_txt = f" in **{db}**" if db else ""
+        state.answer = f"**{top_name}** has the {sup} records{db_txt} — **{top_cnt:,} rows**."
+        return True
 
     state.add_step("schema_analyzer", "Answered directly from the loaded schema (no SQL generated)", "📊")
 
@@ -1219,6 +1267,103 @@ def _save_turn(state: DBAgentState) -> None:
         logger.debug(f"Memory save skipped: {e}")
 
 
+# ── Cross-table Value Locator (F5) ────────────────────────────────────────────
+# "Which table contains 'INV-2024-001'?" — searches the DATA, not the schema.
+
+_LOCATE_RE = re.compile(
+    r"\b(which tables?|what tables?|in which table|where (?:is|are|does|do|can i find)|"
+    r"find (?:the )?table|locate)\b",
+    re.IGNORECASE,
+)
+_BINARY_TYPES = ("BLOB", "BINARY", "BYTEA", "IMAGE")
+_NUMERIC_TYPES = ("INT", "DEC", "NUM", "REAL", "FLOA", "DOUB", "MONEY")
+
+# Superlative / aggregation words. "Which table has the MOST records" is an
+# analytical question (rank tables by size), NOT a request to find the literal
+# value "most" in the data. Without this guard the locator extracts the
+# superlative as a value and returns a nonsense "couldn't find maximum" answer.
+_SUPERLATIVE_RE = re.compile(
+    r"\b(most|least|max(?:imum)?|min(?:imum)?|highest|lowest|largest|smallest|"
+    r"biggest|fewest|greatest|top|bottom|maximum|minimum)\b",
+    re.IGNORECASE,
+)
+
+
+def _try_number(v):
+    """Return v as int/float if it looks numeric, else None (bools excluded)."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    s = str(v).strip().replace(",", "")
+    if not s:
+        return None
+    try:
+        return int(s) if re.fullmatch(r"-?\d+", s) else float(s)
+    except ValueError:
+        return None
+
+
+def detect_locate_intent(question: str) -> Optional[str]:
+    """If the question asks 'which table contains X / where is X', return the value to
+    locate; else None. Conservative — needs a locate phrase AND an extractable value
+    (quoted text preferred) so normal questions are never hijacked."""
+    if not question or not _LOCATE_RE.search(question):
+        return None
+    # A quoted value is an explicit lookup ("which table has 'INV-2024'") — honor it.
+    m = re.search(r"[\"'‘’“”]([^\"'‘’“”]+)", question)
+    if m:
+        return m.group(1).strip()
+    # Superlative phrasing ("most/maximum/fewest records") is an analytical
+    # question, not a value lookup — let the normal SQL/metadata path handle it.
+    if _SUPERLATIVE_RE.search(question):
+        return None
+    m = re.search(r"(?:contains?|holds?|has|value|equal to|=)\s+(.+)$", question, re.IGNORECASE)
+    if m:
+        val = m.group(1).strip().rstrip("?.! ").strip()
+        val = re.sub(r"\s+(?:in|across|the|all|whole|entire|database|tables?|records?)\b.*$",
+                     "", val, flags=re.IGNORECASE).strip()
+        return val or None
+    return None
+
+
+def _sql_str_literal(v: str) -> str:
+    """Safely embed a string as a SQL literal (double single-quotes). The value is
+    user-supplied, so this is the injection guard for the read-only locate scan."""
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+def _locate_table_ref(schema, table_name: str) -> str:
+    """Qualified, double-quoted table reference matching `_build_schema_text` so the
+    SQL runs against the right connector (SQLite strips the alias; MySQL/federated
+    resolve it via DuckDB)."""
+    raw_alias = getattr(schema, "duckdb_alias", None)
+    if raw_alias is None:
+        raw_alias = (getattr(schema, "database_name", None)
+                     or getattr(schema, "connector_type", None) or "db")
+        alias = str(raw_alias).replace(" ", "_").replace("-", "_")
+        return f'{alias}."{table_name}"'
+    if raw_alias == "":
+        return f'"{table_name}"'
+    alias = str(raw_alias).replace(" ", "_").replace("-", "_")
+    return f'{alias}."{table_name}"'
+
+
+def _format_locate_answer(result: dict) -> str:
+    groups = result.get("groups", [])
+    val = result.get("value", "")
+    if not groups:
+        return (f"I couldn't find **{val}** in any table "
+                f"({result.get('tables_searched', 0)} searched).")
+    lines = [f"Found **{val}** in **{len(groups)}** table(s):"]
+    for g in groups:
+        cols = ", ".join(g.get("columns") or []) or "?"
+        lines.append(f"- **{g['table']}** — column(s): {cols} ({g.get('rowcount', 0)} row(s))")
+    if result.get("truncated"):
+        lines.append("\n_(results truncated at the global cap)_")
+    return "\n".join(lines)
+
+
 # ── Main Agent Runner ────────────────────────────────────────────────────────
 
 class DBAgent:
@@ -1314,6 +1459,105 @@ class DBAgent:
         state = await format_results(state)
         _save_turn(state)
         return state
+
+    async def locate_value(
+        self, value, connection_ids: list[str], mode: str = "exact",
+        per_table_limit: int = 50, max_total: int = 500,
+    ) -> dict:
+        """F5 — find which tables/columns contain a value, with the matching rows.
+
+        Type-aware (skips binary columns; numeric vs text), index-friendly in 'exact'
+        mode (col = value) vs 'contains' (CAST AS TEXT LIKE %value%), per-table LIMIT +
+        a global cap so it scales on large DBs. Parameter-safe (the value is escaped as a
+        SQL literal) and read-only. Works per connection through the existing connectors."""
+        value = str(value)
+        vnum = _try_number(value)
+        is_num = vnum is not None
+
+        groups: list[dict] = []
+        total = searched = 0
+        truncated = False
+
+        for cid in connection_ids:
+            if truncated:
+                break
+            try:
+                schema = await self.conn_manager.get_schema(cid)
+            except Exception as e:
+                logger.warning(f"locate: schema load failed for {cid}: {e}")
+                continue
+
+            for t in schema.tables:
+                text_cols, num_cols = [], []
+                for c in t.columns:
+                    typ = (c.data_type or "").upper()
+                    if any(k in typ for k in _BINARY_TYPES):
+                        continue  # never scan binary/blob columns
+                    if any(k in typ for k in _NUMERIC_TYPES):
+                        num_cols.append(c.name)
+                    else:
+                        text_cols.append(c.name)
+
+                conds: list[str] = []
+                if mode == "contains":
+                    needle = _sql_str_literal(f"%{value}%")
+                    for col in text_cols:
+                        conds.append(f'CAST("{col}" AS TEXT) LIKE {needle}')
+                else:  # exact (index-friendly)
+                    if text_cols:
+                        lit = _sql_str_literal(value)
+                        conds.append("(" + " OR ".join(f'"{c}" = {lit}' for c in text_cols) + ")")
+                    if is_num and num_cols:
+                        conds.append("(" + " OR ".join(f'"{c}" = {vnum}' for c in num_cols) + ")")
+                if not conds:
+                    continue
+
+                ref = _locate_table_ref(schema, t.name)
+                sql = f"SELECT * FROM {ref} WHERE {' OR '.join(conds)} LIMIT {int(per_table_limit)}"
+                searched += 1
+                try:
+                    res = await self.conn_manager.execute_query(
+                        conn_id=cid, sql=sql, page=1, page_size=per_table_limit,
+                    )
+                except Exception as e:
+                    logger.debug(f"locate scan failed on {t.name}: {e}")
+                    continue
+
+                rows = res.rows or []
+                if not rows:
+                    continue
+                cols = res.columns or []
+                col_index = {c: i for i, c in enumerate(cols)}
+
+                matched = set()
+                for r in rows:
+                    for col in text_cols + num_cols:
+                        idx = col_index.get(col)
+                        if idx is None or r[idx] is None:
+                            continue
+                        cell = r[idx]
+                        if mode == "contains":
+                            if value.lower() in str(cell).lower():
+                                matched.add(col)
+                        elif str(cell) == value or (is_num and _try_number(cell) == vnum):
+                            matched.add(col)
+
+                groups.append({
+                    "table": t.name,
+                    "connection_id": cid,
+                    "columns": sorted(matched),
+                    "rowcount": len(rows),
+                    "result": {"columns": cols, "rows": rows, "row_count": len(rows)},
+                })
+                total += len(rows)
+                if total >= max_total:
+                    truncated = True
+                    break
+
+        return {
+            "value": value, "mode": mode, "groups": groups,
+            "tables_searched": searched, "total_matches": total, "truncated": truncated,
+        }
 
     async def execute_confirmed(
         self, confirmation_id: str, edited_sql: Optional[str] = None
@@ -1444,6 +1688,29 @@ class DBAgent:
                     "requires_confirmation": state.intent.requires_confirmation,
                 },
             }
+
+        # F5: cross-table value locator — "which table contains X" searches the DATA,
+        # not the schema. Route it before NL2SQL so we never ask the LLM to guess where
+        # a value lives.
+        locate_val = detect_locate_intent(question)
+        if locate_val:
+            yield {"type": "thinking", "data": {
+                "agent": "locator", "step": f"Searching every table for “{locate_val}”…", "icon": "🔎"}}
+            result = await self.locate_value(locate_val, connection_ids, mode="exact")
+            if not result["groups"]:
+                # Nothing exact — retry as a substring search before giving up.
+                yield {"type": "thinking", "data": {
+                    "agent": "locator", "step": "No exact match — trying a contains search…", "icon": "🔎"}}
+                result = await self.locate_value(locate_val, connection_ids, mode="contains")
+            yield {"type": "locate", "data": result}
+            state.answer = _format_locate_answer(result)
+            yield {"type": "text", "data": state.answer}
+            yield {"type": "done", "data": {
+                "total_ms": round((time.perf_counter() - start_time) * 1000, 1),
+                "execution_ms": 0.0, "retries": 0, "sql": "",
+                "intent": "READ", "operation": "LOCATE",
+            }}
+            return
 
         # Step 2: Analyze schema
         state = await analyze_schema(state, self.conn_manager)

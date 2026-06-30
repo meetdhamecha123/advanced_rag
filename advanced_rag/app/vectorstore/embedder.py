@@ -25,20 +25,44 @@ class Embedder:
         return cls._instance
 
     def __init__(self):
-        if self._model is not None:
+        # Cheap construction only — the heavy model is loaded LAZILY on first
+        # embed (see _ensure_model). This way web-search/Slack/simple agent
+        # queries that never touch document RAG don't pay the model-load cost.
+        if getattr(self, "_ready", False):
             return
         settings = get_settings()
         self.model_name = settings.embedding_model
         self.batch_size = settings.embedding_batch_size
-        self._load_model()
+        self._ready = True
+
+    def _ensure_model(self) -> None:
+        """Load the model the first time it's actually needed."""
+        if self._model is None:
+            self._load_model()
 
     def _load_model(self) -> None:
-        """Load embedding model via sentence-transformers."""
+        """Load embedding model via sentence-transformers.
+
+        The model is cached on disk after the first download. We load with
+        ``local_files_only=True`` so subsequent loads skip the slow HuggingFace
+        Hub network round-trip (the "unauthenticated requests to HF Hub"
+        warning) — this is what made every startup take ~10s. If the model is
+        not yet cached, we fall back to a one-time download.
+        """
+        from sentence_transformers import SentenceTransformer
         try:
-            from sentence_transformers import SentenceTransformer
-            logger.info(f"📦 Loading embedding model: {self.model_name}")
+            logger.info(f"📦 Loading embedding model from local cache: {self.model_name}")
+            self._model = SentenceTransformer(self.model_name, local_files_only=True)
+            logger.info(f"✅ Embedding model loaded (offline): {self.model_name}")
+            return
+        except Exception:
+            logger.info(
+                f"⬇️ '{self.model_name}' not in local cache — downloading once "
+                f"(future loads will be offline and fast)…"
+            )
+        try:
             self._model = SentenceTransformer(self.model_name)
-            logger.info(f"✅ Embedding model loaded: {self.model_name}")
+            logger.info(f"✅ Embedding model downloaded & cached: {self.model_name}")
         except Exception as e:
             logger.error(f"❌ Failed to load embedding model: {e}")
             raise
@@ -48,6 +72,7 @@ class Embedder:
         if not texts:
             return []
 
+        self._ensure_model()
         embeddings = self._model.encode(
             texts,
             batch_size=self.batch_size,

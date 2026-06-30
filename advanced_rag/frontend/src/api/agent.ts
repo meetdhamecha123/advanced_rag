@@ -3,7 +3,7 @@
  * plus the confirmation endpoints used to resolve destructive steps.
  */
 
-import client from './client';
+import client, { API_BASE } from './client';
 import type { Citation } from '@/types/query';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -62,6 +62,7 @@ export interface AgentRunRequest {
   document_ids?: string[] | null;
   top_k?: number;
   use_reasoning?: boolean;
+  history?: { role: string; content: string }[];
 }
 
 // ── API Calls ───────────────────────────────────────────────────────────────
@@ -75,6 +76,81 @@ export interface AgentRunRequest {
 export const runAgent = async (req: AgentRunRequest) => {
   const { data } = await client.post<AgentRunResponse>('/agent/run', req);
   return data;
+};
+
+// ── Autonomous agentic loop (SSE streaming "thinking process") ───────────────
+
+export type AgentStreamPhase =
+  | 'start' | 'reason' | 'retrieve' | 'act' | 'finish' | 'give_up' | 'synthesize';
+
+export interface ThinkingEvent {
+  phase: AgentStreamPhase;
+  title: string;
+  detail: string;
+  icon: string;
+  status: 'running' | 'done' | 'failed';
+}
+
+export interface ActionEvent {
+  provider: string;
+  action: string;
+  params: Record<string, unknown>;
+  status: 'running' | 'completed' | 'failed';
+  summary?: string;
+  label?: string;   // human label, e.g. "🌐 techcrunch.com" or "🔎 <query>"
+}
+
+export type AgentStreamEvent =
+  | { type: 'thinking'; data: ThinkingEvent }
+  | { type: 'iteration'; data: { n: number; max: number } }
+  | { type: 'action'; data: ActionEvent }
+  | { type: 'clarify'; data: { question: string; options: string[] } }
+  | { type: 'answer_delta'; data: string }
+  | { type: 'answer'; data: string }
+  | { type: 'done'; data: { iterations: number; achieved: boolean; needs_input?: boolean } }
+  | { type: 'error'; data: string };
+
+/**
+ * Stream the autonomous agent loop over SSE. The agent thinks, acts on connected
+ * tools, observes the result, and repeats until it achieves the goal (or gives
+ * up). `onEvent` fires for every reasoning step, action, and the final answer.
+ */
+export const runAgentStream = async (
+  req: AgentRunRequest,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> => {
+  const res = await fetch(`${API_BASE}/agent/run/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    signal,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || `HTTP ${res.status}`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('No response body');
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        try {
+          onEvent(JSON.parse(line.slice(6)) as AgentStreamEvent);
+        } catch {
+          /* skip malformed / keep-alive lines */
+        }
+      }
+    }
+  }
 };
 
 export const getPending = async (): Promise<PendingConfirmation[]> => {

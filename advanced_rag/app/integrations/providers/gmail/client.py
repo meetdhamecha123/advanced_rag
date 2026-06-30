@@ -2,6 +2,8 @@
 import base64
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
 import httpx
 
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -57,14 +59,31 @@ class GmailClient:
             resp.raise_for_status()
             return resp.json().get("labels", [])
 
-    async def send_email(self, to, subject, body, cc="", bcc=""):
+    async def send_email(self, to, subject, body, cc="", bcc="", attachments=None):
+        """Send an email, optionally with file attachments.
+
+        `attachments` is a list of dicts shaped like DriveClient.download_file_bytes():
+            {"filename": str, "mime_type": str, "content_base64": <base64 str>}
+        """
         msg = MIMEMultipart()
         msg["to"] = to; msg["subject"] = subject
         if cc: msg["cc"] = cc
         if bcc: msg["bcc"] = bcc
         msg.attach(MIMEText(body, "plain"))
+        for att in (attachments or []):
+            raw_b64 = att.get("content_base64") or att.get("data")
+            if not raw_b64:
+                continue
+            file_bytes = base64.b64decode(raw_b64)
+            mime_type = att.get("mime_type") or "application/octet-stream"
+            maintype, _, subtype = mime_type.partition("/")
+            part = MIMEBase(maintype or "application", subtype or "octet-stream")
+            part.set_payload(file_bytes)
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", "attachment", filename=att.get("filename", "attachment"))
+            msg.attach(part)
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
-        async with httpx.AsyncClient() as c:
+        async with httpx.AsyncClient(timeout=60.0) as c:
             resp = await c.post(f"{GMAIL_API}/messages/send", headers=self._headers, json={"raw": raw})
             resp.raise_for_status()
             return resp.json()

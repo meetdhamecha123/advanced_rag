@@ -1,4 +1,4 @@
-import uuid, json, os
+import asyncio, uuid, json, os
 from typing import Optional
 from datetime import datetime, timezone
 from dataclasses import dataclass, field, asdict
@@ -32,6 +32,11 @@ class ConnectionManager:
         self._encryptor = CredentialEncryptor(encryption_key if encryption_key else None)
         self._connections: dict = {}
         self._active_connectors: dict = {}
+        # Per-connection async locks so two concurrent first-time requests (e.g.
+        # the sidebar loading schema while the chat stream starts) don't both
+        # build a connector and ATTACH — which leaks a connection and worsens the
+        # shared-handle concurrency problem.
+        self._connect_locks: dict = {}
         self._last_mtime: float = 0.0  # Track file modification time for multi-worker sync
         self._load_configs()
 
@@ -127,17 +132,26 @@ class ConnectionManager:
         config = self._connections.get(conn_id)
         if not config: raise ValueError(f"Connection not found: {conn_id}")
         if conn_id in self._active_connectors: return self._active_connectors[conn_id]
-        connector = self._create_connector(config)
-        kwargs = {}
-        if config.file_path: kwargs["file_path"] = config.file_path
-        if config.host:
-            kwargs.update(host=config.host, port=config.port, database=config.database,
-                          username=config.username, ssl=config.ssl)
-            if config.encrypted_password:
-                kwargs["password"] = self._encryptor.decrypt(config.encrypted_password)
-        await connector.connect(**kwargs)
-        self._active_connectors[conn_id] = connector
-        return connector
+        # Serialize concurrent connects for the same id. Creating the lock has no
+        # await before it's stored, so this get-or-create is atomic for coroutines.
+        lock = self._connect_locks.get(conn_id)
+        if lock is None:
+            lock = self._connect_locks[conn_id] = asyncio.Lock()
+        async with lock:
+            # Re-check: another coroutine may have connected while we waited.
+            if conn_id in self._active_connectors:
+                return self._active_connectors[conn_id]
+            connector = self._create_connector(config)
+            kwargs = {}
+            if config.file_path: kwargs["file_path"] = config.file_path
+            if config.host:
+                kwargs.update(host=config.host, port=config.port, database=config.database,
+                              username=config.username, ssl=config.ssl)
+                if config.encrypted_password:
+                    kwargs["password"] = self._encryptor.decrypt(config.encrypted_password)
+            await connector.connect(**kwargs)
+            self._active_connectors[conn_id] = connector
+            return connector
 
     async def get_connector(self, conn_id):
         if conn_id not in self._active_connectors:

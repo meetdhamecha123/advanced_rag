@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 import json
 import shutil
 from contextlib import suppress
@@ -6,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, Response
 from pydantic import BaseModel
 from loguru import logger
 
@@ -461,3 +463,82 @@ async def get_query_history(
     for r in rows:
         r.pop("result_rows", None)
     return {"history": rows, "total": len(rows)}
+
+
+# ── Export results to CSV / XLSX (F3) ─────────────────────────────────────────
+
+
+def _excel_cell(v):
+    """Coerce a snapshot cell to something openpyxl can write. Snapshot values are
+    already JSON primitives; collapse any stray list/dict to a string."""
+    if v is None or isinstance(v, (str, int, float, bool)):
+        return v
+    return json.dumps(v, default=str)
+
+
+@router.get("/export")
+async def export_query_result(
+    query_id: int = Query(..., description="query_log id to export"),
+    connection_id: str = Query(..., description="Owning connection (tenant check)"),
+    format: str = Query("csv", pattern="^(csv|xlsx)$"),
+):
+    """Download a past query's results as CSV or XLSX, read from the query_log
+    snapshot. Tenant-checked: the row must belong to `connection_id`."""
+    from app.database_comm import metadata_store
+
+    rec = await metadata_store.get_query(query_id, connection_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Query not found for this connection")
+
+    snap = rec.get("result_rows")
+    data = json.loads(snap) if snap else {"columns": [], "rows": []}
+    columns = data.get("columns", []) or []
+    rows = data.get("rows", []) or []
+    fname = f"query_{query_id}"
+
+    if format == "xlsx":
+        from openpyxl import Workbook
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Results"
+        ws.append([str(c) for c in columns])
+        for row in rows:
+            ws.append([_excel_cell(v) for v in row])
+        bio = io.BytesIO()
+        wb.save(bio)
+        return Response(
+            content=bio.getvalue(),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{fname}.xlsx"'},
+        )
+
+    # CSV (default). utf-8-sig so Excel opens UTF-8 cleanly.
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow(["" if v is None else v for v in row])
+    return Response(
+        content=buf.getvalue().encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}.csv"'},
+    )
+
+
+# ── Cross-table Value Locator (F5) ────────────────────────────────────────────
+
+
+@router.get("/locate")
+async def locate_value(
+    connection_id: str = Query(..., description="Connection to search"),
+    value: str = Query(..., description="Value to find across all tables"),
+    mode: str = Query("exact", pattern="^(exact|contains)$"),
+):
+    """Find which tables/columns in a connection contain a value (searches the data,
+    not the schema). Returns grouped hits with the matching rows."""
+    if not _conn_manager.get_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+
+    from app.database_comm.db_agent import DBAgent
+    agent = DBAgent(conn_manager=_conn_manager)
+    return await agent.locate_value(value, [connection_id], mode=mode)

@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(venv/Scripts/python.exe -m py_compile app/services/agentic_loop.py app/api/v1/endpoints/agent.py)",
+      "Bash(venv/Scripts/python.exe -c ' *)",
+      "Bash(./venv/Scripts/python.exe -m py_compile app/integrations/providers/drive/client.py app/integrations/providers/drive/tools.py)",
+      "Bash(./venv/Scripts/python.exe -c ' *)",
+      "Bash(./venv/Scripts/python.exe -m py_compile app/services/agentic_loop.py app/config/settings.py)",
+      "Bash(timeout 120 ./venv/Scripts/python.exe -c ' *)",
+      "Bash(echo \"exit: $?\")",
+      "Bash(./venv/Scripts/python.exe -m py_compile app/llm/task_router.py app/services/agentic_loop.py)",
+      "Bash(./venv/Scripts/python.exe -m py_compile app/services/agentic_loop.py)"
+    ]
+  }
+}

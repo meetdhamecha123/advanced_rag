@@ -1,4 +1,4 @@
-import asyncio, os, time, re
+import asyncio, os, time, re, threading
 from pathlib import Path
 import duckdb
 from loguru import logger
@@ -45,6 +45,23 @@ class MySQLConnector(BaseConnector):
         self._alias = "user_mysql"
         self._database = None
         self._dsn = None
+        # A DuckDB connection object is NOT thread-safe: concurrent native calls
+        # into the same handle (e.g. the chat stream querying while the sidebar
+        # polls schema/row-counts on the same connector) race at the C level and
+        # can crash the whole process — the client then sees a "network error"
+        # and every in-flight request fails at once. Since every op runs in its
+        # own threadpool thread (asyncio.to_thread), we serialize all access to
+        # `self._conn` through this lock. Helpers that already run under it
+        # (_mysql_query / _mysql_exec) must NOT re-acquire (non-reentrant).
+        self._lock = threading.Lock()
+
+    def _call_locked(self, fn):
+        """Run `fn` while holding the connection lock, in the calling thread.
+
+        Used as the `asyncio.to_thread` target so the lock is acquired inside the
+        worker thread that actually touches DuckDB, serializing native access."""
+        with self._lock:
+            return fn()
 
     def get_attach_spec(self) -> dict:
         """Info for attaching this DB into a shared (federated) DuckDB session."""
@@ -104,14 +121,16 @@ class MySQLConnector(BaseConnector):
 
     async def disconnect(self):
         if self._conn:
-            await asyncio.to_thread(self._conn.close)
+            await asyncio.to_thread(self._call_locked, self._conn.close)
             self._conn = None
 
     async def test_connection(self) -> bool:
         if not self._conn:
             return False
         try:
-            await asyncio.to_thread(self._conn.execute, "SHOW ALL TABLES")
+            await asyncio.to_thread(
+                self._call_locked, lambda: self._conn.execute("SHOW ALL TABLES")
+            )
             return True
         except Exception as e:
             logger.error(f"MySQL test failed: {e}")
@@ -202,7 +221,7 @@ class MySQLConnector(BaseConnector):
                 connector_type="mysql", duckdb_alias=f"{self._alias}.{self._database}",
             )
 
-        return await asyncio.to_thread(_inspect)
+        return await asyncio.to_thread(self._call_locked, _inspect)
 
     # ── reads ─────────────────────────────────────────────────────────────
     async def execute_query(self, sql: str, page: int = 1, page_size: int = 50) -> QueryResult:
@@ -223,7 +242,7 @@ class MySQLConnector(BaseConnector):
             return QueryResult(columns=cols, rows=rows, row_count=len(rows),
                                total_rows=total, execution_time_ms=round(ms, 2), query=pg_sql)
 
-        return await asyncio.to_thread(_run)
+        return await asyncio.to_thread(self._call_locked, _run)
 
     async def get_table_data(self, table_name: str, page: int = 1, page_size: int = 50,
         sort_column=None, sort_order: str = "asc", filter_expr=None) -> QueryResult:
@@ -259,7 +278,7 @@ class MySQLConnector(BaseConnector):
             return QueryResult(columns=cols, rows=rows, row_count=len(rows),
                                total_rows=total, execution_time_ms=round(ms, 2), query=pg_sql)
 
-        return await asyncio.to_thread(_run)
+        return await asyncio.to_thread(self._call_locked, _run)
 
     # ── raw MySQL passthrough (for ops DuckDB can't translate) ─────────────
     def _mysql_query(self, raw_sql: str):
@@ -342,4 +361,4 @@ class MySQLConnector(BaseConnector):
                             raise RuntimeError(f"MySQL write failed even after removing FKs: {e2}") from e2
                 raise RuntimeError(f"MySQL write failed: {e}") from e
 
-        return await asyncio.to_thread(_write)
+        return await asyncio.to_thread(self._call_locked, _write)

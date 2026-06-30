@@ -19,7 +19,6 @@ import {
   MonitorHeartRounded as MonitorIcon,
   StorageRounded as DatabaseIcon,
   ExtensionRounded as IntegrationsIcon,
-  BoltRounded as MCPChatIcon,
   AutoAwesomeRounded as AgentIcon,
   DarkMode,
   LightMode,
@@ -46,7 +45,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'monitoring',   path: '/monitoring',    label: 'Monitoring',       icon: MonitorIcon,      panelId: null },
   { id: 'database',     path: '/database',      label: 'Database',         icon: DatabaseIcon,     panelId: null },
   { id: 'integrations', path: '/integrations',  label: 'Integrations',     icon: IntegrationsIcon, panelId: null },
-  { id: 'mcp-chat',     path: '/mcp-chat',      label: 'Integration Chat', icon: MCPChatIcon,      panelId: null },
   { id: 'agent',        path: '/agent',         label: 'Agent',            icon: AgentIcon,        panelId: null },
 ];
 

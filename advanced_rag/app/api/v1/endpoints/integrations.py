@@ -36,6 +36,7 @@ class ConnectionStatus(BaseModel):
     email: str
     connected: bool
     is_expired: bool
+    user_id: str = ""   # actual stored key — needed for disconnect
 
 
 class StatusResponse(BaseModel):
@@ -123,10 +124,14 @@ async def connect_provider(provider: str):
             )
 
         slack_oauth = _get_slack_oauth()
+        # NOTE: every scope here must be a valid *bot* token scope. `search:read`
+        # is a USER-token-only scope — including it makes Slack reject the whole
+        # install with "Invalid permissions requested". (The search_messages action
+        # consequently needs a user token and won't work with this bot token.)
         scopes = [
             "channels:read", "channels:history", "groups:read", "groups:history",
-            "chat:write", "users:read", "users:read.email",
-            "reactions:write", "files:write", "search:read",
+            "chat:write", "chat:write.public", "users:read", "users:read.email",
+            "reactions:write", "files:write", "files:read",
         ]
         consent_url = slack_oauth.generate_consent_url(scopes=scopes, state="rag-slack")
 
@@ -204,10 +209,46 @@ async def oauth_callback(
             # Slack bot tokens don't expire — store with far-future expiry
             team_name = tokens.get("team_name", "workspace")
             bot_user_id = tokens.get("bot_user_id", "bot")
-            user_id = f"slack-{tokens.get('team_id', 'unknown')}"
+            team_id = tokens.get("team_id", "unknown")
+
+            # IMPORTANT: store the Slack token under the SAME user_id the rest of
+            # the app uses (the Google-connected email), NOT "slack-{team_id}".
+            # The agent/orchestrator looks up tokens by the signed-in user's email
+            # (see orchestrator.execute_workflow → get_valid_access_token), so a
+            # team-scoped key is orphaned and surfaces as "No OAuth token for slack".
+            # This is a single-user system, so the primary identity is the Google
+            # account's email.
+            from app.db.models import OAuthToken
+            from sqlalchemy import select, delete as sa_delete
+
+            primary = await db.execute(
+                select(OAuthToken.user_id)
+                .where(OAuthToken.provider == "google")
+                .order_by(OAuthToken.created_at.desc())
+                .limit(1)
+            )
+            owner_user_id = primary.scalar_one_or_none()
+            if not owner_user_id:
+                # No Google account connected yet — fall back to a workspace key,
+                # but warn: the agent won't find Slack until Google is connected.
+                owner_user_id = f"slack-{team_id}"
+                logger.warning(
+                    f"No Google connection found; storing Slack token under "
+                    f"'{owner_user_id}'. Connect Google so the agent can use Slack."
+                )
+
+            # Clean up any orphaned team-scoped Slack token from earlier connects
+            # so it doesn't linger as a stale duplicate.
+            await db.execute(
+                sa_delete(OAuthToken).where(
+                    OAuthToken.provider == "slack",
+                    OAuthToken.user_id.like("slack-%"),
+                )
+            )
+            await db.commit()
 
             await token_store.store_tokens(
-                user_id=user_id,
+                user_id=owner_user_id,
                 provider="slack",
                 access_token=tokens["access_token"],
                 refresh_token="",  # Slack bot tokens don't have refresh tokens
@@ -217,7 +258,10 @@ async def oauth_callback(
                 db=db,
             )
 
-            logger.info(f"✅ Slack OAuth connected for {team_name}")
+            logger.info(
+                f"✅ Slack OAuth connected for {team_name} "
+                f"(stored under user_id='{owner_user_id}')"
+            )
 
             settings = get_settings()
             frontend_url = settings.cors_origins[0] if settings.cors_origins else "http://localhost:5173"
@@ -258,6 +302,7 @@ async def get_connection_status(
                 "email": t.email or t.user_id,
                 "connected_at": t.created_at.isoformat() if t.created_at else "",
                 "is_expired": t.expires_at < time.time(),
+                "user_id": t.user_id,
             }
             for t in tokens
         ]
@@ -269,6 +314,7 @@ async def get_connection_status(
                 email=c.get("email", ""),
                 connected=True,
                 is_expired=c.get("is_expired", False),
+                user_id=c.get("user_id", user_id),
             )
             for c in connections
         ]

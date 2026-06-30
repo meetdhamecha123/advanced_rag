@@ -22,6 +22,7 @@ class CacheStore:
 
     _instance: Optional["CacheStore"] = None
     _cache = None
+    _initialized = False
 
     def __new__(cls) -> "CacheStore":
         if cls._instance is None:
@@ -29,9 +30,16 @@ class CacheStore:
         return cls._instance
 
     def __init__(self):
-        if self._cache is not None:
+        if CacheStore._initialized:
             return
+        CacheStore._initialized = True
         settings = get_settings()
+        # Respect the cache_enabled toggle. When disabled, _cache stays None and
+        # every get/set/etc. below short-circuits — a clean no-op cache.
+        if not settings.cache_enabled:
+            logger.info("🚫 Caching disabled (cache_enabled=False) — running without cache")
+            CacheStore._cache = None
+            return
         self._cache_dir = settings.cache_dir
         self._max_size = settings.cache_max_size
         self._default_ttl = settings.cache_ttl_seconds

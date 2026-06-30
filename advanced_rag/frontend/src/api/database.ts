@@ -63,6 +63,20 @@ export interface QueryResultResponse {
   page_size: number;
 }
 
+export interface HistoryItem {
+  id: number;
+  session_id: string | null;
+  connection_id: string | null;
+  question: string;
+  sql: string;
+  status: string;
+  rows_returned: number | null;
+  intent: string | null;
+  operation: string | null;
+  execution_time_ms: number | null;
+  timestamp: string;
+}
+
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -193,6 +207,16 @@ export const databaseApi = {
       method: 'POST',
       body: JSON.stringify({ question, connection_ids: connectionIds }),
     }),
+
+  /** F2 — recent persisted query turns for a connection (newest first). */
+  getHistory: (connectionId: string, limit = 50) =>
+    apiFetch<{ history: HistoryItem[]; total: number }>(
+      `/db/history?connection_id=${encodeURIComponent(connectionId)}&limit=${limit}`,
+    ),
+
+  /** F3 — direct download URL for a past query's results (CSV / XLSX). */
+  exportUrl: (queryId: number, connectionId: string, format: 'csv' | 'xlsx') =>
+    `${API_BASE}/db/export?query_id=${queryId}&connection_id=${encodeURIComponent(connectionId)}&format=${format}`,
 
   /** Confirm, cancel, or edit a pending DML/DDL operation. */
   confirmQuery: (

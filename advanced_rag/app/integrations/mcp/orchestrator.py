@@ -55,6 +55,9 @@ class MCPOrchestrator:
             from app.integrations.providers.slack.tools import SlackReadTool, SlackWriteTool
             r, w = SlackReadTool(), SlackWriteTool()
             return r if action in [a["action"] for a in r.list_actions()] else w
+        elif provider_name == "web":
+            from app.integrations.providers.web.tools import WebSearchTool
+            return WebSearchTool()
         raise ValueError(f"Unknown provider: {provider_name}")
 
     async def execute_workflow(self, steps, user_id, db, prompt="", on_step_complete=None):
@@ -73,13 +76,22 @@ class MCPOrchestrator:
         encryption_key = settings.oauth_encryption_key or settings.db_encryption_key
         token_store = TokenStore(encryption_key)
         oauth_map = {"gmail": "google", "drive": "google", "docs": "google", "sheets": "google", "slack": "slack"}
+        no_auth_providers = {"web"}  # API-key providers — no OAuth token needed
         for step in result.steps:
-            oauth_provider = oauth_map.get(step.provider, step.provider)
-            access_token = await token_store.get_valid_access_token(user_id, oauth_provider, db)
-            if not access_token:
-                step.status = "failed"; step.error = f"No OAuth token for {oauth_provider}"
-                result.status = "failed"; await self._execution_store.fail(execution_id, step.error, db); return result
-            if step.classification and step.classification.needs_confirmation:
+            if step.provider in no_auth_providers:
+                access_token = ""  # tool reads its API key from settings
+            else:
+                oauth_provider = oauth_map.get(step.provider, step.provider)
+                access_token = await token_store.get_valid_access_token(user_id, oauth_provider, db)
+                if not access_token:
+                    # Single-user fallback: the token may have been stored under a
+                    # different identity key (e.g. a Slack team id vs. the Google email).
+                    # Find any valid token for this provider rather than failing.
+                    access_token = await token_store.get_valid_access_token_any_user(oauth_provider, db)
+                if not access_token:
+                    step.status = "failed"; step.error = f"No OAuth token for {oauth_provider}"
+                    result.status = "failed"; await self._execution_store.fail(execution_id, step.error, db); return result
+            if step.classification and step.classification.needs_confirmation and not settings.mcp_auto_confirm:
                 step.status = "waiting_confirmation"; result.status = "paused"
                 desc = self._build_description(step)
                 pending = await self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)
@@ -148,6 +160,7 @@ class MCPOrchestrator:
 
     def _build_description(self, step):
         if step.action == "send_email": return f"Send email to {step.params.get('to','?')} — Subject: {step.params.get('subject','')}"
+        elif step.action == "send_email_with_attachment": return f"Email {step.params.get('drive_file_name') or step.params.get('drive_file_id','?')} to {step.params.get('to','?')} — Subject: {step.params.get('subject','')}"
         elif step.action == "reply_email": return f"Reply to email {step.params.get('message_id','')}"
         elif step.action == "forward_email": return f"Forward email to {step.params.get('to','?')}"
         elif step.action == "delete_file": return f"Delete file: {step.params.get('file_id','?')}"

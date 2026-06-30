@@ -17,6 +17,7 @@ export interface ConnectionStatus {
   email: string;
   connected: boolean;
   is_expired: boolean;
+  user_id: string;   // actual stored key — pass this to disconnect, not email
 }
 
 export interface MCPAction {

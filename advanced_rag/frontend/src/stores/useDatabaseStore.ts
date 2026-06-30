@@ -46,6 +46,24 @@ export interface ChartSpec {
   hide_table: boolean;
 }
 
+// F5 — cross-table value locator results.
+export interface LocateGroup {
+  table: string;
+  connection_id: string;
+  columns: string[];
+  rowcount: number;
+  result: { columns: string[]; rows: unknown[][]; row_count: number };
+}
+
+export interface LocateData {
+  value: string;
+  mode: string;
+  groups: LocateGroup[];
+  tables_searched: number;
+  total_matches: number;
+  truncated: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -66,6 +84,8 @@ export interface ChatMessage {
   error?: string;
   // F4 — dynamic visualization spec for the result (rendered as a chart/table toggle).
   chart?: ChartSpec;
+  // F5 — cross-table value locator hits.
+  locate?: LocateData;
   // Intent & Confirmation workflow
   intent?: IntentData;
   safety_analysis?: SafetyAnalysisData;

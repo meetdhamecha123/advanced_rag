@@ -12,15 +12,23 @@ or POST /mcp/cancel/{id}. The request to /agent/run stays open until the action
 is confirmed/rejected or times out (same long-poll model as /mcp/workflow).
 """
 
+import asyncio
+import json
 import time
+from contextlib import suppress
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from loguru import logger
 
-from app.db.database import get_db_session
+from app.db.database import get_db_session, AsyncSessionLocal
 from app.services.unified_agent_service import UnifiedAgentService
+
+# Emit an SSE keep-alive comment if the agent goes quiet for this long, so the
+# browser/proxy never drops a long-running reasoning stream mid-think.
+_SSE_HEARTBEAT_SECONDS = 15
 
 
 router = APIRouter(prefix="/agent", tags=["agent"])
@@ -33,6 +41,7 @@ class AgentRunRequest(BaseModel):
     top_k: int = 10
     use_reasoning: bool = True
     dry_run: bool = False                    # preview actions without executing them
+    history: list[dict] | None = None        # recent {role, content} turns for context
 
 
 class AgentRunResponse(BaseModel):
@@ -72,6 +81,84 @@ async def run_agent(
     payload = result.to_dict()
     payload["elapsed_ms"] = round((time.perf_counter() - start) * 1000, 1)
     return AgentRunResponse(**payload)
+
+
+# ── Autonomous agentic loop (SSE streaming "thinking process") ───────────────
+
+
+@router.post("/run/stream")
+async def run_agent_stream(request: AgentRunRequest):
+    """Autonomous loop: think → act → observe, repeated until the goal is met
+    or proven unreachable. Streams the live reasoning timeline over SSE.
+
+    Event types (one JSON object per `data:` line):
+      {"type":"thinking",  "data":{phase,title,detail,icon,status}}  — reasoning step
+      {"type":"iteration", "data":{n,max}}                           — loop counter
+      {"type":"action",    "data":{provider,action,params,status,summary}} — tool call
+      {"type":"answer",    "data":"<final answer>"}                  — the result
+      {"type":"done",      "data":{iterations,achieved}}             — completion
+      {"type":"error",     "data":"<message>"}                       — failure
+    """
+    from app.services.agentic_loop import AgenticLoop
+
+    logger.info(f"🔁 Agentic loop: {request.prompt[:80]}")
+
+    async def event_stream():
+        # Drain the loop into a queue so the reader can emit keep-alives whenever
+        # the agent stalls inside a slow LLM/tool call (mirrors the DB stream).
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def producer():
+            # Own DB session for the full stream — a request-scoped Depends session
+            # could be torn down before the generator finishes yielding.
+            try:
+                async with AsyncSessionLocal() as db:
+                    loop = AgenticLoop()
+                    async for event in loop.run_stream(
+                        prompt=request.prompt,
+                        user_id=request.user_id,
+                        document_ids=request.document_ids,
+                        db=db,
+                        top_k=request.top_k,
+                        history=request.history,
+                    ):
+                        await queue.put(("event", event))
+            except Exception as e:
+                logger.error(f"Agent stream error: {e}")
+                await queue.put(("error", str(e)))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'data': payload})}\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # ── Export an answer to a connected tool (feat #4) ───────────────────────────

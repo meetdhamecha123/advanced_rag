@@ -36,13 +36,15 @@ class SlackWriteTool(MCPProvider):
     @property
     def required_scopes(self): return ["chat:write", "reactions:write", "files:write"]
     def get_action_safety(self, action):
-        return {"send_message": ActionSafety.WRITE_DESTRUCTIVE, "reply_to_thread": ActionSafety.WRITE_DESTRUCTIVE, "add_reaction": ActionSafety.WRITE_SAFE, "upload_file": ActionSafety.WRITE_DESTRUCTIVE, "update_message": ActionSafety.WRITE_DESTRUCTIVE, "delete_message": ActionSafety.IRREVERSIBLE}.get(action, ActionSafety.WRITE_DESTRUCTIVE)
+        return {"send_message": ActionSafety.WRITE_DESTRUCTIVE, "broadcast_message": ActionSafety.WRITE_DESTRUCTIVE, "reply_to_thread": ActionSafety.WRITE_DESTRUCTIVE, "add_reaction": ActionSafety.WRITE_SAFE, "upload_file": ActionSafety.WRITE_DESTRUCTIVE, "send_drive_file": ActionSafety.WRITE_DESTRUCTIVE, "update_message": ActionSafety.WRITE_DESTRUCTIVE, "delete_message": ActionSafety.IRREVERSIBLE}.get(action, ActionSafety.WRITE_DESTRUCTIVE)
     def list_actions(self):
         return [
-            {"action": "send_message", "description": "Send message to channel", "safety": "write", "params": {"channel": "str", "text": "str"}},
+            {"action": "send_message", "description": "Send a message to ONE channel (by name or ID)", "safety": "write", "params": {"channel": "str", "text": "str"}},
+            {"action": "broadcast_message", "description": "Send the same message to ALL channels the bot can access", "safety": "write", "params": {"text": "str"}},
             {"action": "reply_to_thread", "description": "Reply to thread", "safety": "write", "params": {"channel": "str", "thread_ts": "str", "text": "str"}},
             {"action": "add_reaction", "description": "Add emoji reaction", "safety": "write_safe", "params": {"channel": "str", "timestamp": "str", "emoji": "str"}},
-            {"action": "upload_file", "description": "Upload file to channel", "safety": "write", "params": {"channels": "str", "content": "str", "filename": "str"}},
+            {"action": "upload_file", "description": "Upload TEXT content as a file to a channel", "safety": "write", "params": {"channels": "str", "content": "str", "filename": "str"}},
+            {"action": "send_drive_file", "description": "Send/upload a Google DRIVE file to a Slack channel (by file name or id). Use this for 'send <drive file> to <channel>'.", "safety": "write", "params": {"channel": "str", "drive_file_name": "str", "drive_file_id": "str (optional)"}},
             {"action": "update_message", "description": "Edit message", "safety": "write", "params": {"channel": "str", "ts": "str", "text": "str"}},
             {"action": "delete_message", "description": "Delete message", "safety": "irreversible", "params": {"channel": "str", "ts": "str"}},
         ]
@@ -50,11 +52,58 @@ class SlackWriteTool(MCPProvider):
         c = SlackClient(access_token)
         try:
             if action == "send_message": data = await c.send_message(params["channel"], params["text"])
+            elif action == "broadcast_message": data = await c.broadcast_message(params["text"])
             elif action == "reply_to_thread": data = await c.send_message(params["channel"], params["text"], params["thread_ts"])
             elif action == "add_reaction": data = await c.add_reaction(params["channel"], params["timestamp"], params["emoji"])
             elif action == "upload_file": data = await c.upload_file(params["channels"], params["content"], params["filename"])
+            elif action == "send_drive_file": data = await self._send_drive_file(params, access_token)
             elif action == "update_message": data = await c.update_message(params["channel"], params["ts"], params["text"])
             elif action == "delete_message": data = await c.delete_message(params["channel"], params["ts"])
             else: return MCPToolResult(success=False, error=f"Unknown: {action}", provider="slack", action=action)
             return MCPToolResult(success=True, data=data, provider="slack", action=action)
         except Exception as e: return MCPToolResult(success=False, error=str(e), provider="slack", action=action)
+
+    async def _send_drive_file(self, params, slack_token):
+        """Composite: pull a Google Drive file and upload it to a Slack channel.
+
+        The orchestrator only hands this tool the Slack token, so we fetch the
+        Google token ourselves (single-user) to download the Drive bytes, then
+        upload them to Slack via the current external-upload flow.
+        """
+        import base64
+        from app.config.settings import get_settings
+        from app.db.database import AsyncSessionLocal
+        from app.integrations.oauth.token_store import TokenStore
+        from app.integrations.providers.drive.client import DriveClient
+
+        channel = (params.get("channel") or params.get("channels") or "").strip()
+        if not channel:
+            raise ValueError("Provide a 'channel' (name or ID) to send the file to.")
+        file_id = (params.get("drive_file_id") or "").strip()
+        file_name = (params.get("drive_file_name") or params.get("filename") or "").strip()
+
+        settings = get_settings()
+        ts = TokenStore(settings.oauth_encryption_key or settings.db_encryption_key)
+        async with AsyncSessionLocal() as db:
+            google_token = await ts.get_valid_access_token_any_user("google", db)
+        if not google_token:
+            raise ValueError("No Google account connected — can't fetch the Drive file.")
+
+        drive = DriveClient(google_token)
+        if not file_id:
+            if not file_name:
+                raise ValueError("Provide drive_file_name or drive_file_id.")
+            match = await drive.find_file_by_name(file_name)
+            if not match:
+                raise ValueError(f"No Drive file found matching '{file_name}'.")
+            file_id = match["id"]
+
+        downloaded = await drive.download_file_bytes(file_id)
+        content_bytes = base64.b64decode(downloaded["content_base64"])
+        filename = downloaded.get("filename") or file_name or "file"
+
+        result = await SlackClient(slack_token).upload_file_bytes(
+            channel, content_bytes, filename, title=filename
+        )
+        return {"sent": True, "channel": channel, "filename": filename,
+                "size": downloaded.get("size"), "slack": result}

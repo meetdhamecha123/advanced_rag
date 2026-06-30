@@ -10,16 +10,16 @@ class DriveReadTool(MCPProvider):
     def get_action_safety(self, action): return ActionSafety.READ_ONLY
     def list_actions(self):
         return [
-            {"action": "list_files", "description": "List Drive files", "safety": "read_only", "params": {"query": "str", "max_results": "int"}},
-            {"action": "search_files", "description": "Full-text search", "safety": "read_only", "params": {"query": "str"}},
+            {"action": "list_files", "description": "List ALL Drive files (paginated). For files of a type, pass a Drive query in 'query', e.g. \"mimeType = 'application/pdf'\" for PDFs. Returns every match, not just the first page.", "safety": "read_only", "params": {"query": "str (Drive query or simple name)", "max_results": "int (optional)"}},
+            {"action": "search_files", "description": "Full-text search across file contents", "safety": "read_only", "params": {"query": "str"}},
             {"action": "get_file_metadata", "description": "Get file info", "safety": "read_only", "params": {"file_id": "str"}},
             {"action": "download_file", "description": "Download file content", "safety": "read_only", "params": {"file_id": "str"}},
         ]
     async def execute(self, action, params, access_token):
         c = DriveClient(access_token)
         try:
-            if action == "list_files": data = await c.list_files(params.get("query",""), params.get("max_results",20))
-            elif action == "search_files": data = await c.search_files(params["query"], params.get("max_results", 20))
+            if action == "list_files": data = await c.list_files(params.get("query",""), params.get("max_results",1000))
+            elif action == "search_files": data = await c.search_files(params["query"], params.get("max_results", 1000))
             elif action == "get_file_metadata": data = await c.get_file_metadata(params["file_id"])
             elif action == "download_file": data = await c.download_file(params["file_id"])
             else: return MCPToolResult(success=False, error=f"Unknown: {action}", provider="drive", action=action)

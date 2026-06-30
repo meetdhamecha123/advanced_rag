@@ -65,6 +65,24 @@ class TokenStore:
         logger.warning(f"Token expired and no refresh_token for {user_id}/{provider}")
         return None
 
+    async def get_valid_access_token_any_user(self, provider: str, db: AsyncSession) -> Optional[str]:
+        """Single-user convenience: return a valid token for `provider` regardless
+        of which user_id it was stored under. Used as a fallback when the exact
+        (user_id, provider) lookup misses — avoids 'No OAuth token' failures caused
+        by inconsistent identity keys in this single-user system."""
+        from app.db.models import OAuthToken
+        stmt = (
+            select(OAuthToken.user_id)
+            .where(OAuthToken.provider == provider)
+            .order_by(OAuthToken.created_at.desc())
+            .limit(1)
+        )
+        result = await db.execute(stmt)
+        uid = result.scalar_one_or_none()
+        if not uid:
+            return None
+        return await self.get_valid_access_token(uid, provider, db)
+
     async def get_all_connections(self, user_id: str, db: AsyncSession) -> list[dict]:
         from app.db.models import OAuthToken
         stmt = select(OAuthToken).where(OAuthToken.user_id == user_id)

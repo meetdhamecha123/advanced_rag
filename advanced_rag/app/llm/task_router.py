@@ -27,6 +27,7 @@ class TaskType(str, Enum):
     CODE = "code"                 # SQL, code generation, structured output
     REASON = "reason"             # Deep reasoning, validation, multi-hop
     GENERAL = "general"           # Default — no preference
+    FAST = "fast"                 # Latency-critical (agent loop decisions)
 
 
 @dataclass
@@ -71,4 +72,15 @@ def resolve_model(
     """
     if task_type is None:
         return []
+    # FAST = latency-critical agent-loop decisions. These run MANY times per query
+    # and must be quick, so we pin them to fast models (Gemini Flash → Groq) rather
+    # than letting them fall onto a slow round-robin pick (e.g. Bedrock-235B). The
+    # gateway skips any provider with no keys, so this degrades gracefully.
+    if task_type == TaskType.FAST:
+        from app.config.settings import get_settings
+        s = get_settings()
+        return [
+            ModelPreference(ProviderType.GEMINI, s.gemini_model),
+            ModelPreference(ProviderType.GROQ, s.groq_model),
+        ]
     return TASK_PREFERENCES.get(task_type, [])
