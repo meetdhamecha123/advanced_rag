@@ -9,28 +9,40 @@
  *     a collapsible left-hand History panel (toggle via the history icon)
  */
 
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box, Paper, Typography, TextField, IconButton, Chip, CircularProgress, Collapse,
-  Tooltip, Divider,
+  Tooltip, Divider, Dialog, DialogTitle, DialogContent,
 } from '@mui/material';
 import { useTheme, alpha } from '@mui/material/styles';
 import {
   SendRounded, StopRounded, BoltRounded, AutoAwesomeRounded,
   ExpandMoreRounded, ExpandLessRounded, CheckCircleRounded, ErrorRounded,
   RadioButtonUncheckedRounded, BuildRounded, HistoryRounded, AddRounded,
-  DeleteOutlineRounded, ChatBubbleOutlineRounded,
+  DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded,
+  ImageRounded, TableViewRounded,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 
+import { downloadCsv, downloadChartPng, safeFileName } from '@/utils/exportData';
 import MarkdownRenderer from '@/components/common/MarkdownRenderer';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
+import ChartView from '@/components/database/ChartView';
+import DatabasePanel from '@/components/agent/DatabasePanel';
+// Heavy (echarts + echarts-gl) — only loaded when the user opens the Chart Studio.
+const ChartStudio = lazy(() => import('@/components/database/ChartStudio'));
+import type { ChartSpec } from '@/stores/useDatabaseStore';
 import { getConnectionStatus } from '@/api/integrations';
 import {
-  runAgentStream, getPending, confirmPending, cancelPending,
-  type PendingConfirmation, type ThinkingEvent, type ActionEvent,
+  runAgentStream, resumeAgentStream,
+  type AgentStreamEvent, type ThinkingEvent, type ActionEvent,
+  type DbStepEvent, type DbSubstepEvent, type DbVerificationEvent,
+  type ConfirmationRequiredEvent,
 } from '@/api/agent';
-import { useAgentStore, type AgentMessage, type TimelineItem } from '@/stores/useAgentStore';
+import {
+  useAgentStore, type AgentMessage, type TimelineItem,
+  type DbTimelineItem, type DbResultPreview,
+} from '@/stores/useAgentStore';
 
 const EXAMPLES = [
   'Send a friendly greeting to all my Slack channels',
@@ -66,6 +78,326 @@ function mergeAction(timeline: TimelineItem[], ev: ActionEvent): TimelineItem[] 
     }
   }
   return [...timeline, { kind: 'action', ...ev }];
+}
+
+// ── DB-query timeline upserts (nested sub-steps fold onto a parent db item) ────
+
+function applyDbStep(timeline: TimelineItem[], data: DbStepEvent): TimelineItem[] {
+  const idx = timeline.findIndex((t) => t.kind === 'db' && t.id === data.id);
+  if (idx >= 0) {
+    const copy = [...timeline];
+    const prev = copy[idx] as DbTimelineItem;
+    copy[idx] = { ...prev, status: data.status, question: data.question ?? prev.question };
+    return copy;
+  }
+  return [...timeline, { kind: 'db', id: data.id, question: data.question, status: data.status }];
+}
+
+function patchDb(timeline: TimelineItem[], parent: string, patch: Partial<DbTimelineItem>): TimelineItem[] {
+  const idx = timeline.findIndex((t) => t.kind === 'db' && t.id === parent);
+  if (idx < 0) return timeline;
+  const copy = [...timeline];
+  copy[idx] = { ...(copy[idx] as DbTimelineItem), ...patch };
+  return copy;
+}
+
+function applyDbSubstep(timeline: TimelineItem[], data: DbSubstepEvent): TimelineItem[] {
+  const ev = data.event || { type: '', data: null };
+  if (ev.type === 'sql' && typeof ev.data === 'string') return patchDb(timeline, data.parent, { sql: ev.data });
+  if (ev.type === 'results' && ev.data && typeof ev.data === 'object')
+    return patchDb(timeline, data.parent, { results: ev.data as DbResultPreview });
+  if (ev.type === 'chart' && ev.data && typeof ev.data === 'object')
+    return patchDb(timeline, data.parent, { chart: ev.data as ChartSpec });
+  return timeline;
+}
+
+function applyDbVerification(timeline: TimelineItem[], data: DbVerificationEvent): TimelineItem[] {
+  return patchDb(timeline, data.parent, {
+    verification: { verdict: data.verdict, label: data.label, checks: data.checks },
+  });
+}
+
+/** Build the confirmation-modal body from a confirmation_required event. */
+function buildConfirmMessage(req: ConfirmationRequiredEvent): string {
+  if (req.kind === 'db') {
+    const parts: string[] = [];
+    if (req.operation) parts.push(`Operation: ${req.operation}`);
+    if (req.risk_level) parts.push(`Risk: ${req.risk_level}`);
+    if (req.sql) parts.push(`\n${req.sql}`);
+    return parts.join('\n') || req.summary;
+  }
+  const params = req.params
+    ? Object.entries(req.params)
+        .map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`)
+        .join('\n')
+    : '';
+  return `${req.summary}${params ? `\n\n${params}` : ''}`;
+}
+
+function fmtCell(v: unknown): string {
+  if (v == null) return '—';
+  const s = String(v);
+  return s.length > 40 ? `${s.slice(0, 40)}…` : s;
+}
+
+function DbMiniTable({ results }: { results: DbResultPreview }) {
+  const theme = useTheme();
+  const cols = (results.columns ?? []) as unknown[];
+  const rows = (results.rows ?? []) as unknown[][];
+  const rowCount = results.row_count ?? rows.length;
+  if (!cols.length && !rows.length) return null;
+  const showCols = cols.slice(0, 6);
+  const showRows = rows.slice(0, 5);
+  const cell = { px: 1, py: 0.5, whiteSpace: 'nowrap' as const, fontSize: 11.5 };
+  return (
+    <Box sx={{ mt: 0.75 }}>
+      <Box sx={{ overflowX: 'auto', border: `1px solid ${theme.palette.divider}`, borderRadius: 1 }}>
+        <Box component="table" sx={{ borderCollapse: 'collapse', width: '100%' }}>
+          <Box component="thead">
+            <Box component="tr">
+              {showCols.map((c, i) => (
+                <Box key={i} component="th" sx={{ ...cell, textAlign: 'left', fontWeight: 600, borderBottom: `1px solid ${theme.palette.divider}` }}>
+                  {String(c)}
+                </Box>
+              ))}
+            </Box>
+          </Box>
+          <Box component="tbody">
+            {showRows.map((r, ri) => (
+              <Box key={ri} component="tr">
+                {showCols.map((_, ci) => (
+                  <Box key={ci} component="td" sx={{ ...cell, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', borderBottom: `1px solid ${alpha(theme.palette.divider, 0.5)}` }}>
+                    {fmtCell((r as unknown[])[ci])}
+                  </Box>
+                ))}
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      </Box>
+      <Typography variant="caption" color="text.disabled" sx={{ mt: 0.25, display: 'block' }}>
+        {rowCount} row{rowCount === 1 ? '' : 's'}
+        {rows.length > showRows.length ? ` · showing ${showRows.length}` : ''}
+        {cols.length > showCols.length ? ` · ${cols.length} cols` : ''}
+      </Typography>
+    </Box>
+  );
+}
+
+// One DB-query block in the timeline: question + ✓/⚠️ verdict + SQL + a Table/Chart
+// toggle (chart shown only when the agent returned a chart spec for this result).
+// Lean reasoning step: question + verified badge + SQL + any warnings. The DATA
+// (chart / table) is surfaced in the answer via <DbResultCard>, not here — so the
+// Reasoning panel stays compact and the result shows in the actual answer.
+function DbTimelineBlock({ item }: { item: DbTimelineItem }) {
+  const theme = useTheme();
+  return (
+    <Box>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
+        <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary' }}>
+          {item.question || 'Database query'}
+        </Typography>
+        <StatusMarker status={item.status === 'awaiting_confirmation' ? 'running' : item.status} />
+        {item.verification && (
+          <Chip
+            size="small"
+            label={item.verification.label}
+            sx={{
+              height: 18, fontSize: 10.5, fontWeight: 600,
+              bgcolor: alpha(item.verification.verdict === 'warn' ? theme.palette.warning.main : theme.palette.success.main, 0.15),
+              color: item.verification.verdict === 'warn' ? theme.palette.warning.main : theme.palette.success.main,
+            }}
+          />
+        )}
+      </Box>
+      {item.sql && (
+        <Box
+          component="pre"
+          sx={{
+            mt: 0.5, p: 0.85, m: 0, borderRadius: 1, overflowX: 'auto',
+            bgcolor: alpha(theme.palette.text.primary, 0.05),
+            fontFamily: 'monospace', fontSize: 10.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+          }}
+        >
+          {item.sql}
+        </Box>
+      )}
+      {item.verification && item.verification.checks.length > 0 && (
+        <Typography variant="caption" sx={{ display: 'block', color: 'warning.main', mt: 0.5, fontSize: 10.5 }}>
+          {item.verification.checks.join(' · ')}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+// The DATA CARD shown in the ANSWER (not the reasoning box): a verified result with
+// a Chart/Table toggle + a "Customize / 3D" studio. Defaults to the chart.
+function DbResultCard({ item }: { item: DbTimelineItem }) {
+  const theme = useTheme();
+  const rowsN = item.results?.rows?.length ?? 0;
+  const chartType = item.chart?.type;
+  const hasChart = !!(item.chart && rowsN > 0 && chartType && chartType !== 'table' && chartType !== 'none');
+  const [userView, setUserView] = useState<'table' | 'chart' | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const chartBoxRef = useRef<HTMLDivElement>(null);
+  const effectiveView: 'table' | 'chart' = userView ?? (hasChart && rowsN > 1 ? 'chart' : 'table');
+  if (!item.results || rowsN === 0) return null;
+
+  const cols = (item.results.columns ?? []).map(String);
+  const rows = (item.results.rows ?? []) as unknown[][];
+  const fileBase = safeFileName(item.question || 'agent-result');
+  const savePng = () =>
+    downloadChartPng(chartBoxRef.current, `${fileBase}.png`, theme.palette.background.paper);
+  return (
+    <Paper variant="outlined" sx={{ mt: 1.25, p: 1.25, borderRadius: 2 }}>
+      <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap', mb: 0.75 }}>
+        {item.verification && (
+          <Chip
+            size="small"
+            label={item.verification.label}
+            sx={{
+              height: 20, fontSize: 11, fontWeight: 600,
+              bgcolor: alpha(item.verification.verdict === 'warn' ? theme.palette.warning.main : theme.palette.success.main, 0.15),
+              color: item.verification.verdict === 'warn' ? theme.palette.warning.main : theme.palette.success.main,
+            }}
+          />
+        )}
+        <Box sx={{ flex: 1 }} />
+        {hasChart && (['chart', 'table'] as const).map((v) => (
+          <Chip
+            key={v}
+            size="small"
+            label={v === 'table' ? 'Table' : 'Chart'}
+            onClick={() => setUserView(v)}
+            color={effectiveView === v ? 'primary' : 'default'}
+            variant={effectiveView === v ? 'filled' : 'outlined'}
+            sx={{ height: 22, fontSize: 11, textTransform: 'capitalize' }}
+          />
+        ))}
+        <Chip
+          size="small"
+          icon={<AutoGraphRounded sx={{ fontSize: 15 }} />}
+          label="Customize / 3D"
+          onClick={() => setStudioOpen(true)}
+          variant="outlined"
+          sx={{ height: 22, fontSize: 11 }}
+        />
+        {/* Export: PNG of the chart (when a chart is showing) + CSV of the data. */}
+        {effectiveView === 'chart' && hasChart && (
+          <Chip
+            size="small"
+            icon={<ImageRounded sx={{ fontSize: 15 }} />}
+            label="PNG"
+            onClick={savePng}
+            variant="outlined"
+            sx={{ height: 22, fontSize: 11 }}
+          />
+        )}
+        <Chip
+          size="small"
+          icon={<TableViewRounded sx={{ fontSize: 15 }} />}
+          label="CSV"
+          onClick={() => downloadCsv(cols, rows, `${fileBase}.csv`)}
+          variant="outlined"
+          sx={{ height: 22, fontSize: 11 }}
+        />
+      </Box>
+      {effectiveView === 'chart' && hasChart ? (
+        <Box ref={chartBoxRef} sx={{ height: 320, position: 'relative' }}>
+          <ChartView spec={item.chart!} columns={cols} rows={rows} />
+        </Box>
+      ) : (
+        <DbMiniTable results={item.results} />
+      )}
+
+      <Dialog open={studioOpen} onClose={() => setStudioOpen(false)} maxWidth="lg" fullWidth>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1.25 }}>
+          <AutoGraphRounded fontSize="small" color="primary" />
+          <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Chart Studio</Typography>
+          <IconButton size="small" onClick={() => setStudioOpen(false)} sx={{ ml: 'auto' }}>
+            <CloseRounded fontSize="small" />
+          </IconButton>
+        </DialogTitle>
+        <DialogContent dividers>
+          <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}><CircularProgress /></Box>}>
+            <ChartStudio
+              columns={(item.results.columns ?? []).map(String)}
+              rows={(item.results.rows ?? []) as unknown[][]}
+              height={460}
+            />
+          </Suspense>
+        </DialogContent>
+      </Dialog>
+    </Paper>
+  );
+}
+
+// Pull the most recent DB result out of a message's timeline, to show in the answer.
+function lastDbResult(timeline?: TimelineItem[]): DbTimelineItem | undefined {
+  if (!timeline) return undefined;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    const it = timeline[i];
+    if (it.kind === 'db' && it.results && (it.results.rows?.length ?? 0) > 0) return it;
+  }
+  return undefined;
+}
+
+// Compress an assistant answer into a short summary for conversation memory.
+// A full answer can be huge (paragraphs + CSV/SQL/table dumps); sending it verbatim
+// on every follow-up burns tokens and blows the context window. We strip fenced
+// blocks (code/CSV/SQL/JSON) and table rows, collapse whitespace, and cap the length —
+// enough for the agent to recall what was asked/answered (e.g. after a Choice Chip)
+// without re-sending the entire response.
+function summarizeAnswer(text: string): string {
+  let t = text
+    .replace(/```[\s\S]*?```/g, ' ')       // fenced code / CSV / SQL / JSON blocks
+    .replace(/^\s*\|.*\|\s*$/gm, '')        // markdown table rows
+    .replace(/^\s*[-=]{3,}\s*$/gm, '')      // rules / separators
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (t.length > 240) t = `${t.slice(0, 240).replace(/\s+\S*$/, '')}…`;
+  return t;
+}
+
+function oneLine(s: string, max: number): string {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max).replace(/\s+\S*$/, '')}…` : t;
+}
+
+// How much of the chat to remember. Recent turns are kept in (summarized) detail;
+// everything older is collapsed into a one-line recap of the user's questions so the
+// agent can still recall "what did I ask earlier" across the whole session — cheaply,
+// since questions are short (no answers/CSV/tables re-sent).
+const RECENT_MSGS = 8;          // last ~4 exchanges kept in detail
+const MAX_OLDER_QS = 12;        // earlier questions to keep for recall
+
+// Build the conversation memory sent with each request.
+function buildHistory(msgs: AgentMessage[]): { role: string; content: string }[] {
+  const withContent = msgs.filter((m) => m.content && m.content.trim());
+  const recent = withContent.slice(-RECENT_MSGS);
+  const older = withContent.slice(0, -RECENT_MSGS);
+  const out: { role: string; content: string }[] = [];
+
+  // Recap of earlier USER questions (compact) → whole-session recall, tiny cost.
+  const olderQs = older
+    .filter((m) => m.role === 'user')
+    .slice(-MAX_OLDER_QS)
+    .map((m) => oneLine(m.content, 80));
+  if (olderQs.length) {
+    let recap = `Earlier in this chat I asked: ${olderQs.map((q, i) => `(${i + 1}) ${q}`).join('  ')}`;
+    if (recap.length > 700) recap = `${recap.slice(0, 700)}…`;
+    out.push({ role: 'user', content: recap });
+  }
+
+  // Recent turns in detail (assistant answers summarized to keep tokens sane).
+  for (const m of recent) {
+    out.push({
+      role: m.role,
+      content: m.role === 'assistant' ? summarizeAnswer(m.content) : oneLine(m.content, 400),
+    });
+  }
+  return out;
 }
 
 function timeAgo(ts: number): string {
@@ -104,9 +436,9 @@ const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { 
     <Paper
       variant="outlined"
       sx={{
-        mt: 1, p: 1.25,
-        borderColor: alpha(theme.palette.primary.main, 0.25),
-        bgcolor: alpha(theme.palette.primary.main, isDark ? 0.05 : 0.03),
+        mt: 1, p: 1, borderRadius: 2,
+        borderColor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.1),
+        bgcolor: alpha(theme.palette.text.primary, isDark ? 0.03 : 0.015),
       }}
     >
       <Box
@@ -141,33 +473,37 @@ const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { 
           }}
         >
           {items.map((it, i) => (
-            <Box key={i} sx={{ position: 'relative', pl: 3.5, py: 0.6, minHeight: 22 }}>
+            <Box key={i} sx={{ position: 'relative', pl: 3.25, py: 0.4, minHeight: 20 }}>
               <Box
                 sx={{
-                  position: 'absolute', left: 0, top: 6, width: 22, height: 22,
+                  position: 'absolute', left: 0, top: 5, width: 20, height: 20,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  borderRadius: '50%', bgcolor: paperBg, fontSize: 12,
+                  borderRadius: '50%', bgcolor: paperBg, fontSize: 11,
                 }}
               >
                 {it.kind === 'action'
-                  ? <BuildRounded sx={{ fontSize: 14, color: theme.palette.text.secondary }} />
-                  : <span>{it.icon || '•'}</span>}
+                  ? <BuildRounded sx={{ fontSize: 13, color: theme.palette.text.secondary }} />
+                  : it.kind === 'db'
+                    ? <span>🗄️</span>
+                    : <span>{it.icon || '•'}</span>}
               </Box>
 
               {it.kind === 'thinking' ? (
                 <Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary' }}>
+                    <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary', fontSize: 12.5 }}>
                       {it.title}
                     </Typography>
                     <StatusMarker status={it.status} />
                   </Box>
                   {it.detail && (
-                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', whiteSpace: 'pre-wrap', lineHeight: 1.5, mt: 0.25 }}>
+                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', whiteSpace: 'pre-wrap', lineHeight: 1.45, mt: 0.2, fontSize: 11 }}>
                       {it.detail}
                     </Typography>
                   )}
                 </Box>
+              ) : it.kind === 'db' ? (
+                <DbTimelineBlock item={it} />
               ) : (
                 <Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
@@ -208,12 +544,7 @@ function HistoryPanel({
   const deleteSession = useAgentStore((s) => s.deleteSession);
 
   return (
-    <Box
-      sx={{
-        width: 260, flexShrink: 0, height: '100%', display: 'flex', flexDirection: 'column',
-        borderRight: `1px solid ${theme.palette.divider}`, pr: 1, mr: 1,
-      }}
-    >
+    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, py: 1 }}>
         <HistoryRounded sx={{ fontSize: 18, color: theme.palette.text.secondary }} />
         <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>History</Typography>
@@ -283,10 +614,13 @@ export default function Agent() {
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [userId, setUserId] = useState('');
-  const [confirm, setConfirm] = useState<PendingConfirmation | null>(null);
+  const [confirmReq, setConfirmReq] = useState<ConfirmationRequiredEvent | null>(null);
   const [historyOpen, setHistoryOpen] = useState(true);
+  const [leftTab, setLeftTab] = useState<'history' | 'data'>('history');
+  const [selectedConnIds, setSelectedConnIds] = useState<string[]>([]);
 
-  const pollRef = useRef(false);
+  const awaitingRef = useRef(false);       // paused mid-loop, waiting on the user
+  const sessionIdRef = useRef<string>(''); // persist target across pause/resume
   const abortRef = useRef<AbortController | null>(null);
   const messagesRef = useRef<AgentMessage[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
@@ -319,16 +653,6 @@ export default function Agent() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isSending]);
-
-  const pollPending = useCallback(async () => {
-    while (pollRef.current) {
-      try {
-        const pending = await getPending();
-        if (pending.length > 0) setConfirm(pending[0]);
-      } catch { /* ignore */ }
-      await new Promise((r) => setTimeout(r, 1500));
-    }
-  }, []);
 
   const updateAssistant = useCallback((fn: (m: AgentMessage) => AgentMessage) => {
     setMessages((prev) => {
@@ -369,20 +693,93 @@ export default function Agent() {
     setInput('');
   }, [isSending, setActive]);
 
+  // ── One SSE event handler, shared by the initial run and every resume leg ────
+  const handleEvent = useCallback((event: AgentStreamEvent) => {
+    switch (event.type) {
+      case 'thinking':
+        updateAssistant((m) => ({ ...m, timeline: mergeThinking(m.timeline ?? [], event.data) }));
+        break;
+      case 'action':
+        updateAssistant((m) => ({ ...m, timeline: mergeAction(m.timeline ?? [], event.data) }));
+        break;
+      case 'db_step':
+        updateAssistant((m) => ({ ...m, timeline: applyDbStep(m.timeline ?? [], event.data) }));
+        break;
+      case 'db_substep':
+        updateAssistant((m) => ({ ...m, timeline: applyDbSubstep(m.timeline ?? [], event.data) }));
+        break;
+      case 'db_verification':
+        updateAssistant((m) => ({ ...m, timeline: applyDbVerification(m.timeline ?? [], event.data) }));
+        break;
+      case 'confirmation_required':
+        awaitingRef.current = true;        // pause — the modal drives the resume
+        setConfirmReq(event.data);
+        break;
+      case 'clarify':
+        updateAssistant((m) => ({ ...m, options: event.data.options }));
+        break;
+      case 'answer_delta':
+        deltaBuf.current += event.data;
+        if (deltaRaf.current == null) deltaRaf.current = requestAnimationFrame(flushDelta);
+        break;
+      case 'answer':
+        cancelDelta();   // discard any buffered tail; this is the canonical full text
+        updateAssistant((m) => ({ ...m, content: event.data }));
+        break;
+      case 'done':
+        if (event.data.awaiting_confirmation) break;   // paused, not finished
+        updateAssistant((m) => ({ ...m, streaming: false, achieved: event.data.achieved }));
+        break;
+      case 'error':
+        updateAssistant((m) => ({ ...m, streaming: false, error: event.data }));
+        break;
+      default: break;
+    }
+  }, [updateAssistant, flushDelta, cancelDelta]);
+
+  // ── Drive one SSE leg (initial or resume); finalize unless it paused ─────────
+  const runStreamInto = useCallback(
+    async (streamFn: (signal: AbortSignal) => Promise<void>) => {
+      awaitingRef.current = false;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      try {
+        await streamFn(controller.signal);
+      } catch (err: unknown) {
+        const aborted = err instanceof DOMException && err.name === 'AbortError';
+        if (aborted) {
+          updateAssistant((m) => ({ ...m, streaming: false, content: m.content || '_Stopped._' }));
+        } else {
+          const msg = err instanceof Error ? err.message : 'Unknown error';
+          enqueueSnackbar(`Error: ${msg}`, { variant: 'error' });
+          updateAssistant((m) => ({ ...m, streaming: false, error: msg }));
+        }
+        awaitingRef.current = false;
+      } finally {
+        cancelDelta();
+        abortRef.current = null;
+        if (!awaitingRef.current) {
+          setIsSending(false);
+          saveMessages(sessionIdRef.current, messagesRef.current);
+        }
+        // else: paused for confirmation — keep the turn open; resolveConfirm resumes it.
+      }
+    },
+    [updateAssistant, enqueueSnackbar, cancelDelta, saveMessages],
+  );
+
   const handleSend = useCallback(
     async (override?: string) => {
       const text = (override || input).trim();
       if (!text || isSending) return;
 
       if (!override) setInput('');
-      // Ensure there's a session to write into.
       const sessionId = useAgentStore.getState().activeId || newSession();
+      sessionIdRef.current = sessionId;
 
-      // Recent turns for context (so clarify follow-ups stay coherent).
-      const priorHistory = messagesRef.current
-        .filter((m) => m.content)
-        .map((m) => ({ role: m.role, content: m.content }))
-        .slice(-6);
+      // Memory: only the last 2 turns, answers summarized (see buildHistory) — so
+      // Choice-Chip / follow-up context survives without a huge token/context bill.
+      const priorHistory = buildHistory(messagesRef.current);
 
       setIsSending(true);
       setMessages((prev) => [
@@ -391,96 +788,71 @@ export default function Agent() {
         { role: 'assistant', content: '', timeline: [], streaming: true },
       ]);
 
-      pollRef.current = true;
-      void pollPending();
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      try {
-        await runAgentStream(
-          { prompt: text, user_id: userId, document_ids: null, history: priorHistory },
-          (event) => {
-            switch (event.type) {
-              case 'thinking':
-                updateAssistant((m) => ({ ...m, timeline: mergeThinking(m.timeline ?? [], event.data) }));
-                break;
-              case 'action':
-                updateAssistant((m) => ({ ...m, timeline: mergeAction(m.timeline ?? [], event.data) }));
-                break;
-              case 'clarify':
-                updateAssistant((m) => ({ ...m, options: event.data.options }));
-                break;
-              case 'answer_delta':
-                deltaBuf.current += event.data;
-                if (deltaRaf.current == null) deltaRaf.current = requestAnimationFrame(flushDelta);
-                break;
-              case 'answer':
-                cancelDelta();   // discard any buffered tail; this is the canonical full text
-                updateAssistant((m) => ({ ...m, content: event.data }));
-                break;
-              case 'done':
-                updateAssistant((m) => ({ ...m, streaming: false, achieved: event.data.achieved }));
-                break;
-              case 'error':
-                updateAssistant((m) => ({ ...m, streaming: false, error: event.data }));
-                break;
-              default: break;
-            }
+      await runStreamInto((signal) =>
+        runAgentStream(
+          {
+            prompt: text, user_id: userId, document_ids: null,
+            // Always send the checkbox selection (even []). An empty array means
+            // "no database selected" → the agent gets no DB access. See DatabasePanel.
+            connection_ids: selectedConnIds,
+            session_id: sessionId, history: priorHistory,
           },
-          controller.signal,
-        );
-      } catch (err: unknown) {
-        const aborted = err instanceof DOMException && err.name === 'AbortError';
-        if (aborted) {
-          updateAssistant((m) => ({
-            ...m, streaming: false,
-            content: m.content || '_Stopped._',
-          }));
-        } else {
-          const msg = err instanceof Error ? err.message : 'Unknown error';
-          enqueueSnackbar(`Error: ${msg}`, { variant: 'error' });
-          updateAssistant((m) => ({ ...m, streaming: false, error: msg }));
-        }
-      } finally {
-        cancelDelta();   // drop any pending token flush
-        pollRef.current = false;
-        setConfirm(null);
-        setIsSending(false);
-        abortRef.current = null;
-        // Persist the completed turn to history.
-        saveMessages(sessionId, messagesRef.current);
-      }
+          handleEvent,
+          signal,
+        ),
+      );
     },
-    [input, isSending, userId, enqueueSnackbar, pollPending, updateAssistant, newSession, saveMessages, flushDelta, cancelDelta],
+    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds],
   );
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
   }, []);
 
-  const handleConfirm = useCallback(async () => {
-    if (!confirm) return;
-    const id = confirm.execution_id;
-    setConfirm(null);
-    try { await confirmPending(id); }
-    catch (err: unknown) { enqueueSnackbar(err instanceof Error ? err.message : 'Confirm failed', { variant: 'error' }); }
-  }, [confirm, enqueueSnackbar]);
-
-  const handleCancel = useCallback(async () => {
-    if (!confirm) return;
-    const id = confirm.execution_id;
-    setConfirm(null);
-    try { await cancelPending(id); } catch { /* best effort */ }
-  }, [confirm]);
-
-  const paramSummary = (params: Record<string, unknown>) =>
-    Object.entries(params).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n');
+  // Resolve a paused confirmation: resume the loop with the user's decision and
+  // stream the rest of the timeline into the SAME assistant message.
+  const resolveConfirm = useCallback(
+    async (approved: boolean) => {
+      const req = confirmReq;
+      if (!req) return;
+      setConfirmReq(null);
+      await runStreamInto((signal) =>
+        resumeAgentStream({ run_id: req.run_id, approved }, handleEvent, signal),
+      );
+    },
+    [confirmReq, runStreamInto, handleEvent],
+  );
 
   return (
     <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
       {historyOpen && (
-        <HistoryPanel onPick={loadSession} onNew={newChat} currentId={activeId} />
+        <Box
+          sx={{
+            width: 268, flexShrink: 0, height: '100%', display: 'flex', flexDirection: 'column',
+            minHeight: 0, borderRight: `1px solid ${theme.palette.divider}`, pr: 1, mr: 1,
+          }}
+        >
+          <Box sx={{ display: 'flex', gap: 0.5, px: 0.5, pt: 0.5 }}>
+            {(['history', 'data'] as const).map((t) => (
+              <Chip
+                key={t}
+                label={t === 'history' ? 'History' : 'Databases'}
+                size="small"
+                onClick={() => setLeftTab(t)}
+                color={leftTab === t ? 'primary' : 'default'}
+                variant={leftTab === t ? 'filled' : 'outlined'}
+                sx={{ flex: 1, borderRadius: 1 }}
+              />
+            ))}
+          </Box>
+          <Box sx={{ flex: 1, minHeight: 0, mt: 0.5 }}>
+            {leftTab === 'history' ? (
+              <HistoryPanel onPick={loadSession} onNew={newChat} currentId={activeId} />
+            ) : (
+              <DatabasePanel selectedIds={selectedConnIds} onSelectionChange={setSelectedConnIds} />
+            )}
+          </Box>
+        </Box>
       )}
 
       <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1 }}>
@@ -493,17 +865,17 @@ export default function Agent() {
           </Tooltip>
           <BoltRounded sx={{ color: theme.palette.primary.main }} />
           <Box>
-            <Typography variant="h6">Agent</Typography>
-            <Typography variant="body2" color="text.secondary">
-              Give it a goal — it thinks, acts on your tools, checks the result, and keeps going
-              until it's done. Watch every step live.
+            <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>Agent</Typography>
+            <Typography variant="caption" color="text.secondary">
+              Give it a goal — it thinks, acts, checks the result, and keeps going. Watch every step live.
             </Typography>
           </Box>
           {userId && <Chip label={userId} size="small" sx={{ ml: 'auto' }} variant="outlined" />}
         </Box>
 
         {/* Messages */}
-        <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: 0.5 }}>
+        <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: { xs: 1.5, md: 3 } }}>
+          <Box sx={{ maxWidth: 820, mx: 'auto', width: '100%' }}>
           {messages.length === 0 && (
             <Box sx={{ mt: 4, display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>Try:</Typography>
@@ -530,6 +902,13 @@ export default function Agent() {
                       <MarkdownRenderer content={m.content} />
                     </Box>
                   )}
+
+                  {/* The actual DB result (chart + table) — shown in the ANSWER,
+                      not buried in the Reasoning box. */}
+                  {(() => {
+                    const db = lastDbResult(m.timeline);
+                    return db ? <DbResultCard item={db} /> : null;
+                  })()}
 
                   {/* Clarify options — click to answer the agent's question */}
                   {m.options && m.options.length > 0 && (
@@ -561,10 +940,11 @@ export default function Agent() {
             </Box>
           ))}
           <div ref={bottomRef} />
+          </Box>
         </Box>
 
         {/* Composer */}
-        <Box sx={{ pt: 1.5, display: 'flex', gap: 1 }}>
+        <Box sx={{ pt: 1.5, display: 'flex', gap: 1, maxWidth: 820, mx: 'auto', width: '100%', px: { xs: 1.5, md: 3 } }}>
           <TextField
             fullWidth size="small" placeholder="Give the agent a goal…"
             value={input}
@@ -586,16 +966,17 @@ export default function Agent() {
         </Box>
       </Box>
 
-      {/* Confirmation modal — only when god-mode (MCP_AUTO_CONFIRM) is OFF */}
+      {/* Confirm-in-loop modal — fires on a write that requires confirmation.
+          Confirm/Cancel resumes the paused loop via POST /agent/confirm. */}
       <ConfirmDialog
-        open={!!confirm}
+        open={!!confirmReq}
         severity="warning"
-        title="Confirm action"
-        message={confirm ? `${confirm.description}\n\n${paramSummary(confirm.params)}` : ''}
+        title={confirmReq?.kind === 'db' ? 'Confirm database change' : 'Confirm action'}
+        message={confirmReq ? buildConfirmMessage(confirmReq) : ''}
         confirmLabel="Confirm & run"
         cancelLabel="Cancel"
-        onConfirm={() => void handleConfirm()}
-        onCancel={() => void handleCancel()}
+        onConfirm={() => void resolveConfirm(true)}
+        onCancel={() => void resolveConfirm(false)}
       />
     </Box>
   );

@@ -60,7 +60,7 @@ class MCPOrchestrator:
             return WebSearchTool()
         raise ValueError(f"Unknown provider: {provider_name}")
 
-    async def execute_workflow(self, steps, user_id, db, prompt="", on_step_complete=None):
+    async def execute_workflow(self, steps, user_id, db, prompt="", on_step_complete=None, auto_confirm=False):
         execution_id = str(uuid.uuid4())[:8]
         result = WorkflowResult(execution_id)
         await self._execution_store.create(user_id, prompt, steps, db, execution_id=execution_id)
@@ -91,7 +91,7 @@ class MCPOrchestrator:
                 if not access_token:
                     step.status = "failed"; step.error = f"No OAuth token for {oauth_provider}"
                     result.status = "failed"; await self._execution_store.fail(execution_id, step.error, db); return result
-            if step.classification and step.classification.needs_confirmation and not settings.mcp_auto_confirm:
+            if step.classification and step.classification.needs_confirmation and not settings.mcp_auto_confirm and not auto_confirm:
                 step.status = "waiting_confirmation"; result.status = "paused"
                 desc = self._build_description(step)
                 pending = await self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)

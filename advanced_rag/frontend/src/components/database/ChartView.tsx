@@ -72,19 +72,21 @@ function inferCols(rows: Row[]): { cols: string[]; nums: string[]; cats: string[
 }
 
 // ── Chart.js option builders (ported, theme-aware) ───────────────────────────────
-function baseOptions(title: string, tc: ThemeColors): ChartConfiguration['options'] {
+function baseOptions(title: string, tc: ThemeColors, showLegend = true, horizontal = false): ChartConfiguration['options'] {
+  // Power-BI-style: gridlines only on the VALUE axis, none on the category axis.
+  const valueAxis = { ticks: { color: tc.axis, font: { size: 11 } }, grid: { color: tc.grid }, border: { display: false }, beginAtZero: true };
+  const catAxis = { ticks: { color: tc.axis, maxRotation: horizontal ? 0 : 45, autoSkip: true, maxTicksLimit: 24, font: { size: 11 } }, grid: { display: false } };
   return {
+    indexAxis: horizontal ? 'y' : 'x',
     responsive: true,
     maintainAspectRatio: false,
-    animation: { duration: 300 },
+    animation: { duration: 400 },
     plugins: {
-      legend: { labels: { color: tc.axis, boxWidth: 12, font: { size: 11 } } },
-      title: title ? { display: true, text: title, color: tc.axis } : { display: false },
+      legend: { display: showLegend, labels: { color: tc.axis, boxWidth: 12, font: { size: 11 }, usePointStyle: true } },
+      title: title ? { display: true, text: title, color: tc.axis, font: { size: 14, weight: 600 }, padding: { bottom: 10 } } : { display: false },
+      tooltip: { padding: 10, cornerRadius: 8, titleFont: { size: 12 }, bodyFont: { size: 12 } },
     },
-    scales: {
-      x: { ticks: { color: tc.axis, maxRotation: 45, autoSkip: true, maxTicksLimit: 20 }, grid: { color: tc.grid } },
-      y: { ticks: { color: tc.axis }, grid: { color: tc.grid }, beginAtZero: true },
-    },
+    scales: horizontal ? { x: valueAxis, y: catAxis } : { x: catAxis, y: valueAxis },
   };
 }
 
@@ -117,7 +119,7 @@ function mkDataset(kind: string, label: string, data: (number | null)[], i: numb
       fill: kind === 'area', tension: 0.3, pointRadius: 3, borderWidth: 2,
     };
   }
-  return { label, data, backgroundColor: hexA(c, 0.7), borderColor: c, borderWidth: 1, borderRadius: 4 };
+  return { label, data, backgroundColor: hexA(c, 0.75), borderColor: c, borderWidth: 1, borderRadius: 6, maxBarThickness: 56 };
 }
 
 function buildCategory(
@@ -143,10 +145,22 @@ function buildCategory(
     datasets = ys.map((yf, i) => mkDataset(kind, yf, rows.map((r) => toNum(r[yf])), i));
   }
   if (!datasets.length) return null;
+  // Single-series bar → colour each bar from the palette (Power-BI look) and hide
+  // the redundant one-item legend. Multi-series keeps one colour per series + legend.
+  const singleBar = kind === 'bar' && datasets.length === 1;
+  if (singleBar) {
+    const d = datasets[0];
+    const pts = d.data as (number | null)[];
+    d.backgroundColor = pts.map((_, i) => hexA(colorAt(i), 0.85));
+    d.borderColor = pts.map((_, i) => colorAt(i));
+    d.borderWidth = 0;
+  }
+  // Many bars or long labels read far better horizontally (Power-BI ranking style).
+  const horizontal = kind === 'bar' && (labels.length > 8 || labels.some((l) => l.length > 14));
   return {
     type: (kind === 'area' ? 'line' : kind) as any,
     data: { labels, datasets },
-    options: baseOptions(title, tc),
+    options: baseOptions(title, tc, datasets.length > 1, horizontal),
   };
 }
 
@@ -218,24 +232,111 @@ function buildHistogram(rows: Row[], col: string, title: string, tc: ThemeColors
   };
 }
 
+// ── Aggregation helpers — turn raw rows into something readable (Power-BI-style) ──
+function distinctCount(rows: Row[], col: string): number {
+  return new Set(rows.map((r) => String(r[col] ?? ''))).size;
+}
+
+// COUNT rows per category → [{[col]: label, count: n}] sorted desc.
+function countBy(rows: Row[], col: string): Row[] {
+  const m = new Map<string, number>();
+  rows.forEach((r) => { const k = String(r[col] ?? '—'); m.set(k, (m.get(k) ?? 0) + 1); });
+  return [...m.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ [col]: k, count: v }));
+}
+
+// SUM numeric measures per category (collapses duplicate categories).
+function sumBy(rows: Row[], col: string, ys: string[]): Row[] {
+  const m = new Map<string, Row>();
+  rows.forEach((r) => {
+    const k = String(r[col] ?? '—');
+    let acc = m.get(k);
+    if (!acc) { acc = { [col]: k }; ys.forEach((y) => { acc![y] = 0; }); m.set(k, acc); }
+    ys.forEach((y) => { const n = toNum(r[y]); if (!Number.isNaN(n)) acc![y] = (acc![y] as number) + n; });
+  });
+  return [...m.values()];
+}
+
+// Column names that make great "group by" axes — checked first (semantic hints).
+const GROUP_HINTS = ['country', 'status', 'category', 'type', 'genre', 'region', 'state',
+  'city', 'department', 'gender', 'currency', 'plan', 'tier', 'segment', 'priority', 'role', 'year', 'month'];
+
+// Choose the best categorical column to group-and-count. Skips near-unique columns
+// (like names/emails) and picks a low-cardinality, ideally semantically-named one.
+function pickGroupCol(rows: Row[], candidates: string[], preferred?: string): string | null {
+  const n = rows.length;
+  const cap = Math.min(30, Math.max(3, Math.floor(n * 0.9)));
+  const scored = candidates
+    .map((c) => ({ c, d: distinctCount(rows, c) }))
+    .filter((x) => x.d >= 2 && x.d <= cap && x.d < n);
+  if (!scored.length) return null;
+  scored.sort((a, b) => {
+    const ah = GROUP_HINTS.some((h) => a.c.toLowerCase().includes(h)) ? 0 : 1;
+    const bh = GROUP_HINTS.some((h) => b.c.toLowerCase().includes(h)) ? 0 : 1;
+    if (ah !== bh) return ah - bh;
+    if (preferred === a.c) return -1;
+    if (preferred === b.c) return 1;
+    return a.d - b.d;
+  });
+  return scored[0].c;
+}
+
+// Keep the top-N categories by value; fold the rest into a single "Other" slice/bar.
+function capTopN(rows: Row[], x: string, y: string, n: number): Row[] {
+  if (rows.length <= n) return rows;
+  const sorted = [...rows].sort((a, b) => toNum(b[y]) - toNum(a[y]));
+  const top = sorted.slice(0, n);
+  const other = sorted.slice(n).reduce((s, r) => s + (Number.isNaN(toNum(r[y])) ? 0 : toNum(r[y])), 0);
+  if (other > 0) top.push({ [x]: 'Other', [y]: other });
+  return top;
+}
+
 function buildChartJsConfig(t: ChartType, rows: Row[], spec: ChartSpec, tc: ThemeColors): ChartConfiguration | null {
+  if (!rows.length) return null;
   const { cols, nums, cats } = inferCols(rows);
-  const x = spec.x || cats[0] || cols[0];
-  const ys = (spec.y && spec.y.length) ? spec.y.filter((y) => cols.includes(y)) : (nums.length ? nums : [cols[1] || cols[0]]);
   const title = spec.title || '';
+
+  // Pure-numeric charts need numeric axes — no aggregation.
+  if (t === 'scatter') {
+    const xf = (spec.x && nums.includes(spec.x)) ? spec.x : nums[0];
+    const yf = (spec.y && spec.y[0] && nums.includes(spec.y[0])) ? spec.y[0] : (nums[1] || (nums[0] !== xf ? nums[0] : ''));
+    if (!xf || !yf || xf === yf) return null;
+    return buildScatter(rows, xf, yf, tc);
+  }
+  if (t === 'histogram') {
+    const col = (spec.x && nums.includes(spec.x)) ? spec.x : nums[0];
+    return col ? buildHistogram(rows, col, title, tc) : null;
+  }
+
+  // Category / measure charts (bar / line / area / pie / doughnut): resolve a label
+  // axis + a NUMERIC measure, aggregating (COUNT or SUM) so the result is always
+  // meaningful and readable — never a wall of raw rows.
+  let x = (spec.x && cols.includes(spec.x)) ? spec.x : (cats[0] || cols[0]);
+  let ys = (spec.y || []).filter((y) => nums.includes(y));   // numeric measures only
+  let series = spec.series && cats.includes(spec.series) ? spec.series : null;
+  let data = rows;
+
+  if (!ys.length) {
+    // No numeric measure → COUNT rows per the best category (auto group-by).
+    const groupBy = pickGroupCol(rows, cats.length ? cats : cols, x);
+    if (!groupBy) return null;                 // genuinely nothing to chart → table only
+    data = countBy(rows, groupBy);
+    x = groupBy; ys = ['count']; series = null;
+  } else if (!series && cats.includes(x) && distinctCount(rows, x) < rows.length) {
+    // A numeric measure with repeating categories → SUM per category.
+    data = sumBy(rows, x, ys);
+  }
+
+  // Cap categories so bars/pies stay legible (top-N + "Other").
+  if (!series && ys.length === 1 && (t === 'bar' || t === 'pie' || t === 'doughnut')) {
+    data = capTopN(data, x, ys[0], t === 'pie' || t === 'doughnut' ? 8 : 15);
+  }
+
   switch (t) {
-    case 'bar': return buildCategory('bar', rows, x, ys, spec.series, title, tc);
-    case 'line': return buildCategory('line', rows, x, ys, spec.series, title, tc);
-    case 'area': return buildCategory('area', rows, x, ys, spec.series, title, tc);
-    case 'pie': return buildPie('pie', rows, x, (spec.y && spec.y[0]) || ys[0], title, tc);
-    case 'doughnut': return buildPie('doughnut', rows, x, (spec.y && spec.y[0]) || ys[0], title, tc);
-    case 'scatter': {
-      const xf = spec.x || nums[0];
-      const yf = (spec.y && spec.y[0]) || nums[1] || (nums[0] !== xf ? nums[0] : '');
-      if (!xf || !yf || xf === yf) return null;
-      return buildScatter(rows, xf, yf, tc);
-    }
-    case 'histogram': return buildHistogram(rows, spec.x || (spec.y && spec.y[0]) || nums[0], title, tc);
+    case 'bar': return buildCategory('bar', data, x, ys, series, title, tc);
+    case 'line': return buildCategory('line', data, x, ys, series, title, tc);
+    case 'area': return buildCategory('area', data, x, ys, series, title, tc);
+    case 'pie': return buildPie('pie', data, x, ys[0], title, tc);
+    case 'doughnut': return buildPie('doughnut', data, x, ys[0], title, tc);
     default: return null;
   }
 }

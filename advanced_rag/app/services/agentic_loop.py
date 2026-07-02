@@ -16,6 +16,9 @@ It re-uses the existing building blocks rather than reimplementing them:
 
 import json
 import re
+import time
+import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import AsyncIterator, Optional
 
@@ -32,6 +35,10 @@ from app.integrations.mcp.orchestrator import MCPOrchestrator
 # enough that a full list (e.g. every Drive document) survives, after compaction.
 _OBS_LIMIT = 8000
 
+# Hard ceiling on db_query calls per run — a final safety net so an indecisive
+# controller can never loop the database (and burn API calls) indefinitely.
+_MAX_DB_QUERIES = 5
+
 
 _CONTROLLER_SYSTEM = """You are an autonomous agent that achieves the user's GOAL by reasoning and acting in a loop.
 
@@ -40,21 +47,31 @@ The current date and time is {now}. Treat this as "today" / "now".
 Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next step.
 
 ## Capabilities
-1. rag_search — search the user's INDEXED DOCUMENTS for information.
-2. tool       — run a connected-tool action (Gmail, Drive, Docs, Sheets, Slack, web).
-3. finish     — you can answer the goal now. Provide the complete final answer.
-4. clarify    — the request is AMBIGUOUS and you cannot safely proceed. Ask the user a
+1. rag_search — search the user's INDEXED DOCUMENTS (uploaded files) for information.
+2. db_query   — ask the user's CONNECTED DATABASES a question in natural language. SQL is
+                generated, executed, and the result is VERIFIED for you. Use this for ANY
+                question about data in a database (counts, lookups, aggregates, "how many",
+                "list", "top N", customers/orders/revenue/users, etc.). It can also CHANGE data
+                (insert/update/delete) — destructive changes pause for the user's confirmation.
+3. tool       — run a connected-tool action (Gmail, Drive, Docs, Sheets, Slack, web).
+4. finish     — you can answer the goal now. Provide the complete final answer.
+5. clarify    — the request is AMBIGUOUS and you cannot safely proceed. Ask the user a
                 short question (optionally with 2–4 options) INSTEAD of guessing.
-5. give_up    — the goal genuinely cannot be achieved with the available tools.
+6. give_up    — the goal genuinely cannot be achieved with the available tools.
 
 ## Available tool actions
 {catalog}
 
+## Connected databases (for db_query)
+{connections}
+
 ## Output — RAW JSON ONLY (no markdown, no code fences):
 {{
   "thought": "<one or two sentences: what to do next and why>",
-  "action": "rag_search | tool | finish | clarify | give_up",
+  "action": "rag_search | db_query | tool | finish | clarify | give_up",
   "rag_query": "<query>",                                       // when action=rag_search
+  "db_query": "<natural-language data question>",               // when action=db_query
+  "connection_ids": ["<id>"],                                   // optional, with db_query
   "tool": {{"provider":"<p>","action":"<a>","params":{{...}}}},    // when action=tool
   "answer": "<the complete final answer for the user>",          // when action=finish
   "question": "<your short clarifying question>",                // when action=clarify
@@ -69,9 +86,26 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 - The CURRENT DATE / TIME / DAY is given at the top. Answer any date/time/day question
   DIRECTLY from it and FINISH. NEVER web_search for the date — web results for "today's
   date" are unreliable and conflicting.
+- CONVERSATION MEMORY: a "CONVERSATION SO FAR" block (the recent turns) may be given with
+  the goal. For questions ABOUT the conversation itself — "what did I ask", "repeat/what
+  was my previous question", "what did you just say", "summarize our chat" — answer DIRECTLY
+  and EXACTLY from that block and FINISH. Do NOT db_query, rag_search, or web_search for it.
+  Quote the user's previous question verbatim. If the block does not contain it, say so
+  plainly ("I don't have that earlier message") — do NOT guess or fabricate a question.
 - When you choose "finish", you MUST put the COMPLETE answer in the "answer" field.
 - Use tools ONLY when the goal genuinely needs: the user's own documents (rag_search),
   CURRENT/EXTERNAL data (web.web_search then web.fetch_url), or an ACTION (email/Slack/…).
+- For data that lives in a CONNECTED DATABASE (counts, records, aggregates, revenue, orders,
+  customers, "how many", "top N", "list ..."), use db_query — NOT rag_search (which is for
+  uploaded documents) and NOT web_search. Pick the relevant connection_ids from the list
+  above; omit them to let the system use all connected databases.
+- db_query CAN read AND change data (insert/update/delete). Destructive changes pause for the
+  user's confirmation automatically — just issue the db_query; do NOT refuse writes.
+- After a db_query returns a result (especially a ✓ verified one), TRUST it and move on. Do NOT
+  re-run the same or a similar query to "confirm", "double-check", or "list again" — you ALREADY
+  have the data. Once you have what the goal needs, FINISH. Query again ONLY for genuinely
+  DIFFERENT information.
+- If NO databases are connected, do not use db_query.
 - For info that CHANGES over time or that you're unsure of (news, "latest", prices, live
   events): web.web_search first, then web.fetch_url the best result. Read the sources and
   write the real content — NEVER just hand the user a list of links. Note today's date when
@@ -86,6 +120,19 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 - For a tool call, ALWAYS set "action":"tool" with the call in the "tool" object.
 - When you finish after gathering, write a COMPLETE answer with specifics and CITE source URLs.
 
+## Data visualization is BUILT IN — never "deliver" or export a chart
+- The APP renders charts automatically from ANY db_query result: bar/line/pie/area PLUS an
+  interactive 2D/3D "Chart Studio" with x/y/z axes, right below your answer. So when the user
+  asks to "visualize", "chart", "graph", "plot", "dashboard", "3D", "x/y/z", "map", etc.,
+  just run the db_query to GET THE DATA, then FINISH. The UI does the visualization for you.
+- Do NOT ask HOW the visualization should be "delivered" or in what format, and do NOT use
+  tools (Plotly, images/PNG, Google Slides/Docs/Drive) to build or export a chart. That is
+  redundant — the chart already appears in the app.
+- The ONLY exception: the user EXPLICITLY asks to EXPORT/SEND/SHARE the result somewhere
+  (email it, post to Slack, save to Drive/Docs). Then gather the data first and use that tool.
+- In your FINISH answer, briefly describe the data/insight in plain words. Do NOT paste giant
+  CSV blocks, raw tables, or ASCII charts — the interactive chart + table render automatically.
+
 ## Be smart (common sense)
 - Infer the user's real intent and sensible defaults from context — don't be robotic. Read
   between the lines and do what a thoughtful human assistant would do.
@@ -95,6 +142,62 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
   and cross-check before answering — do NOT compromise on freshness or accuracy.
 - Only "clarify" when genuinely necessary; otherwise make the sensible choice and proceed.
 """
+
+
+@dataclass
+class LoopState:
+    """All mutable + config state of one agentic run. Held in memory between a
+    confirmation pause and its resume so the loop continues exactly where it left
+    off (the controller `system` prompt, observations gathered, anti-spiral set,
+    and the iteration counter all survive). Native Python objects — no JSON round
+    trip — because the pause/resume happens in the same process."""
+    prompt: str
+    user_id: str
+    document_ids: Optional[list]
+    top_k: int
+    session_id: str
+    all_conn_ids: list
+    system: str
+    convo: str
+    deep: bool
+    max_iters: int
+    scratchpad: list = field(default_factory=list)
+    seen_sigs: set = field(default_factory=set)
+    seen_sql: set = field(default_factory=set)   # executed SQL — block identical re-runs
+    db_query_count: int = 0                      # total db_query attempts (loop guard)
+    gathered: int = 0
+    n: int = 0                # last iteration reached (resume continues from n+1)
+
+
+@dataclass
+class _PendingRun:
+    state: LoopState
+    held: dict                # the action awaiting confirmation (kind=db|mcp + payload)
+    created_at: float
+
+
+# Runs paused mid-loop awaiting a human confirm/cancel, keyed by run_id. In-memory
+# (single-process dev) — mirrors db_agent._pending_confirmations. Move to Redis
+# (app/core/redis_state.py) for multi-worker. TTL guards against abandoned runs.
+_pending_agent_runs: dict[str, _PendingRun] = {}
+_PENDING_TTL_SECONDS = 1800
+
+
+def _cleanup_pending_runs() -> None:
+    now = time.time()
+    for k in [k for k, v in _pending_agent_runs.items()
+              if now - v.created_at > _PENDING_TTL_SECONDS]:
+        _pending_agent_runs.pop(k, None)
+
+
+def _put_pending_run(run_id: str, state: LoopState, held: dict) -> None:
+    _cleanup_pending_runs()
+    _pending_agent_runs[run_id] = _PendingRun(state=state, held=held, created_at=time.time())
+
+
+def _pop_pending_run(run_id: str) -> Optional[_PendingRun]:
+    _cleanup_pending_runs()
+    return _pending_agent_runs.pop(run_id, None)
 
 
 class AgenticLoop:
@@ -109,15 +212,28 @@ class AgenticLoop:
         prompt: str,
         user_id: str = "",
         document_ids: Optional[list[str]] = None,
+        connection_ids: Optional[list[str]] = None,
         db: Optional[AsyncSession] = None,
         top_k: int = 10,
         history: Optional[list[dict]] = None,
+        session_id: Optional[str] = None,
     ) -> AsyncIterator[dict]:
         from app.api.v1.endpoints.mcp import _build_action_catalog
 
-        gateway = LLMGateway.get_instance()
         now = datetime.now().strftime("%A, %B %d, %Y (%Y-%m-%d), %H:%M")
-        system = _CONTROLLER_SYSTEM.format(catalog=_build_action_catalog(), now=now)
+        # Expose ONLY the databases the user checked on the Agent page. The UI always
+        # sends its selection, so an EMPTY list means "user selected none" → the agent
+        # gets NO database access (honours the "checked = queryable" contract). Only a
+        # missing field (None, e.g. a legacy/programmatic caller) falls back to all.
+        if connection_ids is None:
+            conn_text, discovered_ids = self._connections_info(None)
+            all_conn_ids = discovered_ids
+        else:
+            conn_text, _ = self._connections_info(connection_ids)
+            all_conn_ids = list(connection_ids)
+        system = _CONTROLLER_SYSTEM.format(
+            catalog=_build_action_catalog(), now=now, connections=conn_text
+        )
         convo = self._format_history(history)
 
         # Deep-think mode: when the user signals they want depth/accuracy/freshness,
@@ -131,22 +247,106 @@ class AgenticLoop:
                 "cross-check facts, and prioritise the most RECENT information. Take as many "
                 "rounds as you need before finishing.")
 
-        scratchpad: list[str] = []
-        final_answer: Optional[str] = None
-        achieved = False
-        gathered = 0   # count of SUCCESSFUL info-gathering observations
-        seen_sigs: set = set()   # executed (provider.action+params) — block repeats
-        n = 0
+        state = LoopState(
+            prompt=prompt, user_id=user_id, document_ids=document_ids, top_k=top_k,
+            session_id=session_id or f"agent-{uuid.uuid4().hex[:12]}",
+            all_conn_ids=all_conn_ids, system=system, convo=convo,
+            deep=deep, max_iters=max_iters,
+        )
 
         yield _think("start", "Understanding the goal", prompt, "🎯", "done")
         if deep:
             yield _think("start", "Deep research mode — multiple sources, freshest data", "", "🧠", "done")
 
-        for n in range(1, max_iters + 1):
-            yield {"type": "iteration", "data": {"n": n, "max": max_iters}}
+        async for ev in self._engine(state, db):
+            yield ev
+
+    async def resume_stream(
+        self, run_id: str, approved: bool,
+        edited_sql: Optional[str] = None, db: Optional[AsyncSession] = None,
+    ) -> AsyncIterator[dict]:
+        """Resume a loop paused at a confirmation. Executes (or declines) the held
+        action, folds the outcome back in as an OBSERVATION, then re-enters the same
+        engine so the controller decides what to do next — human-in-the-loop as ReAct."""
+        pend = _pop_pending_run(run_id)
+        if not pend:
+            yield {"type": "error", "data": (
+                "This confirmation has expired or was already handled. Please ask again.")}
+            yield {"type": "done", "data": {"iterations": 0, "achieved": False}}
+            return
+
+        state, held = pend.state, pend.held
+        if held.get("kind") == "db":
+            op = held.get("operation") or "change"
+            if approved:
+                yield _think("act", "Executing the confirmed change",
+                             (held.get("sql") or "")[:200], "✅", "running")
+                ok, obs, results = await self._execute_db_confirmed(held, edited_sql)
+                cid = f"db-confirm-{run_id[:6]}"
+                yield {"type": "db_step", "data": {
+                    "id": cid, "question": "(confirmed change)",
+                    "status": "completed" if ok else "failed"}}
+                if results is not None:
+                    yield {"type": "db_substep", "data": {
+                        "parent": cid, "event": {"type": "results", "data": results}}}
+                yield _think("act", "Change executed" if ok else "Change failed",
+                             obs[:300], "✅" if ok else "🛑", "done")
+                if ok:
+                    state.gathered += 1
+                state.scratchpad.append(
+                    f"Observation: {'Executed' if ok else 'FAILED to execute'} the "
+                    f"confirmed {op}. {obs}")
+            else:
+                yield _think("act", "Change cancelled by the user", "", "🛑", "done")
+                state.scratchpad.append(
+                    f"Observation: The user DECLINED the {op} "
+                    f"({(held.get('sql') or '')[:120]}). Do NOT retry it — finish or take a "
+                    f"clearly different approach.")
+        elif held.get("kind") == "mcp":
+            provider, act = held.get("provider", ""), held.get("action", "")
+            label = self._action_label(provider, act, held.get("params") or {})
+            if approved:
+                yield _think("act", "Executing the confirmed action",
+                             held.get("description") or f"{provider}.{act}", "✅", "running")
+                ok, obs = await self._execute_mcp_confirmed(held, state.user_id, db)
+                yield {"type": "action", "data": {
+                    "provider": provider, "action": act, "params": held.get("params") or {},
+                    "status": "completed" if ok else "failed", "summary": obs[:600], "label": label}}
+                if ok:
+                    state.gathered += 1
+                state.scratchpad.append(
+                    f"Observation: {'Executed' if ok else 'FAILED to execute'} "
+                    f"{provider}.{act}. {obs[:_OBS_LIMIT]}")
+            else:
+                yield _think("act", "Action cancelled by the user", "", "🛑", "done")
+                yield {"type": "action", "data": {
+                    "provider": provider, "action": act, "params": held.get("params") or {},
+                    "status": "cancelled", "label": label}}
+                state.scratchpad.append(
+                    f"Observation: The user DECLINED {provider}.{act}. Do NOT retry it — "
+                    f"finish or take a clearly different approach.")
+        else:
+            state.scratchpad.append("Observation: the pending action was resolved.")
+
+        async for ev in self._engine(state, db):
+            yield ev
+
+    async def _engine(self, state: LoopState, db) -> AsyncIterator[dict]:
+        """The core think → act → observe loop, driven by a resumable LoopState.
+        Yields SSE events. On a write needing confirmation it persists the state,
+        emits `confirmation_required`, and RETURNS — resume_stream continues it."""
+        gateway = LLMGateway.get_instance()
+        now = datetime.now().strftime("%A, %B %d, %Y (%Y-%m-%d), %H:%M")
+        final_answer: Optional[str] = None
+        achieved = False
+        n = state.n
+
+        for n in range(state.n + 1, state.max_iters + 1):
+            state.n = n
+            yield {"type": "iteration", "data": {"n": n, "max": state.max_iters}}
 
             # ── THINK: ask the controller for the next step ──────────────
-            decision = await self._decide(gateway, system, prompt, scratchpad, convo)
+            decision = await self._decide(gateway, state.system, state.prompt, state.scratchpad, state.convo)
             thought = (decision.get("thought") or "").strip()
             raw_action = (decision.get("action") or "").strip()
             action = raw_action.lower()
@@ -166,7 +366,7 @@ class AgenticLoop:
             # ── FINISH ───────────────────────────────────────────────────
             if action == "finish":
                 answer_draft = (decision.get("answer") or "").strip()
-                if gathered == 0:
+                if state.gathered == 0:
                     # Controller already gave a real answer → use it (FAST path).
                     if len(answer_draft) >= 20:
                         final_answer = answer_draft
@@ -174,17 +374,15 @@ class AgenticLoop:
                         achieved = True
                         break
                     # It wants to finish but gave NO answer. Disambiguate directly:
-                    # answer from knowledge/the current date, or only THEN gather. This
-                    # avoids wrongly shoving simple questions (e.g. "today's date") into
-                    # a web-search spiral.
-                    direct = await self._direct_answer(gateway, prompt, convo, now)
+                    # answer from knowledge/the current date, or only THEN gather.
+                    direct = await self._direct_answer(gateway, state.prompt, state.convo, now)
                     if direct and direct.strip().upper() != "NEED_SEARCH":
                         final_answer = direct.strip()
                         yield _think("finish", "Answering directly", "", "✅", "done")
                         achieved = True
                         break
-                    if n < max_iters:
-                        scratchpad.append(
+                    if n < state.max_iters:
+                        state.scratchpad.append(
                             "Observation: This needs LIVE/EXTERNAL info — call web.web_search "
                             "then web.fetch_url, then finish with the actual content."
                         )
@@ -203,7 +401,7 @@ class AgenticLoop:
                     yield _think("finish", "Composing the final answer", "", "✅", "done")
                     final_answer = ""
                     async for kind, data in self._stream_answer(
-                        gateway, prompt, scratchpad, answer_draft, convo
+                        gateway, state.prompt, state.scratchpad, answer_draft, state.convo
                     ):
                         if kind == "delta":
                             yield {"type": "answer_delta", "data": data}
@@ -221,13 +419,108 @@ class AgenticLoop:
 
             # ── RAG SEARCH ───────────────────────────────────────────────
             if action == "rag_search":
-                q = (decision.get("rag_query") or prompt).strip()
+                q = (decision.get("rag_query") or state.prompt).strip()
                 yield _think("retrieve", "Searching your documents", q, "📚", "running")
-                obs = await self._do_rag(q, document_ids, top_k)
+                obs = await self._do_rag(q, state.document_ids, state.top_k)
                 if not obs.startswith("ERROR"):
-                    gathered += 1
+                    state.gathered += 1
                 yield _think("retrieve", "Document search complete", obs[:400], "📚", "done")
-                scratchpad.append(f"Thought: {thought}\nAction: rag_search({q})\nObservation: {obs[:_OBS_LIMIT]}")
+                state.scratchpad.append(f"Thought: {thought}\nAction: rag_search({q})\nObservation: {obs[:_OBS_LIMIT]}")
+                continue
+
+            # ── DB QUERY (NL2SQL, verified; writes pause for confirmation) ──
+            if action == "db_query":
+                q = (decision.get("db_query") or state.prompt).strip()
+                cids = decision.get("connection_ids") or state.all_conn_ids
+                if not isinstance(cids, list):
+                    cids = [cids] if cids else []
+                # Hard scope: the agent may ONLY touch the user's selected databases,
+                # even if the controller names another id. Drop out-of-scope ids.
+                allowed = set(state.all_conn_ids)
+                cids = [c for c in cids if c in allowed] or list(state.all_conn_ids)
+                parent_id = f"db-{n}"
+                if not cids:
+                    state.scratchpad.append(
+                        "Thought: " + thought + "\nAction: db_query\n"
+                        "Observation: ERROR — no database is selected, so db_query is "
+                        "unavailable. Tell the user to check a database in the Databases tab, "
+                        "or answer from another source."
+                    )
+                    yield _think("query", "No database selected", "", "🗄️", "failed")
+                    continue
+                # Hard cap: never let the DB be queried more than _MAX_DB_QUERIES times.
+                if state.db_query_count >= _MAX_DB_QUERIES:
+                    state.scratchpad.append(
+                        "Observation: Database query limit reached for this task. Do NOT query "
+                        "again — FINISH now with the information already gathered."
+                    )
+                    yield _think("query", "Query limit reached — finalizing", "", "🗄️", "done")
+                    continue
+                # Anti-spiral: block a repeated identical db_query (same question) — its
+                # result is already in the scratchpad, so re-running just burns API calls.
+                qsig = f"db_query:{q.lower()}:{','.join(sorted(cids))}"
+                if qsig in state.seen_sigs:
+                    state.scratchpad.append(
+                        f"Observation: You ALREADY ran this exact db_query and the result is "
+                        f"above. Do NOT repeat it — FINISH now using the data you have."
+                    )
+                    yield _think("query", "Skipping repeated query — finalize next", q, "🗄️", "done")
+                    continue
+                state.seen_sigs.add(qsig)
+                state.db_query_count += 1
+                yield {"type": "db_step", "data": {
+                    "id": parent_id, "question": q, "connection_ids": cids, "status": "running"}}
+                yield _think("query", "Querying your database", q, "🗄️", "running")
+                obs = {"ok": False, "observation": "ERROR: database query produced no result."}
+                held_confirm = None
+                async for kind, payload in self._do_db(q, cids, state.session_id, parent_id):
+                    if kind == "event":
+                        yield payload
+                    elif kind == "confirm":
+                        held_confirm = payload
+                    else:
+                        obs = payload
+                # A write needs human approval → persist state + PAUSE (Decision 2).
+                if held_confirm is not None:
+                    run_id = uuid.uuid4().hex
+                    held = {"kind": "db", "connection_ids": cids,
+                            "session_id": state.session_id, **held_confirm}
+                    _put_pending_run(run_id, state, held)
+                    yield {"type": "db_step", "data": {"id": parent_id, "status": "awaiting_confirmation"}}
+                    yield {"type": "confirmation_required", "data": {
+                        "run_id": run_id, "kind": "db",
+                        "summary": self._confirm_summary(held),
+                        "sql": held_confirm.get("sql"),
+                        "operation": held_confirm.get("operation"),
+                        "risk_level": held_confirm.get("risk_level"),
+                        "confirmation_id": held_confirm.get("confirmation_id"),
+                    }}
+                    yield {"type": "done", "data": {
+                        "iterations": n, "achieved": False, "awaiting_confirmation": True}}
+                    return
+                ran_sql = (obs.get("sql") or "").strip()
+                duplicate_sql = bool(ran_sql) and ran_sql in state.seen_sql
+                if ran_sql:
+                    state.seen_sql.add(ran_sql)
+                if obs.get("ok") and not duplicate_sql:
+                    state.gathered += 1
+                yield {"type": "db_step", "data": {
+                    "id": parent_id, "status": "completed" if obs.get("ok") else "failed"}}
+                yield _think("query", "Database query complete",
+                             obs["observation"][:400], "🗄️", "done")
+                # Build the observation, then firmly steer away from re-querying: an
+                # identical SQL, or too many queries, means STOP and answer.
+                note = ""
+                if duplicate_sql:
+                    note = ("\nNOTE: This SQL is IDENTICAL to one you already ran — you now "
+                            "have this data. STOP querying and FINISH with the answer.")
+                elif state.db_query_count >= 3:
+                    note = ("\nNOTE: You have queried the database several times. FINISH now "
+                            "with the information gathered — do not run more queries.")
+                state.scratchpad.append(
+                    f"Thought: {thought}\nAction: db_query({q})\n"
+                    f"Observation: {obs['observation'][:_OBS_LIMIT]}{note}"
+                )
                 continue
 
             # ── TOOL ACTION (tolerant: accepts {action:"tool", tool:{…}} OR
@@ -235,39 +528,59 @@ class AgenticLoop:
             provider, act, params = self._extract_tool(decision, raw_action)
             if provider and act:
                 # Deep mode → use Tavily 'advanced' depth for richer, fresher results.
-                if deep and provider == "web" and act == "web_search" and not params.get("search_depth"):
+                if state.deep and provider == "web" and act == "web_search" and not params.get("search_depth"):
                     params["search_depth"] = "advanced"
                 # Anti-spiral: block an IDENTICAL call we've already run — the result
                 # is already in the scratchpad, so re-running just wastes rounds.
                 sig = f"{provider}.{act}:{json.dumps(params, sort_keys=True, default=str)}"
-                if sig in seen_sigs:
-                    scratchpad.append(
+                if sig in state.seen_sigs:
+                    state.scratchpad.append(
                         f"Observation: You ALREADY ran {provider}.{act} with these exact "
                         f"params (result is above). Do NOT repeat it — FINISH using what you "
                         f"have, or take a clearly different action."
                     )
                     yield _think("act", "Skipping repeated action — finalize next", f"{provider}.{act}", "🔁", "done")
                     continue
-                seen_sigs.add(sig)
+                state.seen_sigs.add(sig)
                 label = self._action_label(provider, act, params)
+                # Phase C: a destructive write → PAUSE for human confirmation (same
+                # flow as DB writes) rather than letting the orchestrator block on its
+                # internal gate (which the loop can't resolve and would time out).
+                needs_confirm, safety, desc = self._mcp_needs_confirmation(provider, act, params)
+                if needs_confirm:
+                    run_id = uuid.uuid4().hex
+                    held = {"kind": "mcp", "provider": provider, "action": act,
+                            "params": params, "safety": safety, "description": desc}
+                    _put_pending_run(run_id, state, held)
+                    yield {"type": "action", "data": {
+                        "provider": provider, "action": act, "params": params,
+                        "status": "awaiting_confirmation", "label": label}}
+                    yield {"type": "confirmation_required", "data": {
+                        "run_id": run_id, "kind": "mcp",
+                        "summary": desc or f"{provider}.{act}",
+                        "provider": provider, "action": act, "params": params,
+                        "safety": safety}}
+                    yield {"type": "done", "data": {
+                        "iterations": n, "achieved": False, "awaiting_confirmation": True}}
+                    return
                 yield {"type": "action", "data": {
                     "provider": provider, "action": act, "params": params,
                     "status": "running", "label": label}}
-                ok, obs = await self._do_tool(provider, act, params, user_id, db)
+                ok, obs_t = await self._do_tool(provider, act, params, state.user_id, db)
                 if ok:
-                    gathered += 1
+                    state.gathered += 1
                 yield {"type": "action", "data": {
                     "provider": provider, "action": act, "params": params,
-                    "status": "completed" if ok else "failed", "summary": obs[:600], "label": label}}
-                scratchpad.append(
+                    "status": "completed" if ok else "failed", "summary": obs_t[:600], "label": label}}
+                state.scratchpad.append(
                     f"Thought: {thought}\n"
                     f"Action: {provider}.{act}({json.dumps(params, default=str)[:300]})\n"
-                    f"Observation: {obs[:_OBS_LIMIT]}"
+                    f"Observation: {obs_t[:_OBS_LIMIT]}"
                 )
                 continue
 
             # ── UNRECOGNIZED — nudge the controller back onto the contract ─
-            scratchpad.append(
+            state.scratchpad.append(
                 f"Observation: ERROR — could not parse a usable next step from "
                 f"action='{raw_action}'. Reply with action 'tool' and a tool "
                 f"object {{provider, action, params}}, or 'finish'/'rag_search'."
@@ -278,12 +591,12 @@ class AgenticLoop:
         if final_answer is None:
             yield _think("synthesize", "Composing the best answer from everything gathered", "", "🧩", "done")
             final_answer = ""
-            async for kind, data in self._stream_answer(gateway, prompt, scratchpad, "", convo):
+            async for kind, data in self._stream_answer(gateway, state.prompt, state.scratchpad, "", state.convo):
                 if kind == "delta":
                     yield {"type": "answer_delta", "data": data}
                 else:
                     final_answer = data
-            achieved = gathered > 0
+            achieved = state.gathered > 0
 
         yield {"type": "answer", "data": final_answer or "I wasn't able to produce an answer."}
         yield {"type": "done", "data": {"iterations": n, "achieved": achieved}}
@@ -327,12 +640,225 @@ class AgenticLoop:
         except Exception as e:
             return f"ERROR during document search: {e}"
 
+    @staticmethod
+    def _connections_info(allowed: Optional[list] = None) -> tuple[str, list[str]]:
+        """List the user's saved DB connections for the controller prompt.
+
+        If `allowed` is given (the user's checkbox selection on the Agent page), ONLY
+        those connections are exposed — the controller can neither see nor query a
+        database the user didn't select. If None, all saved connections are listed.
+        Returns (human-readable block, list of connection ids actually exposed)."""
+        try:
+            from app.api.v1.endpoints.database import _conn_manager
+            conns = _conn_manager.list_connections()
+        except Exception as e:
+            logger.debug(f"Could not list DB connections: {e}")
+            conns = []
+        if allowed is not None:
+            allow = set(allowed)
+            conns = [c for c in conns if c.id in allow]
+        if not conns:
+            reason = "no databases selected" if allowed is not None else "no databases connected"
+            return (f"({reason} — db_query is unavailable; do not use it)", [])
+        lines = [f"- {c.name} ({c.connector_type}) [id={c.id}]" for c in conns]
+        return ("\n".join(lines), [c.id for c in conns])
+
+    async def _do_db(self, question: str, connection_ids: list[str],
+                     session_id: str, parent_id: str) -> AsyncIterator[tuple[str, dict]]:
+        """Run an NL2SQL query via DBAgent, nesting its live sub-steps under `parent_id`
+        (Decision 3). Yields ('event', sse) for each nested step, then ONE terminal:
+          • ('confirm', payload)  — a write needs approval; the engine pauses on it.
+          • ('done', {ok, observation, verdict}) — the compact observation the controller sees.
+        Reads are verified; writes that need confirmation are handed up to pause (Decision 2)."""
+        from app.api.v1.endpoints.database import _conn_manager
+        from app.database_comm.db_agent import DBAgent
+
+        agent = DBAgent(conn_manager=_conn_manager)
+        sql, answer, results, error = "", "", None, None
+        pending_confirm = None
+        try:
+            async for evt in agent.run_stream(question, connection_ids, session_id=session_id):
+                et = evt.get("type")
+                # Nest every DB-agent event under the parent for the live timeline.
+                yield ("event", {"type": "db_substep",
+                                 "data": {"parent": parent_id, "event": evt}})
+                if et == "sql":
+                    sql = evt.get("data") or sql
+                elif et == "results":
+                    results = evt.get("data")
+                elif et == "text":
+                    answer = evt.get("data") or answer
+                elif et == "confirmation_required":
+                    pending_confirm = evt.get("data") or {}
+                elif et in ("error", "clarification_needed"):
+                    error = evt.get("data")
+        except Exception as e:
+            error = str(e)
+            yield ("event", {"type": "db_substep",
+                             "data": {"parent": parent_id, "event": {"type": "error", "data": error}}})
+
+        # A write that needs approval → hand it up so the engine can persist + pause.
+        if pending_confirm is not None:
+            yield ("confirm", pending_confirm)
+            return
+        if error and not answer:
+            yield ("done", {"ok": False, "verdict": None, "sql": sql, "observation": f"ERROR: {error}"})
+            return
+
+        # ── Verify the read (the trust step) and build the controller observation ──
+        verdict = self._verify_db_read(sql, results)
+        yield ("event", {"type": "db_verification", "data": {"parent": parent_id, **verdict}})
+
+        summary = self._summarize_results(results)
+        obs = answer or "(query ran successfully)"
+        if summary:
+            obs += f"\n\nResult: {summary}"
+        if sql:
+            obs += f"\n\nSQL: {sql}"
+        checks = "; ".join(verdict["checks"]) or "no issues found"
+        obs += f"\n\nVerification: {verdict['label']} — {checks}"
+        yield ("done", {"ok": True, "verdict": verdict, "sql": sql, "observation": obs})
+
+    @staticmethod
+    def _verify_db_read(sql: str, results) -> dict:
+        """Lightweight, deterministic trust check on a READ result (no extra LLM call).
+        Flags the silent-failure patterns that make NL2SQL untrustworthy: aggregate-over-JOIN
+        fan-out, unbounded scans, and empty results. Returns {verdict,label,checks}.
+
+        (Phase B can add an independent re-derivation cross-check here.)"""
+        s = (sql or "")
+        low = s.lower()
+        checks: list[str] = []
+
+        has_join = re.search(r"\bjoin\b", low) is not None
+        has_agg = re.search(r"\b(sum|avg|count|min|max)\s*\(", low) is not None
+        if has_join and has_agg:
+            checks.append("aggregate computed over a JOIN — verify the join grain (possible fan-out inflation)")
+        if re.search(r"select\s+\*", low) and "limit" not in low:
+            checks.append("SELECT * without LIMIT — scans all columns/rows")
+
+        rows = None
+        if isinstance(results, dict):
+            rows = results.get("rows")
+        if isinstance(rows, list) and len(rows) == 0:
+            checks.append("0 rows returned — the filter may be too strict or the data is absent")
+
+        warn = bool(checks)
+        return {
+            "verdict": "warn" if warn else "verified",
+            "label": "⚠️ Needs review" if warn else "✓ Verified",
+            "checks": checks,
+        }
+
+    @staticmethod
+    def _summarize_results(results) -> str:
+        """Compact one-line summary of a result set for the controller (NOT the full grid —
+        the full table streams to the UI; the model only needs the shape + a sample)."""
+        if not isinstance(results, dict):
+            return ""
+        cols = results.get("columns") or []
+        rows = results.get("rows") or []
+        if not cols and not rows:
+            return ""
+        parts = [f"{len(rows)} row(s) × {len(cols)} column(s)"]
+        if cols:
+            shown = ", ".join(str(c) for c in cols[:12])
+            parts.append(f"columns: {shown}")
+        if rows:
+            first = rows[0]
+            sample = ", ".join(str(v)[:40] for v in (first[:12] if isinstance(first, list) else [first]))
+            parts.append(f"first row: {sample}")
+        return "; ".join(parts)
+
+    async def _execute_db_confirmed(self, held: dict, edited_sql: Optional[str] = None):
+        """Execute a user-approved DB write, mirroring the /db/nl-query/confirm path:
+        prefer the still-live pending confirmation (exact SQL + safety), else fall back
+        to executing the SQL directly (re-validated server-side). Returns (ok, obs, results)."""
+        from app.api.v1.endpoints.database import _conn_manager
+        from app.database_comm.db_agent import DBAgent, get_pending
+
+        agent = DBAgent(conn_manager=_conn_manager)
+        confirmation_id = held.get("confirmation_id")
+        try:
+            if confirmation_id and get_pending(confirmation_id):
+                state = await agent.execute_confirmed(
+                    confirmation_id=confirmation_id, edited_sql=edited_sql)
+            else:
+                sql = edited_sql or held.get("sql")
+                state = await agent.execute_direct(
+                    sql=sql, connection_ids=held.get("connection_ids") or [],
+                    session_id=held.get("session_id"))
+        except Exception as e:
+            return False, f"ERROR: {e}", None
+
+        if getattr(state, "error", None):
+            return False, f"ERROR: {state.error}", None
+        answer = getattr(state, "answer", "") or "Change applied."
+        results = getattr(state, "results", None)
+        summary = self._summarize_results(results) if results else ""
+        obs = answer + (f" Result: {summary}" if summary else "")
+        return True, obs, results
+
+    @staticmethod
+    def _confirm_summary(held: dict) -> str:
+        """Human-readable one-liner for the confirmation_required event."""
+        op = held.get("operation") or "operation"
+        sql = (held.get("sql") or "").strip()
+        rl = held.get("risk_level")
+        s = f"Confirm {op}"
+        if rl:
+            s += f" (risk: {rl})"
+        if sql:
+            s += f": {sql[:200]}"
+        return s
+
     async def _do_tool(self, provider: str, action: str, params: dict, user_id: str, db) -> tuple[bool, str]:
         try:
             orchestrator = MCPOrchestrator()
             wf = await orchestrator.execute_workflow(
                 steps=[{"provider": provider, "action": action, "params": params}],
                 user_id=user_id, db=db, prompt=f"agentic:{provider}.{action}",
+            )
+            step = wf.steps[0] if wf.steps else None
+            if step and step.status == "completed" and step.result and step.result.success:
+                return True, json.dumps(self._compact_data(step.result.data), default=str)
+            err = (
+                (step.error if step else None)
+                or (step.result.error if step and step.result else None)
+                or "action failed"
+            )
+            return False, f"ERROR: {err}"
+        except Exception as e:
+            return False, f"ERROR: {e}"
+
+    @staticmethod
+    def _mcp_needs_confirmation(provider: str, action: str, params: dict) -> tuple[bool, str, str]:
+        """Classify a tool action WITHOUT executing (no OAuth, no side effects) to decide
+        whether it must pause for confirmation. Returns (needs_confirm, safety, description).
+        Reads (incl. web_search) classify as read-only → never pause; only destructive/
+        irreversible writes do. Honors the mcp_auto_confirm global override."""
+        from app.config.settings import get_settings
+        if get_settings().mcp_auto_confirm:
+            return False, "", ""
+        try:
+            pv = MCPOrchestrator().preview_workflow(
+                [{"provider": provider, "action": action, "params": params}])
+            p = pv[0] if pv else {}
+            return bool(p.get("needs_confirmation")), p.get("safety", ""), p.get("description", "")
+        except Exception as e:
+            logger.debug(f"MCP classification failed for {provider}.{action}: {e}")
+            return False, "", ""
+
+    async def _execute_mcp_confirmed(self, held: dict, user_id: str, db) -> tuple[bool, str]:
+        """Execute a user-approved MCP write, bypassing the orchestrator's blocking gate
+        via auto_confirm (the human already approved in the loop). Mirrors _do_tool."""
+        try:
+            wf = await MCPOrchestrator().execute_workflow(
+                steps=[{"provider": held.get("provider", ""), "action": held.get("action", ""),
+                        "params": held.get("params") or {}}],
+                user_id=user_id, db=db,
+                prompt=f"agentic-confirmed:{held.get('provider')}.{held.get('action')}",
+                auto_confirm=True,
             )
             step = wf.steps[0] if wf.steps else None
             if step and step.status == "completed" and step.result and step.result.success:
@@ -390,6 +916,16 @@ class AgenticLoop:
             "lead with the freshest items.\n"
             "- If observations include source URLs, end with a '## Sources' list of "
             "markdown links.\n"
+            "- NEVER draw ASCII / text-art charts, bar graphs, or blocks made of "
+            "characters (█, ▓, |, =). Real interactive charts are rendered separately "
+            "by the UI — just state the numbers and the insight in words; do not try to "
+            "visualize them with text.\n"
+            "- The app AUTOMATICALLY renders an interactive chart + a 2D/3D Chart Studio "
+            "from the data below your answer. So do NOT write CODE (Python, Plotly, "
+            "matplotlib, pandas, seaborn, D3, SQL) to 'make' or 'plot' a chart, and do NOT "
+            "explain how to build one. Instead give a PROPER DATA ANALYSIS in words: the "
+            "headline number, the top and bottom items, the distribution/spread, any notable "
+            "outliers or trends, and what it means for the user.\n"
             "- Do NOT invent anything beyond the observations; if something is missing, "
             "note it briefly. Prefer depth and usefulness over brevity."
         )
@@ -458,15 +994,18 @@ class AgenticLoop:
 
     @staticmethod
     def _format_history(history: Optional[list[dict]]) -> str:
-        """Render recent conversation turns as 'User: …/Assistant: …' for context."""
+        """Render recent conversation turns as 'User: …/Assistant: …' for context.
+        The client sends a compact recap of earlier questions plus the last few turns
+        (answers already summarized); the caps here are a safety net so a rogue caller
+        can't blow the context window / token budget."""
         if not history:
             return ""
         lines = []
-        for m in history[-6:]:
+        for m in history[-14:]:  # recap line + last ~4 exchanges
             role = "User" if m.get("role") == "user" else "Assistant"
             content = (m.get("content") or "").strip()
             if content:
-                lines.append(f"{role}: {content[:600]}")
+                lines.append(f"{role}: {content[:700]}")
         return "\n".join(lines)
 
     # Fields that are bulky and useless for the model's reasoning — dropping them

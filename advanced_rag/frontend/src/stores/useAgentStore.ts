@@ -10,10 +10,29 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { ThinkingEvent, ActionEvent } from '@/api/agent';
+import type { ChartSpec } from '@/stores/useDatabaseStore';
+
+export interface DbResultPreview {
+  columns?: unknown[];
+  rows?: unknown[][];
+  row_count?: number;
+}
+
+export interface DbTimelineItem {
+  kind: 'db';
+  id: string;
+  question?: string;
+  status: 'running' | 'completed' | 'failed' | 'awaiting_confirmation';
+  sql?: string;
+  results?: DbResultPreview | null;
+  chart?: ChartSpec | null;
+  verification?: { verdict: string; label: string; checks: string[] } | null;
+}
 
 export type TimelineItem =
   | ({ kind: 'thinking' } & ThinkingEvent)
-  | ({ kind: 'action' } & ActionEvent);
+  | ({ kind: 'action' } & ActionEvent)
+  | DbTimelineItem;
 
 export interface AgentMessage {
   role: 'user' | 'assistant';

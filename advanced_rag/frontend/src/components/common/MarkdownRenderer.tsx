@@ -19,34 +19,46 @@ export default function MarkdownRenderer({ content }: Props) {
         '& ul, & ol': { pl: 3, my: 1 },
         '& li': { mb: 0.5, lineHeight: 1.6, color: theme.palette.text.primary },
         '& code': {
-          bgcolor: alpha(theme.palette.primary.main, isDark ? 0.15 : 0.08),
-          color: theme.palette.primary.main,
+          // The primary blue (#1A548A) is too dark to read on the dark page bg, so
+          // inline code used a near-invisible dark-blue. Use a LIGHT blue on dark
+          // and the darker primary on light — both high-contrast against their bg.
+          bgcolor: isDark ? alpha('#7FB4E6', 0.16) : alpha(theme.palette.primary.main, 0.09),
+          color: isDark ? '#9ECBF5' : theme.palette.primary.dark,
           px: 0.8,
           py: 0.2,
           borderRadius: 1,
           fontSize: '0.85em',
+          fontWeight: 500,
           fontFamily: '"Fira Code", "Consolas", monospace',
         },
         '& pre': {
-          bgcolor: isDark ? alpha('#000', 0.3) : alpha(theme.palette.primary.main, 0.03),
+          bgcolor: isDark ? '#0d1117' : '#f6f8fa',
           border: `1px solid ${theme.palette.divider}`,
           borderRadius: 2,
           p: 2,
           overflow: 'auto',
           my: 1.5,
           '& code': {
+            // Reset the inline-code accent colour — block content must be
+            // high-contrast body text, not the dark-blue primary on near-black.
             bgcolor: 'transparent',
+            color: theme.palette.text.primary,
             px: 0,
             py: 0,
             fontSize: '0.85em',
+            lineHeight: 1.6,
           },
         },
         '& blockquote': {
-          borderLeft: `3px solid ${theme.palette.primary.main}`,
+          borderLeft: `3px solid ${isDark ? '#7FB4E6' : theme.palette.primary.main}`,
           pl: 2,
+          py: 0.5,
+          my: 1.5,
           ml: 0,
-          color: theme.palette.text.secondary,
-          fontStyle: 'italic',
+          borderRadius: '0 6px 6px 0',
+          bgcolor: alpha(isDark ? '#7FB4E6' : theme.palette.primary.main, isDark ? 0.08 : 0.05),
+          color: theme.palette.text.primary,   // was text.secondary — too dim to read
+          fontStyle: 'normal',
         },
         '& table': { borderCollapse: 'collapse', width: '100%', my: 1.5 },
         '& th, & td': {

@@ -72,15 +72,10 @@ def resolve_model(
     """
     if task_type is None:
         return []
-    # FAST = latency-critical agent-loop decisions. These run MANY times per query
-    # and must be quick, so we pin them to fast models (Gemini Flash → Groq) rather
-    # than letting them fall onto a slow round-robin pick (e.g. Bedrock-235B). The
-    # gateway skips any provider with no keys, so this degrades gracefully.
-    if task_type == TaskType.FAST:
-        from app.config.settings import get_settings
-        s = get_settings()
-        return [
-            ModelPreference(ProviderType.GEMINI, s.gemini_model),
-            ModelPreference(ProviderType.GROQ, s.groq_model),
-        ]
+    # FAST = latency-critical agent-loop decisions. It USED to be pinned to Gemini
+    # Flash → Groq for speed, but that bypassed LLM_PROVIDER_PRIORITY and forced
+    # non-preferred providers (defeating a single-provider / Bedrock-only setup and
+    # burning Gemini quota during the loop). It now round-robins like every other
+    # task, so ALL calls honor the configured provider. Re-add a ModelPreference
+    # here only if you deliberately want a dedicated fast model for loop decisions.
     return TASK_PREFERENCES.get(task_type, [])

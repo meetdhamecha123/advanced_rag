@@ -60,6 +60,8 @@ export interface AgentRunRequest {
   prompt: string;
   user_id?: string;
   document_ids?: string[] | null;
+  connection_ids?: string[] | null;
+  session_id?: string | null;
   top_k?: number;
   use_reasoning?: boolean;
   history?: { role: string; content: string }[];
@@ -100,39 +102,68 @@ export interface ActionEvent {
   label?: string;   // human label, e.g. "🌐 techcrunch.com" or "🔎 <query>"
 }
 
+// ── DB-query events (db_query capability, nested under a parent step) ─────────
+
+export interface DbStepEvent {
+  id: string;
+  question?: string;
+  connection_ids?: string[];
+  status: 'running' | 'completed' | 'failed' | 'awaiting_confirmation';
+}
+
+export interface DbSubstepEvent {
+  parent: string;
+  event: { type: string; data: unknown };   // a raw DBAgent event (sql, results, …)
+}
+
+export interface DbVerificationEvent {
+  parent: string;
+  verdict: 'verified' | 'warn';
+  label: string;        // "✓ Verified" | "⚠️ Needs review"
+  checks: string[];
+}
+
+// ── Human-in-the-loop confirmation (confirm-in-loop pause) ───────────────────
+
+export interface ConfirmationRequiredEvent {
+  run_id: string;                 // resume token for POST /agent/confirm
+  kind: 'db' | 'mcp';
+  summary: string;                // human-readable one-liner
+  sql?: string | null;            // db writes
+  operation?: string | null;
+  risk_level?: string | null;
+  confirmation_id?: string | null;
+  provider?: string;              // mcp writes
+  action?: string;
+  params?: Record<string, unknown>;
+  safety?: string;
+}
+
 export type AgentStreamEvent =
   | { type: 'thinking'; data: ThinkingEvent }
   | { type: 'iteration'; data: { n: number; max: number } }
   | { type: 'action'; data: ActionEvent }
+  | { type: 'db_step'; data: DbStepEvent }
+  | { type: 'db_substep'; data: DbSubstepEvent }
+  | { type: 'db_verification'; data: DbVerificationEvent }
+  | { type: 'confirmation_required'; data: ConfirmationRequiredEvent }
   | { type: 'clarify'; data: { question: string; options: string[] } }
   | { type: 'answer_delta'; data: string }
   | { type: 'answer'; data: string }
-  | { type: 'done'; data: { iterations: number; achieved: boolean; needs_input?: boolean } }
+  | { type: 'done'; data: { iterations: number; achieved: boolean; needs_input?: boolean; awaiting_confirmation?: boolean } }
   | { type: 'error'; data: string };
 
-/**
- * Stream the autonomous agent loop over SSE. The agent thinks, acts on connected
- * tools, observes the result, and repeats until it achieves the goal (or gives
- * up). `onEvent` fires for every reasoning step, action, and the final answer.
- */
-export const runAgentStream = async (
-  req: AgentRunRequest,
+/** Read an SSE response body, parsing each `data:` line and firing onEvent. */
+async function consumeSSE(
+  res: Response,
   onEvent: (event: AgentStreamEvent) => void,
-  signal?: AbortSignal,
-): Promise<void> => {
-  const res = await fetch(`${API_BASE}/agent/run/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-    signal,
-  });
+): Promise<void> {
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `HTTP ${res.status}`);
+    throw new Error((err as { detail?: string }).detail || `HTTP ${res.status}`);
   }
   const reader = res.body?.getReader();
   if (!reader) throw new Error('No response body');
-
   const decoder = new TextDecoder();
   let buffer = '';
   while (true) {
@@ -151,6 +182,50 @@ export const runAgentStream = async (
       }
     }
   }
+}
+
+/**
+ * Stream the autonomous agent loop over SSE. The agent thinks, acts on connected
+ * tools, observes the result, and repeats until it achieves the goal (or gives
+ * up). `onEvent` fires for every reasoning step, action, and the final answer.
+ */
+export const runAgentStream = async (
+  req: AgentRunRequest,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> => {
+  const res = await fetch(`${API_BASE}/agent/run/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    signal,
+  });
+  await consumeSSE(res, onEvent);
+};
+
+export interface AgentConfirmRequest {
+  run_id: string;
+  approved: boolean;
+  edited_sql?: string | null;
+}
+
+/**
+ * Resume a loop that paused at a `confirmation_required` event. Executes (or
+ * cancels) the held action and streams the REST of the reasoning timeline —
+ * same event shape as runAgentStream, fed into the same assistant message.
+ */
+export const resumeAgentStream = async (
+  req: AgentConfirmRequest,
+  onEvent: (event: AgentStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> => {
+  const res = await fetch(`${API_BASE}/agent/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    signal,
+  });
+  await consumeSSE(res, onEvent);
 };
 
 export const getPending = async (): Promise<PendingConfirmation[]> => {

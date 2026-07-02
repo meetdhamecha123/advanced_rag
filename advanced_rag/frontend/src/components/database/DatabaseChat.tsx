@@ -4,10 +4,11 @@
  * animated thinking steps, SQL blocks, result tables.
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import {
   Box, Typography, alpha, CircularProgress, Chip,
   IconButton, Tooltip, Collapse, Button, TextField,
+  Dialog, DialogTitle, DialogContent,
 } from '@mui/material';
 import {
   ArrowUp, Bot, RotateCcw, ChevronDown, ChevronUp,
@@ -20,6 +21,8 @@ import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData,
 import { databaseApi, type HistoryItem } from '@/api/database';
 import { useSnackbar } from 'notistack';
 import ChartView from './ChartView';
+// Heavy (echarts + echarts-gl) — only loaded when the user opens the Chart Studio.
+const ChartStudio = lazy(() => import('./ChartStudio'));
 
 // ── Inline Markdown ──────────────────────────────────────────────────────────
 function MD({ text }: { text: string }) {
@@ -393,6 +396,7 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
     && !!results && Array.isArray(results.rows) && results.rows.length > 0;
   const [mode, setMode] = useState<'chart' | 'table'>('table');
   const [activeType, setActiveType] = useState<ChartType | undefined>(undefined);
+  const [studioOpen, setStudioOpen] = useState(false);
 
   // When a real chart spec arrives, default to the chart view (runs once per spec).
   useEffect(() => {
@@ -404,12 +408,32 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
   }, [chart?.type]);
 
   if (!results) return null;
+
+  const studioDialog = (
+    <Dialog open={studioOpen} onClose={() => setStudioOpen(false)} maxWidth="lg" fullWidth>
+      <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 1.25 }}>
+        <Sparkles size={16} />
+        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>Chart Studio</Typography>
+        <IconButton size="small" onClick={() => setStudioOpen(false)} sx={{ ml: 'auto' }}><X size={16} /></IconButton>
+      </DialogTitle>
+      <DialogContent dividers>
+        <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}><CircularProgress /></Box>}>
+          <ChartStudio columns={results.columns} rows={results.rows} height={480} />
+        </Suspense>
+      </DialogContent>
+    </Dialog>
+  );
+
   if (!hasChart || !chart) return (
     <Box sx={{ my: 1.25 }}>
       {!!results.rows?.length && (
-        <Box sx={{ display: 'flex', mb: 0.5 }}><CsvBtn results={results} theme={theme} /></Box>
+        <Box sx={{ display: 'flex', mb: 0.5, gap: 0.6 }}>
+          <CsvBtn results={results} theme={theme} />
+          <ToggleBtn active={false} onClick={() => setStudioOpen(true)} icon={<Sparkles size={12} />} label="Studio" theme={theme} />
+        </Box>
       )}
       <ResultTable results={results} />
+      {studioDialog}
     </Box>
   );
 
@@ -422,6 +446,7 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.75, flexWrap: 'wrap' }}>
         <ToggleBtn active={mode === 'chart'} onClick={() => setMode('chart')} icon={<BarChart3 size={12} />} label="Chart" theme={theme} />
         <ToggleBtn active={mode === 'table'} onClick={() => setMode('table')} icon={<Table2 size={12} />} label="Table" theme={theme} />
+        <ToggleBtn active={false} onClick={() => setStudioOpen(true)} icon={<Sparkles size={12} />} label="Studio" theme={theme} />
         <CsvBtn results={results} theme={theme} />
         {mode === 'chart' && typeOptions.length > 1 && (
           <Box sx={{ display: 'flex', gap: 0.4, ml: 0.75, flexWrap: 'wrap' }}>
@@ -451,6 +476,7 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
       {mode === 'chart'
         ? <ChartView spec={chart} columns={results.columns} rows={results.rows} typeOverride={activeType} />
         : <ResultTable results={results} />}
+      {studioDialog}
     </Box>
   );
 }

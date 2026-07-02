@@ -1,17 +1,16 @@
 /**
- * PageTransition — wraps page content with Framer Motion fade+slide animation.
- * Used in AppShell around <Outlet /> to animate route changes.
+ * PageTransition — a fast fade-in on route change.
+ *
+ * We deliberately DON'T use `AnimatePresence mode="wait"`: that plays the old
+ * page's EXIT animation before mounting the new one, which — combined with a lazy
+ * route chunk loading — makes navigation feel frozen ("stuck on the old page").
+ * Keying a single motion.div on the pathname re-mounts + fades in the new page as
+ * soon as its chunk is ready, with no blocking exit.
  */
 
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
-
-const variants = {
-  initial: { opacity: 0, y: 10 },
-  animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -6 },
-};
 
 interface PageTransitionProps {
   children: ReactNode;
@@ -21,24 +20,20 @@ export default function PageTransition({ children }: PageTransitionProps) {
   const location = useLocation();
 
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.div
-        key={location.pathname}
-        variants={variants}
-        initial="initial"
-        animate="animate"
-        exit="exit"
-        transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
-        style={{
-          flex: 1,           // participate in parent flex column
-          display: 'flex',
-          flexDirection: 'column',
-          minHeight: 0,      // allow shrinking below content height
-          width: '100%',
-        }}
-      >
-        {children}
-      </motion.div>
-    </AnimatePresence>
+    <motion.div
+      key={location.pathname}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.12, ease: 'easeOut' }}
+      style={{
+        flex: 1,           // participate in parent flex column
+        display: 'flex',
+        flexDirection: 'column',
+        minHeight: 0,      // allow shrinking below content height
+        width: '100%',
+      }}
+    >
+      {children}
+    </motion.div>
   );
 }

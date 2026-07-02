@@ -124,9 +124,16 @@ class LLMGateway:
 
         pool = KeyPool(cooldown_seconds=cooldown, provider_priority=priority)
 
+        # LLM_PROVIDER_PRIORITY is the AUTHORITATIVE ALLOWLIST: a provider is only
+        # registered if it appears there. This makes it a true single-source-of-truth
+        # switch — e.g. `LLM_PROVIDER_PRIORITY=bedrock` means EVERY call goes to
+        # Bedrock and no other provider is ever used, even if its keys are present in
+        # .env (they're simply ignored). Add a provider back to the list to re-enable it.
+        allow = set(priority)
+
         # Register Gemini keys
         gemini_keys = self._collect_keys("gemini_api_key")
-        if gemini_keys:
+        if gemini_keys and ProviderType.GEMINI in allow:
             pool.add_provider(
                 ProviderType.GEMINI,
                 self.settings.gemini_model,
@@ -136,7 +143,7 @@ class LLMGateway:
         # Register Groq keys
         groq_keys = self._collect_keys("groq_api_key")
         groq_model = getattr(self.settings, "groq_model", "llama-3.3-70b-versatile")
-        if groq_keys:
+        if groq_keys and ProviderType.GROQ in allow:
             pool.add_provider(ProviderType.GROQ, groq_model, groq_keys)
 
         # Register OpenRouter keys
@@ -144,20 +151,20 @@ class LLMGateway:
         openrouter_model = getattr(
             self.settings, "openrouter_model", "google/gemma-4-31b-it:free"
         )
-        if openrouter_keys:
+        if openrouter_keys and ProviderType.OPENROUTER in allow:
             pool.add_provider(ProviderType.OPENROUTER, openrouter_model, openrouter_keys)
-        
+
         # Register NVIDIA key
         nvidia_key = getattr(self.settings, "nvidia_api_key", "")
         nvidia_model = getattr(self.settings, "nvidia_model", "deepseek-ai/deepseek-v4-flash")
-        if nvidia_key and nvidia_key.strip():
+        if nvidia_key and nvidia_key.strip() and ProviderType.NVIDIA in allow:
             pool.add_provider(ProviderType.NVIDIA, nvidia_model, [nvidia_key.strip()])
 
         # Register Bedrock (uses IAM credentials via boto3, not API keys)
         # We pass a dummy key string to satisfy the KeyPool interface.
         bedrock_model = getattr(self.settings, "bedrock_model_id", "")
         aws_key = getattr(self.settings, "aws_access_key_id", "")
-        if bedrock_model and aws_key and aws_key.strip():
+        if bedrock_model and aws_key and aws_key.strip() and ProviderType.BEDROCK in allow:
             pool.add_provider(ProviderType.BEDROCK, bedrock_model, ["bedrock-iam"])
 
         return pool

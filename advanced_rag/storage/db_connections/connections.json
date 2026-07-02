@@ -26,5 +26,19 @@
     "encrypted_password": null,
     "ssl": false,
     "options": {}
+  },
+  {
+    "id": "f67acda7-97dd-41f9-9b1a-225598c16a64",
+    "name": "sakila_master",
+    "connector_type": "sqlite",
+    "created_at": "2026-07-01T18:05:46.235078+00:00",
+    "file_path": "E:\\Advanced_python_skills\\advanced_rag\\storage\\db_connections\\uploads\\sakila_master.db",
+    "host": null,
+    "port": null,
+    "database": null,
+    "username": null,
+    "encrypted_password": null,
+    "ssl": false,
+    "options": {}
   }
 ]

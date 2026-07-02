@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
+// import { ReactQueryDevtools } from '@tanstack/react-query-devtools'; // enable for query debugging
 import { ThemeProvider } from '@mui/material/styles';
 import CssBaseline from '@mui/material/CssBaseline';
 import { SnackbarProvider } from 'notistack';
@@ -10,19 +10,22 @@ import { getAppTheme } from '@/theme/theme';
 import { useUIStore } from '@/stores/useUIStore';
 import ErrorBoundary from '@/components/common/ErrorBoundary';
 import AppShell from '@/components/layout/AppShell';
+import { routeLoaders } from '@/routes/lazyRoutes';
 
 // ── Lazy-loaded pages (code-split per route) ────────────────────────────────
-const Dashboard     = lazy(() => import('@/pages/Dashboard'));
-const Documents     = lazy(() => import('@/pages/Documents'));
-const DocumentDetail = lazy(() => import('@/pages/DocumentDetail'));
-const Chat          = lazy(() => import('@/pages/Chat'));
-const Settings      = lazy(() => import('@/pages/Settings'));
-const Viewer        = lazy(() => import('@/pages/Viewer'));
-const Workspace     = lazy(() => import('@/pages/Workspace'));
-const Monitoring    = lazy(() => import('@/pages/Monitoring'));
-const Database      = lazy(() => import('@/pages/Database'));
-const Integrations  = lazy(() => import('@/pages/Integrations'));
-const Agent         = lazy(() => import('@/pages/Agent'));
+// Loaders live in @/routes/lazyRoutes so the ActivityBar can PREFETCH the same
+// chunk on hover/idle — the click then resolves instantly (no frozen gap).
+const Workspace     = lazy(routeLoaders['/']);
+const Dashboard     = lazy(routeLoaders['/dashboard']);
+const Documents     = lazy(routeLoaders['/documents']);
+const DocumentDetail = lazy(routeLoaders['/documents/:id']);
+const Chat          = lazy(routeLoaders['/chat']);
+const Settings      = lazy(routeLoaders['/settings']);
+const Viewer        = lazy(routeLoaders['/viewer']);
+const Monitoring    = lazy(routeLoaders['/monitoring']);
+const Database      = lazy(routeLoaders['/database']);
+const Integrations  = lazy(routeLoaders['/integrations']);
+const Agent         = lazy(routeLoaders['/agent']);
 
 // ── TanStack Query client ───────────────────────────────────────────────────
 const queryClient = new QueryClient({

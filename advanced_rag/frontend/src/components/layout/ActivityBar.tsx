@@ -24,7 +24,9 @@ import {
   LightMode,
 } from '@mui/icons-material';
 import { useNavigate, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
 import { useUIStore, type PanelId } from '@/stores/useUIStore';
+import { prefetchRoute, prefetchAllRoutesWhenIdle } from '@/routes/lazyRoutes';
 
 const ACTIVITY_BAR_WIDTH = 48;
 
@@ -59,6 +61,10 @@ export default function ActivityBar() {
   const togglePanel = useUIStore((s) => s.togglePanel);
   const setActivePanel = useUIStore((s) => s.setActivePanel);
   const toggleMode = useUIStore((s) => s.toggleMode);
+
+  // Warm every route chunk once the app is idle, so the FIRST click on any
+  // feature is instant instead of waiting on the lazy chunk to compile.
+  useEffect(() => { prefetchAllRoutesWhenIdle(); }, []);
 
   const bg = isDark ? '#101216' : '#F4F5F6';
   const borderColor = isDark ? 'rgba(255,255,255,0.09)' : '#E4E6E9';
@@ -171,7 +177,11 @@ export default function ActivityBar() {
           const active = isActivePath(item.path);
           return (
             <Tooltip key={item.id} title={item.label} placement="right" arrow>
-              <Box onClick={() => handleNavClick(item)} sx={iconBtnSx(active)}>
+              <Box
+                onClick={() => handleNavClick(item)}
+                onMouseEnter={() => prefetchRoute(item.path)}
+                sx={iconBtnSx(active)}
+              >
                 {active && activeIndicator}
                 <item.icon sx={{ fontSize: 20 }} />
               </Box>
@@ -195,6 +205,7 @@ export default function ActivityBar() {
               navigate('/settings');
               setActivePanel(null);
             }}
+            onMouseEnter={() => prefetchRoute('/settings')}
             sx={iconBtnSx(location.pathname === '/settings')}
           >
             {location.pathname === '/settings' && activeIndicator}

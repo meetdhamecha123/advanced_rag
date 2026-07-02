@@ -118,9 +118,11 @@ def _is_temporal(v: Any) -> bool:
 
 
 def _looks_like_id(name: str) -> bool:
-    """Numeric columns that are really identifiers shouldn't be charted as measures."""
+    """Numeric columns that are really identifiers shouldn't be charted as measures.
+    Catches snake_case (`customer_id`), camelCase (`CustomerId`), and plain `id`."""
     n = (name or "").strip().lower()
-    return n == "id" or n.endswith("_id") or n.endswith(" id") or n.endswith("id_")
+    return (n == "id" or n.endswith("_id") or n.endswith(" id") or n.endswith("id_")
+            or (len(n) >= 3 and n.endswith("id")))
 
 
 def _classify_columns(rows: list[dict], columns: list[str]) -> dict[str, str]:
@@ -132,7 +134,10 @@ def _classify_columns(rows: list[dict], columns: list[str]) -> dict[str, str]:
         if not vals:
             types[col] = "empty"
         elif all(_is_number(v) for v in vals):
-            # Demote identifier-like numeric columns to categorical labels.
+            # Demote identifier-like numeric columns (by NAME) to categorical so they're
+            # never charted as a measure. The name check catches id / _id / CustomerId;
+            # we deliberately do NOT use value-uniqueness (it wrongly demotes real
+            # measures like record_count when the result has few rows).
             types[col] = "categorical" if _looks_like_id(col) else "numeric"
         elif all(_is_temporal(v) for v in vals):
             types[col] = "temporal"
@@ -286,6 +291,13 @@ def _build_auto(cats, times, nums, n_rows) -> dict:
     # One numeric column over many rows -> distribution.
     if len(nums) == 1 and not cats and not times and n_rows > 1:
         return _spec("histogram", x=nums[0], y=[nums[0]], reason="numeric distribution")
+
+    # No clean numeric measure, but we DO have categories → a count-per-category bar
+    # is far more useful than a raw table (what Power BI/Tableau auto-suggest). The
+    # frontend aggregates (COUNT rows per the best low-cardinality category) — we send
+    # an empty `y` to signal "count", and it picks the ideal grouping column itself.
+    if cats and n_rows > 1:
+        return _spec("bar", x=cats[0], y=[], reason="count of rows per category")
 
     # Anything else -> table is always safe.
     return _spec("table", reason="no better visual fit")

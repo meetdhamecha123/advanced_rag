@@ -38,6 +38,8 @@ class AgentRunRequest(BaseModel):
     prompt: str
     user_id: str = ""                       # required only if the plan needs an action
     document_ids: list[str] | None = None   # scope RAG to specific documents
+    connection_ids: list[str] | None = None # scope db_query to specific DBs (else: all saved)
+    session_id: str | None = None           # stable id for DB memory + audit continuity
     top_k: int = 10
     use_reasoning: bool = True
     dry_run: bool = False                    # preview actions without executing them
@@ -95,6 +97,9 @@ async def run_agent_stream(request: AgentRunRequest):
       {"type":"thinking",  "data":{phase,title,detail,icon,status}}  — reasoning step
       {"type":"iteration", "data":{n,max}}                           — loop counter
       {"type":"action",    "data":{provider,action,params,status,summary}} — tool call
+      {"type":"db_step",   "data":{id,question,connection_ids,status}}     — DB query (parent)
+      {"type":"db_substep","data":{parent,event}}                    — nested DB-agent event
+      {"type":"db_verification","data":{parent,verdict,label,checks}} — read trust check
       {"type":"answer",    "data":"<final answer>"}                  — the result
       {"type":"done",      "data":{iterations,achieved}}             — completion
       {"type":"error",     "data":"<message>"}                       — failure
@@ -118,13 +123,85 @@ async def run_agent_stream(request: AgentRunRequest):
                         prompt=request.prompt,
                         user_id=request.user_id,
                         document_ids=request.document_ids,
+                        connection_ids=request.connection_ids,
                         db=db,
                         top_k=request.top_k,
                         history=request.history,
+                        session_id=request.session_id,
                     ):
                         await queue.put(("event", event))
             except Exception as e:
                 logger.error(f"Agent stream error: {e}")
+                await queue.put(("error", str(e)))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(), timeout=_SSE_HEARTBEAT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'data': payload})}\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ── Resume a paused loop after a confirm/cancel (Phase B: confirm-in-loop) ───
+
+
+class AgentConfirmRequest(BaseModel):
+    run_id: str                      # from the confirmation_required event
+    approved: bool                   # True = execute the held action, False = cancel
+    edited_sql: str | None = None    # optional edited SQL for a DB write
+
+
+@router.post("/confirm")
+async def confirm_agent_action(request: AgentConfirmRequest):
+    """Resume an agentic loop that paused for confirmation. Executes (or cancels) the
+    held action, then CONTINUES the loop — streaming the rest of the reasoning timeline
+    over SSE, identical in shape to /run/stream."""
+    from app.services.agentic_loop import AgenticLoop
+
+    logger.info(f"✅ Agent confirm: run={request.run_id[:8]} approved={request.approved}")
+
+    async def event_stream():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def producer():
+            try:
+                async with AsyncSessionLocal() as db:
+                    loop = AgenticLoop()
+                    async for event in loop.resume_stream(
+                        run_id=request.run_id,
+                        approved=request.approved,
+                        edited_sql=request.edited_sql,
+                        db=db,
+                    ):
+                        await queue.put(("event", event))
+            except Exception as e:
+                logger.error(f"Agent resume error: {e}")
                 await queue.put(("error", str(e)))
             finally:
                 await queue.put(("done", None))
