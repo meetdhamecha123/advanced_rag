@@ -14,6 +14,7 @@ It re-uses the existing building blocks rather than reimplementing them:
   • LLMGateway       → the controller + final-answer synthesis
 """
 
+import asyncio
 import json
 import re
 import time
@@ -339,6 +340,7 @@ class AgenticLoop:
         now = datetime.now().strftime("%A, %B %d, %Y (%Y-%m-%d), %H:%M")
         final_answer: Optional[str] = None
         achieved = False
+        streamed = False   # True once the answer has been emitted token-by-token
         n = state.n
 
         for n in range(state.n + 1, state.max_iters + 1):
@@ -391,22 +393,20 @@ class AgenticLoop:
                     final_answer = (direct or "I couldn't gather enough to answer.").strip()
                     achieved = False
                     break
-                # If the controller already wrote a substantial answer, use it
-                # directly (skip the extra synthesis LLM call). Otherwise stream a
-                # rich compose pass grounded in everything gathered.
-                if len(answer_draft) >= 500:
-                    yield _think("finish", "Goal achieved — finalizing answer", "", "✅", "done")
-                    final_answer = answer_draft
-                else:
-                    yield _think("finish", "Composing the final answer", "", "✅", "done")
-                    final_answer = ""
-                    async for kind, data in self._stream_answer(
-                        gateway, state.prompt, state.scratchpad, answer_draft, state.convo
-                    ):
-                        if kind == "delta":
-                            yield {"type": "answer_delta", "data": data}
-                        else:
-                            final_answer = data
+                # Always stream the final answer LIVE via the synthesizer — real
+                # token-by-token generation grounded in everything gathered, seeded by
+                # the controller's draft. (Bedrock now streams incrementally, so tokens
+                # appear as they're produced instead of landing all at once.)
+                yield _think("finish", "Composing the final answer", "", "✅", "done")
+                final_answer = ""
+                async for kind, data in self._stream_answer(
+                    gateway, state.prompt, state.scratchpad, answer_draft, state.convo
+                ):
+                    if kind == "delta":
+                        yield {"type": "answer_delta", "data": data}
+                    else:
+                        final_answer = data
+                streamed = True   # real token stream already sent
                 achieved = True
                 break
 
@@ -566,12 +566,18 @@ class AgenticLoop:
                 yield {"type": "action", "data": {
                     "provider": provider, "action": act, "params": params,
                     "status": "running", "label": label}}
-                ok, obs_t = await self._do_tool(provider, act, params, state.user_id, db)
+                ok, obs_t, tool_data = await self._do_tool(provider, act, params, state.user_id, db)
                 if ok:
                     state.gathered += 1
-                yield {"type": "action", "data": {
+                done_evt = {
                     "provider": provider, "action": act, "params": params,
-                    "status": "completed" if ok else "failed", "summary": obs_t[:600], "label": label}}
+                    "status": "completed" if ok else "failed", "summary": obs_t[:600], "label": label,
+                }
+                # Rich search-results card (favicons + titles + domains) for the thinking UI.
+                search_ui = self._search_results_for_ui(provider, act, params, tool_data)
+                if search_ui:
+                    done_evt["search"] = search_ui
+                yield {"type": "action", "data": done_evt}
                 state.scratchpad.append(
                     f"Thought: {thought}\n"
                     f"Action: {provider}.{act}({json.dumps(params, default=str)[:300]})\n"
@@ -596,7 +602,15 @@ class AgenticLoop:
                     yield {"type": "answer_delta", "data": data}
                 else:
                     final_answer = data
+            streamed = True
             achieved = state.gathered > 0
+
+        # If the answer was produced in ONE shot (the controller wrote it directly, a
+        # direct/give-up answer, etc.) it hasn't been streamed yet — type it out
+        # word-by-word so the UI reveals it progressively, like ChatGPT/Claude.
+        if final_answer and not streamed:
+            async for piece in self._word_stream(final_answer):
+                yield {"type": "answer_delta", "data": piece}
 
         yield {"type": "answer", "data": final_answer or "I wasn't able to produce an answer."}
         yield {"type": "done", "data": {"iterations": n, "achieved": achieved}}
@@ -812,7 +826,10 @@ class AgenticLoop:
             s += f": {sql[:200]}"
         return s
 
-    async def _do_tool(self, provider: str, action: str, params: dict, user_id: str, db) -> tuple[bool, str]:
+    async def _do_tool(self, provider: str, action: str, params: dict, user_id: str, db) -> tuple[bool, str, object]:
+        """Run one tool action. Returns (ok, observation_text, raw_data) — raw_data is the
+        tool's structured result (e.g. web_search {query, answer, results[]}) so the caller
+        can surface a rich UI card, not just the text observation."""
         try:
             orchestrator = MCPOrchestrator()
             wf = await orchestrator.execute_workflow(
@@ -821,15 +838,36 @@ class AgenticLoop:
             )
             step = wf.steps[0] if wf.steps else None
             if step and step.status == "completed" and step.result and step.result.success:
-                return True, json.dumps(self._compact_data(step.result.data), default=str)
+                data = step.result.data
+                return True, json.dumps(self._compact_data(data), default=str), data
             err = (
                 (step.error if step else None)
                 or (step.result.error if step and step.result else None)
                 or "action failed"
             )
-            return False, f"ERROR: {err}"
+            return False, f"ERROR: {err}", None
         except Exception as e:
-            return False, f"ERROR: {e}"
+            return False, f"ERROR: {e}", None
+
+    @staticmethod
+    def _search_results_for_ui(provider: str, action: str, params: dict, data) -> Optional[dict]:
+        """Extract a compact, render-ready web_search result set for the thinking UI:
+        {query, answer, results:[{title,url}]}. Returns None for non-search tools."""
+        if provider != "web" or action != "web_search" or not isinstance(data, dict):
+            return None
+        results = []
+        for r in (data.get("results") or [])[:8]:
+            url = (r.get("url") or "").strip()
+            if not url:
+                continue
+            results.append({"title": (r.get("title") or url)[:140], "url": url})
+        if not results:
+            return None
+        return {
+            "query": params.get("query", ""),
+            "answer": (data.get("answer") or "")[:600],
+            "results": results,
+        }
 
     @staticmethod
     def _mcp_needs_confirmation(provider: str, action: str, params: dict) -> tuple[bool, str, str]:
@@ -968,6 +1006,21 @@ class AgenticLoop:
         if not acc.strip():
             acc = await self._compose_final_answer(gateway, prompt, scratchpad, draft, convo)
         yield ("final", acc.strip())
+
+    @staticmethod
+    async def _word_stream(text: str) -> AsyncIterator[str]:
+        """Reveal a one-shot answer progressively. Yields `text` in small word-group
+        chunks with a tiny delay so the client (which appends each delta) 'types' it out
+        like ChatGPT/Claude. Used for answers the controller already wrote in full."""
+        words = text.split(" ")
+        i, step = 0, 3   # ~3 words per tick
+        while i < len(words):
+            piece = " ".join(words[i:i + step])
+            i += step
+            if i < len(words):
+                piece += " "          # preserve the space between chunks
+            yield piece
+            await asyncio.sleep(0.02)  # ~150 words/sec — fast, natural typing
 
     # Phrases that signal the user wants a deeper, more careful, fresher answer.
     _DEEP_HINTS = (

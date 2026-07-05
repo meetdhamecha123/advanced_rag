@@ -34,7 +34,10 @@ const queryClient = new QueryClient({
       staleTime: 30_000,       // 30s — data stays fresh
       gcTime: 5 * 60_000,     // 5min — garbage collect unused cache
       retry: 1,
-      refetchOnWindowFocus: true,
+      // Was true: every time you alt-tabbed back (e.g. from the terminal/Docker) ALL
+      // active queries refetched at once — a request+render storm that stutters the UI.
+      // Interval-based hooks (health/monitoring/doc-status) still keep data fresh.
+      refetchOnWindowFocus: false,
     },
   },
 });

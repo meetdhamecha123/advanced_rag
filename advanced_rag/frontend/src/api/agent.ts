@@ -93,6 +93,17 @@ export interface ThinkingEvent {
   status: 'running' | 'done' | 'failed';
 }
 
+export interface SearchResult {
+  title: string;
+  url: string;
+}
+
+export interface SearchPayload {
+  query: string;
+  answer?: string;
+  results: SearchResult[];
+}
+
 export interface ActionEvent {
   provider: string;
   action: string;
@@ -100,6 +111,7 @@ export interface ActionEvent {
   status: 'running' | 'completed' | 'failed';
   summary?: string;
   label?: string;   // human label, e.g. "🌐 techcrunch.com" or "🔎 <query>"
+  search?: SearchPayload;   // web_search → rich results card (favicons/titles/domains)
 }
 
 // ── DB-query events (db_query capability, nested under a parent step) ─────────

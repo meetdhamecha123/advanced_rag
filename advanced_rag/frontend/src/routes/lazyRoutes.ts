@@ -35,14 +35,26 @@ export function prefetchRoute(path: string): void {
   }
 }
 
-/** After first paint, warm every route chunk during idle time so all clicks are instant. */
+/**
+ * After first paint, warm route chunks during idle time — but ONE AT A TIME with a gap,
+ * never all at once. In the Vite dev server each import() compiles that route's whole
+ * import subtree; firing all 11 together spikes the CPU and freezes the UI right after
+ * load. Staggering keeps each compile small and lets clicks/hover-prefetch take priority.
+ */
 export function prefetchAllRoutesWhenIdle(): void {
-  const run = () => {
-    for (const p of Object.keys(routeLoaders)) prefetchRoute(p);
+  const paths = Object.keys(routeLoaders);
+  let i = 0;
+  const idle = (cb: () => void) => {
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(cb, { timeout: 2000 });
+    else setTimeout(cb, 300);
   };
-  const w = window as unknown as {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void;
+  const step = () => {
+    if (i >= paths.length) return;
+    prefetchRoute(paths[i++]);
+    setTimeout(() => idle(step), 600); // ~0.6s between routes — gentle, no burst
   };
-  if (typeof w.requestIdleCallback === 'function') w.requestIdleCallback(run, { timeout: 3000 });
-  else setTimeout(run, 1500);
+  idle(step);
 }

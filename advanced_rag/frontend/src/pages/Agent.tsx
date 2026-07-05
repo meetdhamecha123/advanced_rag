@@ -20,7 +20,7 @@ import {
   ExpandMoreRounded, ExpandLessRounded, CheckCircleRounded, ErrorRounded,
   RadioButtonUncheckedRounded, BuildRounded, HistoryRounded, AddRounded,
   DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded,
-  ImageRounded, TableViewRounded,
+  ImageRounded, TableViewRounded, ScheduleRounded, PublicRounded, StorageRounded,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 
@@ -37,7 +37,7 @@ import {
   runAgentStream, resumeAgentStream,
   type AgentStreamEvent, type ThinkingEvent, type ActionEvent,
   type DbStepEvent, type DbSubstepEvent, type DbVerificationEvent,
-  type ConfirmationRequiredEvent,
+  type ConfirmationRequiredEvent, type SearchPayload,
 } from '@/api/agent';
 import {
   useAgentStore, type AgentMessage, type TimelineItem,
@@ -421,6 +421,73 @@ function StatusMarker({ status }: { status: string }) {
   return <RadioButtonUncheckedRounded sx={{ fontSize: 14, color: theme.palette.text.disabled }} />;
 }
 
+// ── Web-search result card (favicons + titles + domains, like a research trace) ──
+
+function domainOf(url: string): string {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+}
+function faviconOf(url: string): string {
+  try { return `https://www.google.com/s2/favicons?domain=${new URL(url).hostname}&sz=64`; }
+  catch { return ''; }
+}
+
+function SearchResultsCard({ search }: { search: SearchPayload }) {
+  const theme = useTheme();
+  const isDark = theme.palette.mode === 'dark';
+  return (
+    <Box sx={{ mt: 0.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
+        <Typography variant="body2" sx={{ color: 'text.primary', fontWeight: 500, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {search.query || 'Web search'}
+        </Typography>
+        <Typography variant="caption" sx={{ ml: 'auto', color: 'text.disabled', flexShrink: 0 }}>
+          {search.results.length} result{search.results.length === 1 ? '' : 's'}
+        </Typography>
+      </Box>
+      <Box
+        sx={{
+          mt: 0.6, borderRadius: 1.5, overflow: 'hidden',
+          border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.1 : 0.09)}`,
+          bgcolor: isDark ? alpha('#fff', 0.02) : alpha('#000', 0.015),
+          maxHeight: 168, overflowY: 'auto',
+        }}
+      >
+        {search.results.map((r, i) => (
+          <Box
+            key={i}
+            component="a"
+            href={r.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            sx={{
+              display: 'flex', alignItems: 'center', gap: 1, px: 1, py: 0.7,
+              textDecoration: 'none', color: 'inherit',
+              borderBottom: i < search.results.length - 1 ? `1px solid ${alpha(theme.palette.text.primary, 0.05)}` : 'none',
+              '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.06) },
+            }}
+          >
+            <Box
+              component="img"
+              src={faviconOf(r.url)}
+              alt=""
+              width={16}
+              height={16}
+              sx={{ borderRadius: 0.5, flexShrink: 0, bgcolor: alpha(theme.palette.text.primary, 0.06) }}
+              onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }}
+            />
+            <Typography variant="caption" sx={{ flex: 1, minWidth: 0, color: 'text.primary', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
+              {r.title || r.url}
+            </Typography>
+            <Typography variant="caption" sx={{ color: 'text.disabled', flexShrink: 0, fontSize: 11, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {domainOf(r.url)}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
+    </Box>
+  );
+}
+
 // ── Live thinking-process timeline ────────────────────────────────────────────
 
 const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { items: TimelineItem[]; streaming?: boolean }) {
@@ -476,52 +543,45 @@ const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { 
             <Box key={i} sx={{ position: 'relative', pl: 3.25, py: 0.4, minHeight: 20 }}>
               <Box
                 sx={{
-                  position: 'absolute', left: 0, top: 5, width: 20, height: 20,
+                  position: 'absolute', left: 0, top: 4, width: 20, height: 20,
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  borderRadius: '50%', bgcolor: paperBg, fontSize: 11,
+                  borderRadius: '50%', bgcolor: paperBg,
                 }}
               >
-                {it.kind === 'action'
-                  ? <BuildRounded sx={{ fontSize: 13, color: theme.palette.text.secondary }} />
+                {it.kind === 'thinking'
+                  ? <ScheduleRounded sx={{ fontSize: 13, color: theme.palette.text.disabled }} />
                   : it.kind === 'db'
-                    ? <span>🗄️</span>
-                    : <span>{it.icon || '•'}</span>}
+                    ? <StorageRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
+                    : it.provider === 'web'
+                      ? <PublicRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
+                      : <BuildRounded sx={{ fontSize: 13, color: theme.palette.text.secondary }} />}
               </Box>
 
               {it.kind === 'thinking' ? (
-                <Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                    <Typography variant="body2" sx={{ fontWeight: 500, color: 'text.primary', fontSize: 12.5 }}>
-                      {it.title}
-                    </Typography>
-                    <StatusMarker status={it.status} />
-                  </Box>
-                  {it.detail && (
-                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', whiteSpace: 'pre-wrap', lineHeight: 1.45, mt: 0.2, fontSize: 11 }}>
-                      {it.detail}
-                    </Typography>
-                  )}
+                // A single flowing thought (Claude-style) — the model's own reasoning.
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75 }}>
+                  <Typography variant="body2" sx={{ color: 'text.secondary', whiteSpace: 'pre-wrap', lineHeight: 1.5, fontSize: 12.5, flex: 1 }}>
+                    {(it.detail && it.detail.trim()) || it.title}
+                  </Typography>
+                  {it.status === 'running' && <StatusMarker status="running" />}
                 </Box>
               ) : it.kind === 'db' ? (
                 <DbTimelineBlock item={it} />
+              ) : it.search && it.search.results.length > 0 ? (
+                // Web search → a research-trace card (favicons + titles + domains).
+                <SearchResultsCard search={it.search} />
               ) : (
+                // Any other tool action (fetch_url, Gmail, Drive, Slack…): clean label + status.
                 <Box>
                   <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-                    <Chip
-                      label={`${it.provider}.${it.action}`}
-                      size="small"
-                      sx={{ height: 20, fontSize: 11, fontFamily: 'monospace', bgcolor: alpha(theme.palette.primary.main, 0.1), color: theme.palette.primary.main }}
-                    />
+                    <Typography variant="body2" sx={{ color: 'text.primary', fontWeight: 500, fontSize: 12.5, wordBreak: 'break-word' }}>
+                      {it.label || `${it.provider}.${it.action}`}
+                    </Typography>
                     <StatusMarker status={it.status} />
                   </Box>
-                  {it.label && (
-                    <Typography variant="caption" sx={{ display: 'block', color: 'text.primary', fontWeight: 500, wordBreak: 'break-all', mt: 0.25 }}>
-                      {it.label}
-                    </Typography>
-                  )}
-                  {it.summary && (
-                    <Typography variant="caption" sx={{ display: 'block', color: it.status === 'failed' ? 'error.main' : 'text.secondary', whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.5, mt: 0.25 }}>
-                      {it.summary}
+                  {it.status === 'failed' && it.summary && (
+                    <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25, wordBreak: 'break-word' }}>
+                      {it.summary.slice(0, 200)}
                     </Typography>
                   )}
                 </Box>

@@ -54,6 +54,30 @@ export interface ChatSession {
 
 const MAX_SESSIONS = 50;
 
+// How many DB-result rows to KEEP IN localStorage per query. The live/in-memory copy
+// stays full (so CSV export + the current chart use every row); we only trim what gets
+// written to storage, so a query returning thousands of rows doesn't bloat localStorage
+// and block the main thread on every save / on app load. Older sessions reopen capped.
+const PERSIST_ROW_CAP = 60;
+
+function trimSessionsForPersist(sessions: ChatSession[]): ChatSession[] {
+  return sessions.map((s) => ({
+    ...s,
+    messages: s.messages.map((m) => {
+      if (!m.timeline) return m;
+      return {
+        ...m,
+        timeline: m.timeline.map((it) => {
+          if (it.kind === 'db' && it.results?.rows && it.results.rows.length > PERSIST_ROW_CAP) {
+            return { ...it, results: { ...it.results, rows: it.results.rows.slice(0, PERSIST_ROW_CAP) } };
+          }
+          return it;
+        }),
+      };
+    }),
+  }));
+}
+
 interface AgentStore {
   sessions: ChatSession[];
   activeId: string | null;
@@ -126,6 +150,14 @@ export const useAgentStore = create<AgentStore>()(
 
       clearAll: () => set({ sessions: [], activeId: null }),
     }),
-    { name: 'rag-agent-sessions' },
+    {
+      name: 'rag-agent-sessions',
+      // Persist only the data (not the action fns), and trim heavy result rows so
+      // localStorage stays small → fast hydration on load and fast saves per turn.
+      partialize: (state) => ({
+        activeId: state.activeId,
+        sessions: trimSessionsForPersist(state.sessions),
+      }),
+    },
   ),
 );

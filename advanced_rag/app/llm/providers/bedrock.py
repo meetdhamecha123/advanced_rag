@@ -164,7 +164,7 @@ class BedrockProvider(LLMProvider):
 
         try:
             # Start streaming — boto3 is sync, run in executor
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             response = await loop.run_in_executor(
                 None, lambda: client.converse_stream(**kwargs)
             )
@@ -173,21 +173,36 @@ class BedrockProvider(LLMProvider):
             if not stream:
                 raise LLMError(message="Bedrock returned no stream object")
 
-            # Collect all text chunks from the EventStream in a thread
-            # (boto3 EventStream is a synchronous iterator)
-            def _collect_chunks() -> list[str]:
-                chunks = []
-                for event in stream:
-                    if "contentBlockDelta" in event:
-                        delta = event["contentBlockDelta"].get("delta", {})
-                        text = delta.get("text", "")
-                        if text:
-                            chunks.append(text)
-                return chunks
+            # boto3's EventStream is a SYNCHRONOUS iterator. To stream in REAL TIME we
+            # pump it in a worker thread that pushes each text delta into an asyncio
+            # queue AS IT ARRIVES, and yield from the queue here — rather than draining
+            # the whole response first (which made the answer land all at once).
+            queue: asyncio.Queue = asyncio.Queue()
+            done = object()
 
-            chunks = await loop.run_in_executor(None, _collect_chunks)
-            for chunk in chunks:
-                yield chunk
+            def _pump() -> None:
+                try:
+                    for event in stream:
+                        if "contentBlockDelta" in event:
+                            text = event["contentBlockDelta"].get("delta", {}).get("text", "")
+                            if text:
+                                loop.call_soon_threadsafe(queue.put_nowait, text)
+                except Exception as exc:  # surface to the consumer
+                    loop.call_soon_threadsafe(queue.put_nowait, exc)
+                finally:
+                    loop.call_soon_threadsafe(queue.put_nowait, done)
+
+            pump = loop.run_in_executor(None, _pump)  # start pumping; do NOT await yet
+            try:
+                while True:
+                    item = await queue.get()
+                    if item is done:
+                        break
+                    if isinstance(item, Exception):
+                        raise item
+                    yield item
+            finally:
+                await pump  # ensure the worker finished
 
         except LLMError:
             raise

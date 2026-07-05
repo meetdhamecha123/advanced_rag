@@ -21,6 +21,23 @@ export default defineConfig({
     },
   },
 
+  // Pre-bundle the heavy deps at server start so Vite never meets a NEW dependency
+  // mid-navigation — that triggers an on-the-fly re-optimize + FULL PAGE RELOAD, which
+  // is the "app freezes / my click didn't register" jank when opening Agent/Database.
+  optimizeDeps: {
+    include: [
+      'chart.js/auto',
+      'framer-motion',
+      'react-markdown',
+      'remark-gfm',
+      '@mui/material',
+      '@mui/icons-material',
+      '@tanstack/react-query',
+      'echarts',
+      'echarts-gl',
+    ],
+  },
+
   build: {
     outDir: 'dist',
     sourcemap: false,
