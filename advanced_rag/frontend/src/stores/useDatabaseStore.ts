@@ -44,6 +44,9 @@ export interface ChartSpec {
   reason: string;
   options: ChartType[];
   hide_table: boolean;
+  // Chart-critic output: why a proposed chart type was changed to a more honest one.
+  warnings?: string[];
+  critic?: string;
 }
 
 // F5 — cross-table value locator results.

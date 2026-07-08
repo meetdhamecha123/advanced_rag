@@ -65,6 +65,7 @@ export interface AgentRunRequest {
   top_k?: number;
   use_reasoning?: boolean;
   history?: { role: string; content: string }[];
+  deep_research?: boolean;   // multi-round web research planner (Tavily+Exa+Firecrawl)
 }
 
 // ── API Calls ───────────────────────────────────────────────────────────────

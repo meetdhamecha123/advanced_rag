@@ -110,6 +110,22 @@ export const databaseApi = {
   getSchema: (id: string) =>
     apiFetch<SchemaResponse>(`/db/connections/${id}/schema`),
 
+  // ── Semantic layer / business glossary ──────────────────────────────────
+  getGlossary: (id: string) =>
+    apiFetch<{ connection_id: string; terms: Record<string, string> }>(`/db/connections/${id}/glossary`),
+
+  upsertGlossaryTerm: (id: string, term: string, definition: string) =>
+    apiFetch<{ ok: boolean; term: string }>(`/db/connections/${id}/glossary`, {
+      method: 'POST', body: JSON.stringify({ term, definition }),
+    }),
+
+  deleteGlossaryTerm: (id: string, term: string) =>
+    apiFetch<{ ok: boolean }>(`/db/connections/${id}/glossary/${encodeURIComponent(term)}`, { method: 'DELETE' }),
+
+  generateGlossary: (id: string) =>
+    apiFetch<{ ok: boolean; count: number; terms: Record<string, string> }>(
+      `/db/connections/${id}/glossary/generate`, { method: 'POST' }),
+
   getTableData: (
     id: string,
     table: string,

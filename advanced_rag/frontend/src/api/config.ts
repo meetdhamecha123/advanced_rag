@@ -1,0 +1,42 @@
+import client from './client';
+
+// Runtime configuration (Settings UI) — the small set of knobs editable without an
+// .env edit + restart, plus read-only LLM engine status.
+export interface RuntimeConfig {
+  llm: {
+    active_model: string;
+    provider_priority: string;
+    reasoning_effort: 'low' | 'medium' | 'high';
+    reasoning_effort_options: Array<'low' | 'medium' | 'high'>;
+    is_gpt_oss: boolean;
+    claude_active: boolean;
+    claude_note: string;
+  };
+  deep_research: {
+    max_subquestions: number;
+    max_rounds: number;
+    fetch_top: number;
+    max_cited: number;
+  };
+  // Keys the user has overridden (differ from the env default).
+  overrides: string[];
+}
+
+export interface RuntimeConfigUpdate {
+  bedrock_reasoning_effort?: 'low' | 'medium' | 'high';
+  deep_research_max_subquestions?: number;
+  deep_research_max_rounds?: number;
+  deep_research_fetch_top?: number;
+  deep_research_max_cited?: number;
+}
+
+export const configApi = {
+  getRuntime: async (): Promise<RuntimeConfig> => {
+    const { data } = await client.get('/config/runtime');
+    return data;
+  },
+  updateRuntime: async (patch: RuntimeConfigUpdate): Promise<RuntimeConfig> => {
+    const { data } = await client.put('/config/runtime', patch);
+    return data;
+  },
+};

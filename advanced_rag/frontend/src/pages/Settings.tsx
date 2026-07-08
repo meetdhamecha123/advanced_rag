@@ -18,6 +18,19 @@ import { documentsApi } from '@/api/documents';
 import { useAnalyticsOverview, useQueryStats } from '@/hooks/useAnalytics';
 import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
+import { LlmEngineCard, DeepResearchBudgetCard } from '@/components/settings/EngineSettings';
+import GlossaryManager from '@/components/settings/GlossaryManager';
+import McpFailuresPanel from '@/components/settings/McpFailuresPanel';
+
+// A health component's status string → chip severity. Many healthy states aren't the
+// literal "ok": a circuit breaker reports "closed" (healthy), the gateway reports
+// "ok: 2/3 keys available", etc. Only genuine failures should render red.
+function healthColor(status: string): 'success' | 'warning' | 'error' {
+  const s = String(status).toLowerCase().trim();
+  if (s.startsWith('ok') || s === 'configured' || s === 'closed' || s === 'healthy') return 'success';
+  if (s.startsWith('warning') || s === 'half_open' || s === 'degraded') return 'warning';
+  return 'error'; // "error: …", "unhealthy: …", "open", "OPEN (tripped …)"
+}
 
 export default function Settings() {
   const [flushOpen, setFlushOpen] = useState(false);
@@ -79,9 +92,33 @@ export default function Settings() {
   };
 
   return (
-    <Box sx={{ maxWidth: 900 }}>
+    <Box sx={{ maxWidth: 1160, mx: 'auto', width: '100%', px: { xs: 1.5, sm: 2, md: 3 }, pb: 6 }}>
       <PageHeader title="Settings" subtitle="System configuration and administration" />
 
+      {/* ═══ GROUP: AI ENGINE ═══ */}
+      <GroupLabel first>AI Engine</GroupLabel>
+      <Grid container spacing={2.5}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <LlmEngineCard />
+        </Grid>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <DeepResearchBudgetCard />
+        </Grid>
+      </Grid>
+
+      {/* ═══ GROUP: DATA & TOOLS ═══ */}
+      <GroupLabel>Data &amp; Tools</GroupLabel>
+      <Grid container spacing={2.5}>
+        <Grid size={12}>
+          <GlossaryManager />
+        </Grid>
+        <Grid size={12}>
+          <McpFailuresPanel />
+        </Grid>
+      </Grid>
+
+      {/* ═══ GROUP: SYSTEM ═══ */}
+      <GroupLabel>System</GroupLabel>
       <Grid container spacing={2.5}>
         {/* ── Cache Management ── */}
         <Grid size={{ xs: 12, md: 6 }}>
@@ -181,8 +218,8 @@ export default function Settings() {
                           label={status}
                           size="small"
                           variant="outlined"
-                          color={status === 'ok' || status === 'configured' ? 'success' : 'error'}
-                          sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }}
+                          color={healthColor(String(status))}
+                          sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22, maxWidth: 200 }}
                         />
                       </InfoRow>
                     ))}
@@ -216,15 +253,15 @@ export default function Settings() {
           </Card>
         </Grid>
 
-        {/* ── Danger Zone ── */}
-        <Grid size={{ xs: 12, md: 6 }}>
+      </Grid>
+
+      {/* ═══ GROUP: DANGER ZONE ═══ */}
+      <GroupLabel danger>Danger Zone</GroupLabel>
+      <Grid container spacing={2.5}>
+        <Grid size={12}>
           <Card sx={{ ...cardSx, borderColor: alpha(theme.palette.error.main, 0.3) }}>
             <CardContent sx={{ p: 3 }}>
-              <Typography variant="h6" sx={{ ...sectionHeaderSx, color: theme.palette.error.main, borderColor: alpha(theme.palette.error.main, 0.2) }}>
-                <DeleteForeverRounded sx={{ fontSize: 18 }} />
-                Danger Zone
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 2, fontSize: '0.8rem', lineHeight: 1.6 }}>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2, fontSize: '0.82rem', lineHeight: 1.6 }}>
                 Irreversible actions. Purging deletes all documents, vectors, and cached responses permanently.
               </Typography>
               <Button
@@ -276,6 +313,38 @@ export default function Settings() {
         onCancel={() => setPurgeOpen(false)}
       />
     </Box>
+  );
+}
+
+// Section group label — an uppercase caption with a trailing divider rule, so the
+// settings read as grouped sections (AI Engine / Data & Tools / System / Danger Zone)
+// rather than one flat wall of cards.
+function GroupLabel({ children, first, danger }: { children: ReactNode; first?: boolean; danger?: boolean }) {
+  const theme = useTheme();
+  return (
+    <Typography
+      component="div"
+      sx={{
+        mt: first ? 3 : 4.5,
+        mb: 2,
+        fontSize: '0.72rem',
+        fontWeight: 800,
+        letterSpacing: '0.09em',
+        textTransform: 'uppercase',
+        color: danger ? theme.palette.error.main : theme.palette.text.disabled,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 1.5,
+        '&::after': {
+          content: '""',
+          flex: 1,
+          height: '1px',
+          bgcolor: danger ? alpha(theme.palette.error.main, 0.25) : theme.palette.divider,
+        },
+      }}
+    >
+      {children}
+    </Typography>
   );
 }
 

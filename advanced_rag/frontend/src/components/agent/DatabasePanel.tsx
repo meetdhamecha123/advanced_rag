@@ -16,7 +16,9 @@ import { useTheme, alpha } from '@mui/material/styles';
 import {
   StorageRounded, ExpandMoreRounded, ExpandLessRounded, TableChartRounded,
   RefreshRounded, CloseRounded, KeyboardArrowLeftRounded, KeyboardArrowRightRounded,
+  AutoAwesomeRounded,
 } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
 import {
   databaseApi, type ConnectionResponse, type TableSchema, type QueryResultResponse,
 } from '@/api/database';
@@ -128,13 +130,29 @@ export default function DatabasePanel({
   selectedIds, onSelectionChange,
 }: { selectedIds: string[]; onSelectionChange: (ids: string[]) => void }) {
   const theme = useTheme();
+  const { enqueueSnackbar } = useSnackbar();
   const [conns, setConns] = useState<ConnectionResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [tables, setTables] = useState<Record<string, TableSchema[]>>({});
   const [loadingSchema, setLoadingSchema] = useState<Record<string, boolean>>({});
+  const [genGlossary, setGenGlossary] = useState<Record<string, boolean>>({});
   const [viewer, setViewer] = useState<{ connId: string; table: string } | null>(null);
   const initialized = useRef(false);
+
+  // Auto-generate the business glossary (semantic layer) for a connection — the
+  // draft is saved server-side and immediately improves this DB's text-to-SQL.
+  const handleGenerateGlossary = async (id: string, name: string) => {
+    setGenGlossary((g) => ({ ...g, [id]: true }));
+    try {
+      const res = await databaseApi.generateGlossary(id);
+      enqueueSnackbar(`Generated ${res.count} glossary terms for ${name}`, { variant: 'success' });
+    } catch (e) {
+      enqueueSnackbar(e instanceof Error ? e.message : 'Glossary generation failed', { variant: 'error' });
+    } finally {
+      setGenGlossary((g) => ({ ...g, [id]: false }));
+    }
+  };
 
   const loadConns = useCallback(async () => {
     setLoading(true);
@@ -211,6 +229,16 @@ export default function DatabasePanel({
                   <Typography variant="body2" noWrap sx={{ fontWeight: 500 }}>{c.name}</Typography>
                   <Typography variant="caption" color="text.disabled">{c.connector_type}</Typography>
                 </Box>
+                <Tooltip title="Auto-generate business glossary (semantic layer) from this schema — makes the agent's SQL smarter">
+                  <span>
+                    <IconButton size="small" disabled={!!genGlossary[c.id]}
+                      onClick={() => void handleGenerateGlossary(c.id, c.name)}>
+                      {genGlossary[c.id]
+                        ? <CircularProgress size={14} />
+                        : <AutoAwesomeRounded fontSize="small" sx={{ color: theme.palette.primary.main }} />}
+                    </IconButton>
+                  </span>
+                </Tooltip>
                 <IconButton size="small" onClick={() => void toggleExpand(c.id)}>
                   {open ? <ExpandLessRounded fontSize="small" /> : <ExpandMoreRounded fontSize="small" />}
                 </IconButton>

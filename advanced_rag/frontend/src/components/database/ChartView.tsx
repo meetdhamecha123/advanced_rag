@@ -385,6 +385,11 @@ export default function ChartView({
   const isDark = theme.palette.mode === 'dark';
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const type = typeOverride ?? spec.type;
+  // Chart-critic note: show it only while the displayed type IS the critic's final pick
+  // (i.e. the user hasn't manually toggled to a different type), so the explanation matches.
+  const criticNote = type === spec.type && spec.warnings && spec.warnings.length
+    ? spec.warnings[0]
+    : '';
 
   // Result rows arrive as list[list]; the ported builders expect list[dict].
   const dictRows = useMemo<Row[]>(
@@ -420,11 +425,27 @@ export default function ChartView({
     return () => { try { chart?.destroy(); } catch { /* noop */ } };
   }, [config]);
 
-  if (type === 'kpi') return <KpiCards rows={dictRows} spec={spec} />;
+  // Subtle "the chart-critic adjusted this" banner — explains an auto type change.
+  const note = criticNote ? (
+    <Typography
+      variant="caption"
+      sx={{
+        display: 'block', mb: 0.75, fontSize: 11, lineHeight: 1.4,
+        color: theme.palette.text.secondary,
+      }}
+    >
+      ℹ️ {criticNote}
+    </Typography>
+  ) : null;
+
+  if (type === 'kpi') {
+    return <Box>{note}<KpiCards rows={dictRows} spec={spec} /></Box>;
+  }
 
   if (!config) {
     return (
       <Box sx={{ py: 2, textAlign: 'center' }}>
+        {note}
         <Typography variant="caption" color="text.disabled" sx={{ fontSize: 11 }}>
           This result can't be shown as a {type} chart — use the Table view.
         </Typography>
@@ -433,12 +454,15 @@ export default function ChartView({
   }
 
   return (
-    <Box sx={{
-      position: 'relative', height: 320, p: 1.5, borderRadius: '8px',
-      border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'}`,
-      bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
-    }}>
-      <canvas ref={canvasRef} />
+    <Box>
+      {note}
+      <Box sx={{
+        position: 'relative', height: 320, p: 1.5, borderRadius: '8px',
+        border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'}`,
+        bgcolor: isDark ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.015)',
+      }}>
+        <canvas ref={canvasRef} />
+      </Box>
     </Box>
   );
 }

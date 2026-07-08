@@ -21,6 +21,7 @@ import {
   RadioButtonUncheckedRounded, BuildRounded, HistoryRounded, AddRounded,
   DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded,
   ImageRounded, TableViewRounded, ScheduleRounded, PublicRounded, StorageRounded,
+  TravelExploreRounded,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 
@@ -673,6 +674,7 @@ export default function Agent() {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
+  const [deepResearch, setDeepResearch] = useState(false);
   const [userId, setUserId] = useState('');
   const [confirmReq, setConfirmReq] = useState<ConfirmationRequiredEvent | null>(null);
   const [historyOpen, setHistoryOpen] = useState(true);
@@ -856,13 +858,14 @@ export default function Agent() {
             // "no database selected" → the agent gets no DB access. See DatabasePanel.
             connection_ids: selectedConnIds,
             session_id: sessionId, history: priorHistory,
+            deep_research: deepResearch,
           },
           handleEvent,
           signal,
         ),
       );
     },
-    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds],
+    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds, deepResearch],
   );
 
   const handleStop = useCallback(() => {
@@ -1004,25 +1007,48 @@ export default function Agent() {
         </Box>
 
         {/* Composer */}
-        <Box sx={{ pt: 1.5, display: 'flex', gap: 1, maxWidth: 820, mx: 'auto', width: '100%', px: { xs: 1.5, md: 3 } }}>
-          <TextField
-            fullWidth size="small" placeholder="Give the agent a goal…"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }
-            }}
-            disabled={isSending}
-          />
-          {isSending ? (
-            <Tooltip title="Stop">
-              <IconButton color="error" onClick={handleStop}><StopRounded /></IconButton>
+        <Box sx={{ pt: 1.5, maxWidth: 820, mx: 'auto', width: '100%', px: { xs: 1.5, md: 3 } }}>
+          {/* Mode toggle: Deep research */}
+          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.75 }}>
+            <Tooltip title="Deep research: decomposes your question, searches the web across Tavily + Exa, reads the top pages (Firecrawl), checks for gaps, and answers with citations. Thorough but slower.">
+              <Chip
+                size="small"
+                icon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
+                label="Deep research"
+                onClick={() => setDeepResearch((v) => !v)}
+                color={deepResearch ? 'primary' : 'default'}
+                variant={deepResearch ? 'filled' : 'outlined'}
+                disabled={isSending}
+                sx={{ height: 26 }}
+              />
             </Tooltip>
-          ) : (
-            <IconButton color="primary" onClick={() => void handleSend()} disabled={!input.trim()}>
-              <SendRounded />
-            </IconButton>
-          )}
+            {deepResearch && (
+              <Typography variant="caption" color="text.secondary">
+                Multi-round web research with citations — takes longer.
+              </Typography>
+            )}
+          </Box>
+          <Box sx={{ display: 'flex', gap: 1 }}>
+            <TextField
+              fullWidth size="small"
+              placeholder={deepResearch ? 'Ask a research question…' : 'Give the agent a goal…'}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }
+              }}
+              disabled={isSending}
+            />
+            {isSending ? (
+              <Tooltip title="Stop">
+                <IconButton color="error" onClick={handleStop}><StopRounded /></IconButton>
+              </Tooltip>
+            ) : (
+              <IconButton color="primary" onClick={() => void handleSend()} disabled={!input.trim()}>
+                <SendRounded />
+              </IconButton>
+            )}
+          </Box>
         </Box>
       </Box>
 
