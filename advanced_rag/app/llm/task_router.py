@@ -79,3 +79,22 @@ def resolve_model(
     # task, so ALL calls honor the configured provider. Re-add a ModelPreference
     # here only if you deliberately want a dedicated fast model for loop decisions.
     return TASK_PREFERENCES.get(task_type, [])
+
+
+# ── Reasoning effort per task (for reasoning models like gpt-oss) ─────────────
+# "Think before answering" is what stops confused SQL and nonsense tool calls,
+# but it costs latency + tokens — so spend it where it matters (planning, SQL,
+# synthesis, validation) and stay cheap on trivial routing/classification.
+_HIGH_EFFORT_TASKS = {TaskType.CODE, TaskType.REASON, TaskType.SYNTHESIZE}
+_LOW_EFFORT_TASKS = {TaskType.CLASSIFY, TaskType.FAST}
+
+
+def effort_for_task(task_type: Optional[TaskType], high_effort: str = "high") -> str:
+    """Reasoning effort ('low'|'medium'|'high') for a task. `high_effort` lets a
+    single setting dial the top tier down (e.g. to 'medium') without code changes.
+    Ignored by non-reasoning models; only reasoning models (gpt-oss) honor it."""
+    if task_type in _HIGH_EFFORT_TASKS:
+        return high_effort
+    if task_type in _LOW_EFFORT_TASKS:
+        return "low"
+    return "medium"

@@ -14,6 +14,22 @@ from app.loaders.excel_loader import ExcelLoader, CSVLoader
 from app.loaders.txt_loader import TxtLoader
 from app.loaders.image_loader import ImageLoader
 from app.core.exceptions import UnsupportedFileTypeError
+from app.config.settings import get_settings
+from loguru import logger
+
+
+def _pdf_loader() -> BaseLoader:
+    """Pick the PDF loader from settings. 'auto' uses LlamaParse when a key is set,
+    else PyMuPDF. LlamaParse falls back to PyMuPDF per-file, so this choice is safe."""
+    s = get_settings()
+    mode = (s.pdf_parser or "auto").lower()
+    use_llama = mode == "llamaparse" or (mode == "auto" and bool(s.llama_parse_api_key))
+    if use_llama:
+        from app.loaders.llamaparse_loader import LlamaParseLoader
+        logger.info("📄 PDF parser: LlamaParse (layout/table-aware, PyMuPDF fallback)")
+        return LlamaParseLoader()
+    logger.info("📄 PDF parser: PyMuPDF")
+    return PDFLoader()
 
 
 class LoaderFactory:
@@ -23,7 +39,6 @@ class LoaderFactory:
     """
 
     _loaders: list[BaseLoader] = [
-        PDFLoader(),
         DocxLoader(),
         ExcelLoader(),
         CSVLoader(),
@@ -38,6 +53,10 @@ class LoaderFactory:
         """Build MIME → loader mapping (lazy, once)."""
         if cls._mime_map:
             return
+        # PDF loader is chosen from settings (LlamaParse vs PyMuPDF).
+        pdf = _pdf_loader()
+        for mime in pdf.supported_mime_types:
+            cls._mime_map[mime] = pdf
         for loader in cls._loaders:
             for mime in loader.supported_mime_types:
                 cls._mime_map[mime] = loader

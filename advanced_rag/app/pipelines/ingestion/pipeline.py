@@ -9,6 +9,7 @@ Designed for large documents (500+ pages):
 - Live batch progress is written to SQLite after every batch
 """
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -198,6 +199,10 @@ class IngestionPipeline:
             )
 
         # ── Step 8: Generate hierarchical summaries (async, best-effort) ────
+        # Guarded by asyncio.wait_for — LLM calls can stall indefinitely
+        # (rate limits, Bedrock cold starts, network hangs). Since embedding
+        # is complete at this point, we must not let enrichment steps block
+        # the document from reaching "indexed" status.
         try:
             from app.agents.strategies.hierarchical_summary import HierarchicalSummarizer
             summarizer = HierarchicalSummarizer()
@@ -208,16 +213,21 @@ class IngestionPipeline:
                 for c in chunks
             ]
 
-            summary_data = await summarizer.summarize_document(
-                document_id=document_id,
-                document_name=filename,
-                chunks=chunk_dicts,
-                total_pages=pages_stored,
+            summary_data = await asyncio.wait_for(
+                summarizer.summarize_document(
+                    document_id=document_id,
+                    document_name=filename,
+                    chunks=chunk_dicts,
+                    total_pages=pages_stored,
+                ),
+                timeout=120,  # 2 minutes max for all section summaries
             )
             logger.info(
                 f"📊 Hierarchical summaries generated: "
                 f"{summary_data.total_sections} sections"
             )
+        except asyncio.TimeoutError:
+            logger.warning("Hierarchical summarization timed out after 120s (non-fatal)")
         except Exception as e:
             logger.warning(f"Hierarchical summarization failed (non-fatal): {e}")
 
@@ -231,15 +241,20 @@ class IngestionPipeline:
                 for c in chunks
             ]
 
-            kg = await kg_extractor.extract_from_document(
-                document_id=document_id,
-                document_name=filename,
-                chunks=chunk_dicts,
+            kg = await asyncio.wait_for(
+                kg_extractor.extract_from_document(
+                    document_id=document_id,
+                    document_name=filename,
+                    chunks=chunk_dicts,
+                ),
+                timeout=120,  # 2 minutes max for KG extraction
             )
             logger.info(
                 f"🕸️ Knowledge graph: {len(kg.entities)} entities, "
                 f"{len(kg.relationships)} relationships"
             )
+        except asyncio.TimeoutError:
+            logger.warning("Knowledge graph extraction timed out after 120s (non-fatal)")
         except Exception as e:
             logger.warning(f"Knowledge graph extraction failed (non-fatal): {e}")
 

@@ -779,12 +779,23 @@ async def delete_document(
         raise DocumentNotFoundError(document_id)
 
     # Remove from Qdrant + PageIndex
+    qdrant_deleted = 0
     try:
         from app.pipelines.ingestion.pipeline import IngestionPipeline
         pipeline = IngestionPipeline()
-        await pipeline.delete_document(document_id)
+        delete_result = await pipeline.delete_document(document_id)
+        qdrant_deleted = delete_result.get("deleted_vectors", 0)
+        logger.info(f"🗑️  Qdrant: deleted {qdrant_deleted} vectors for [{document_id[:8]}]")
     except Exception as e:
-        logger.warning(f"Partial vector cleanup for {document_id}: {e}")
+        logger.error(f"Pipeline delete failed for {document_id}: {e}", exc_info=True)
+        # ── Fallback: try direct Qdrant delete ────────────────────────────
+        try:
+            from app.vectorstore.qdrant_manager import QdrantManager
+            qdrant_mgr = QdrantManager()
+            qdrant_deleted = await qdrant_mgr.delete_by_document(document_id)
+            logger.info(f"🗑️  Qdrant fallback: deleted {qdrant_deleted} vectors for [{document_id[:8]}]")
+        except Exception as e2:
+            logger.error(f"Qdrant fallback delete also failed for {document_id}: {e2}", exc_info=True)
 
     # Invalidate cache entries
     try:
@@ -810,7 +821,7 @@ async def delete_document(
         import shutil
         shutil.rmtree(upload_path, ignore_errors=True)
 
-    logger.info(f"🗑️  Deleted: {doc.name} [{document_id[:8]}]")
+    logger.info(f"🗑️  Deleted: {doc.name} [{document_id[:8]}] ({qdrant_deleted} vectors removed)")
 
     return DocumentDeleteResponse(document_id=document_id)
 

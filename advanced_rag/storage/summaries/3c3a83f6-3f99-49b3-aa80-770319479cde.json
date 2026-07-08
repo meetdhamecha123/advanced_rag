@@ -1,0 +1,92 @@
+{
+  "document_id": "3c3a83f6-3f99-49b3-aa80-770319479cde",
+  "document_name": "DataFlow_Agents_v4.pdf",
+  "executive_summary": "**EXECUTIVE SUMMARY:**  \nDataFlow Studio\u202fv4 marks a fundamental shift from the legacy \u201cquestion\u202f\u2192\u202fSQL\u202f\u2192\u202fresult\u201d workflow to a full\u2011featured AI\u2011agent architecture that lets users manage every aspect of a relational database using plain English. The platform introduces an Orchestrator Agent that classifies user intent, selects the appropriate domain\u2011specific agent, and can chain multiple agents to execute complex, multi\u2011step workflows while enforcing safety boundaries. Seven purpose\u2011built agents\u2014Query, Schema, Performance, Security, Ops, Migration, and Monitor\u2014cover the entire DML/DCL/DDL/TCL spectrum, from ad\u2011hoc queries and schema evolution to backups, cross\u2011database migrations, and real\u2011time health monitoring.\n\nSafety is a core design principle: any destructive operation (e.g.,\u202fDROP\u202fTABLE, DELETE, GRANT\u202fALL, RESTORE, ALTER\u202fTABLE in production) triggers explicit confirmation prompts and clear impact messages, preventing accidental data loss. The natural\u2011language interface abstracts awa",
+  "total_sections": 10,
+  "total_chunks": 77,
+  "total_pages": 16,
+  "key_entities": [],
+  "key_topics": [],
+  "sections": [
+    {
+      "section_index": 0,
+      "start_chunk": 0,
+      "end_chunk": 7,
+      "page_range": "pages 1-2",
+      "summary": "DataFlow Studio\u202fv4 replaces the v3 fixed \u201cquestion\u202f\u2192\u202fSQL\u202f\u2192\u202fresult\u201d pipeline with an AI\u2011agent architecture that lets users perform any database operation\u2014SELECT/INSERT/UPDATE/DELETE, schema creation/alteration, index management, user/permission control, backups, migrations, health monitoring, and orchestrated multi\u2011step workflows\u2014using plain English. The system comprises seven domain\u2011specific agents (Query, Schema, Performance, Security, Ops, Migration, Monitor) plus an Orchestrator that receives every request, routes it to the appropriate agent, and can chain agents for complex tasks while enforcing safety boundaries. This agent\u2011based design turns DataFlow Studio from a simple query tool into a full\u2011featured database co\u2011pilot.",
+      "key_topics": []
+    },
+    {
+      "section_index": 1,
+      "start_chunk": 8,
+      "end_chunk": 15,
+      "page_range": "pages 2-4",
+      "summary": "The platform provides three purpose\u2011built agents\u2014Ops (backup, restore, export/import, scheduling), Migration (schema versioning, data transfer, script generation) and Monitor (real\u2011time health, growth, alerts)\u2014each with a defined toolset and trigger phrases. An Orchestrator Agent sits in front of all user requests, classifies intent using a keyword\u2011based INTENT_MAP, assembles ordered multi\u2011step plans that may invoke multiple agents, and enforces safety guards such as confirmation prompts for any destructive operation.",
+      "key_topics": []
+    },
+    {
+      "section_index": 2,
+      "start_chunk": 16,
+      "end_chunk": 23,
+      "page_range": "pages 4-6",
+      "summary": "The system enforces safety guards for all destructive database actions\u2014DROP\u202fTABLE, DELETE, GRANT\u202fALL\u202fPRIVILEGES, RESTORE, ALTER\u202fTABLE (production), and DROP\u202fUSER\u2014by requiring explicit user confirmation and displaying clear impact messages. DataFlow Studio\u202fv4 provides a natural\u2011language interface that covers every category of database operation, removing the need for users to know DDL/DCL/TCL syntax. Its Schema Agent translates plain\u2011English requests into specific DDL actions (create, alter, add index, drop, show, diff) and automatically generates the corresponding SQL statements.",
+      "key_topics": []
+    },
+    {
+      "section_index": 3,
+      "start_chunk": 24,
+      "end_chunk": 31,
+      "page_range": "pages 6-7",
+      "summary": "The Query Agent converts plain\u2011English DML requests into concrete SQL for selecting, inserting, updating, and deleting rows, and it also handles TCL by wrapping multiple statements in a transaction and supporting savepoints for rollback. The Security Agent processes DCL commands, creating users and granting specific privileges such as read\u2011only or write access. A separate Performance Agent is introduced to address query optimization and tuning concerns.",
+      "key_topics": []
+    },
+    {
+      "section_index": 4,
+      "start_chunk": 32,
+      "end_chunk": 39,
+      "page_range": "pages 7-8",
+      "summary": "The section defines a set of natural\u2011language\u2011driven agents that translate plain\u2011English requests into concrete database operations: performance agents run EXPLAIN\u202fANALYZE, parse plans and suggest indexes; the Ops agent executes backups/restores via pg_dump or mysqldump; the Migration agent moves data between MySQL and PostgreSQL (using DuckDB for transformation) and generates versioned migration scripts; and the Monitor agent performs health checks, reports replication lag, disk usage, and ranks tables by growth. Each request\u2011action pair is explicitly mapped to the underlying command and the resulting output (e.g., index recommendations, migration files, health dashboards).",
+      "key_topics": []
+    },
+    {
+      "section_index": 5,
+      "start_chunk": 40,
+      "end_chunk": 47,
+      "page_range": "pages 8-10",
+      "summary": "The Model Context Protocol (MCP) makes each DataFlow\u202fStudio agent a pluggable MCP server that registers its tools with a standard schema, allowing any MCP\u2011compatible client (e.g., Claude Desktop, Cursor) to invoke database actions such as query execution, schema changes, performance tuning, security management, and monitoring. New connectors (MongoDB, Snowflake, BigQuery, etc.) can be added as separate MCP servers without touching core code, and agents can be composed with other MCP services (e.g., sending backup notifications to Slack). The section shows a Python example of an MCP server exposing schema\u2011related tools (create_table, alter_table, diff_schema) and lists the seven agents, their exposed toolsets, and listening ports (8801\u20118807).",
+      "key_topics": []
+    },
+    {
+      "section_index": 6,
+      "start_chunk": 48,
+      "end_chunk": 55,
+      "page_range": "pages 10-12",
+      "summary": "MCP operates as lightweight stdio servers that communicate with the Django app via subprocess stdin/stdout, eliminating extra ports and firewall configuration for desktop deployments. The retrieval engine retains its three\u2011layer stack\u2014CAG cache (SQLite), in\u2011memory PageIndex, and ChromaDB Hybrid RAG\u2014with an LLM fallback, now serving all agents (Schema, Query, Performance) with latencies ranging from <10\u202fms to 2\u202fs, and automatically invalidates and rebuilds PageIndex and ChromaDB embeddings whenever the schema changes. The Smart Session Memory system is expanded to provide agent\u2011specific context windows, giving each agent the appropriate amount of historical context.",
+      "key_topics": []
+    },
+    {
+      "section_index": 7,
+      "start_chunk": 56,
+      "end_chunk": 63,
+      "page_range": "pages 12-13",
+      "summary": "The system defines five context\u2011window strategies\u2014zero context, last\u202f2\u20113 messages, rolling summary, full workflow context, and tool\u2011call history\u2014each with specific token costs (0\u2013800) and usage scenarios (e.g., zero context for 70\u202f% of standalone query requests, full context for migration/schema multi\u2011step workflows). The `get_context_for_agent` function selects the appropriate strategy based on the agent type, session history length, and whether an active workflow is in progress. The overall architecture routes user intent from an Orchestrator to specialized agents (query, schema, perf, secu, ops, migr, monitor) via a three\u2011layer retrieval engine (CAG SQLite cache\u202f<\u202f100\u202fms, in\u2011memory PageIndex\u202f<\u202f10\u202fms, hybrid RAG with ChromaDB\u202f50\u2011200\u202fms) and a Context Window Manager that applies the chosen context strategy per request.",
+      "key_topics": []
+    },
+    {
+      "section_index": 8,
+      "start_chunk": 64,
+      "end_chunk": 71,
+      "page_range": "pages 13-15",
+      "summary": "Pages\u202f13\u201115 detail an LLM orchestration pipeline (Groq\u202f\u2192\u202fGemini\u202f\u2192\u202fOpenAI\u202f\u2192\u202fClaude fallback) that reduces token usage to roughly\u202f800\u20111,300 per call versus\u202f7,300 na\u00efvely, and an execution layer with safety gates that require confirmation for destructive DDL/DCL operations, cache DML results with auto\u2011visualization, and show progress for backup/restore tasks. The RAM budget for the agent system totals about\u202f200\u2011280\u202fMB in steady state (e.g., ~80\u202fMB Django runtime, ~5\u202fMB orchestrator, ~20\u201130\u202fMB specialized agents, ~50\u202fMB LRU cache) with a temporary peak of ~450\u202fMB during large migrations. Development is organized into four phases over ten months: Phase\u202f1 builds the core orchestrator and query/schema agents (Months\u202f1\u20113); Phase\u202f2 adds security, operations, and smart session memory (Months\u202f4\u20115); Phase\u202f3 implements performance, migration, monitoring, and a hybrid RAG layer (Months\u202f6\u20117); Phase\u202f4 finalizes charts, dashboards, export features, and polishing (Months\u202f8\u201110).",
+      "key_topics": []
+    },
+    {
+      "section_index": 9,
+      "start_chunk": 72,
+      "end_chunk": 79,
+      "page_range": "pages 15-16",
+      "summary": "The platform offers an AI\u2011driven auto\u2011visualization engine (14 ECharts chart types), a GridStack drag\u2011and\u2011drop dashboard builder with global date picker and auto\u2011refresh, full export to CSV/Excel/JSON/PDF (including scheduled reports), offline Whisper.cpp voice input, and local cross\u2011database joins via DuckDB that keep data on\u2011device. Performance targets are sub\u2011100\u202fms cache hits, <10\u202fms page\u2011index lookups, ~420\u202fms average LLM calls, 200\u2011280\u202fMB steady\u2011state RAM (\u2248450\u202fMB peak), <10\u202fs first launch, and a modular architecture of seven specialized agents plus an orchestrator. The system (DataFlow Studio\u202fv4) is built on Django, DuckDB, ChromaDB, MCP, Groq/Gemini, ECharts, and packaged with PyInstaller.",
+      "key_topics": []
+    }
+  ]
+}

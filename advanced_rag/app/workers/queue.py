@@ -1,19 +1,51 @@
 """
 Ingestion enqueue helper.
 
-When REDIS_URL is configured and arq is installed, document ingestion is handed
-to a durable ARQ queue (survives API restarts, retried on failure). Otherwise
-enqueue_ingestion() returns False and the caller falls back to running ingestion
-inline as a background task (the original behaviour).
+When REDIS_URL is configured, arq is installed, **and an ARQ worker is actually
+running**, document ingestion is handed to a durable ARQ queue (survives API
+restarts, retried on failure). Otherwise enqueue_ingestion() returns False and
+the caller falls back to running ingestion inline as a background task.
+
+BUG FIX (2026-07-05): Previously, having REDIS_URL set was enough for the
+enqueue to succeed — even when no ARQ worker was consuming jobs. This caused
+documents to get stuck in "pending" forever in local dev (uvicorn only, no
+separate worker process). Now we check for a live worker heartbeat before
+enqueuing.
 """
 
 from loguru import logger
 
 
+async def _arq_worker_alive(pool) -> bool:
+    """Check whether at least one ARQ worker is alive by looking for heartbeat keys.
+
+    ARQ workers write a health-check key ``arq:worker:<name>`` with a short TTL.
+    If none exist, no worker is consuming jobs and we should not enqueue.
+    """
+    try:
+        redis = pool._redis if hasattr(pool, "_redis") else pool.redis
+        # arq stores worker health-check keys as "arq:health-check:<worker_name>"
+        keys = await redis.keys("arq:health-check:*")
+        if keys:
+            return True
+        # Fallback: older arq versions use "arq:worker:*"
+        keys = await redis.keys("arq:worker:*")
+        return bool(keys)
+    except Exception:
+        return False
+
+
 async def enqueue_ingestion(
     document_id: str, file_path: str, mime_type: str, filename: str
 ) -> bool:
-    """Enqueue an ingestion job. Returns True if queued, False to run inline."""
+    """Enqueue an ingestion job. Returns True if queued, False to run inline.
+
+    Returns False (→ inline fallback) when:
+      - REDIS_URL is not configured
+      - arq is not installed
+      - Redis is unreachable
+      - No ARQ worker is running (the key fix for local dev)
+    """
     from app.config.settings import get_settings
 
     url = getattr(get_settings(), "redis_url", None)
@@ -25,6 +57,14 @@ async def enqueue_ingestion(
 
         pool = await create_pool(RedisSettings.from_dsn(url))
         try:
+            # ── Guard: only enqueue if a worker is alive ──────────────────
+            if not await _arq_worker_alive(pool):
+                logger.info(
+                    "No ARQ worker detected (no heartbeat in Redis); "
+                    "falling back to inline ingestion"
+                )
+                return False
+
             await pool.enqueue_job(
                 "ingest_document_task", document_id, file_path, mime_type, filename
             )

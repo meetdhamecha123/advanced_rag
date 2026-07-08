@@ -156,6 +156,8 @@ class DBAgentState:
     error: Optional[str] = None
     retry_count: int = 0
     max_retries: int = 2
+    empty_retries: int = 0          # times we re-tried a query that returned 0 rows
+    max_empty_retries: int = 1      # a 0-row result is usually a value/format mismatch
     execution_time_ms: float = 0.0
     # New intent-aware fields
     intent: Optional[IntentResult] = None
@@ -742,6 +744,26 @@ async def answer_general(state: DBAgentState) -> DBAgentState:
     return state
 
 
+async def _glossary_block(state: DBAgentState) -> str:
+    """Semantic layer: business terms → authoritative definitions/metrics/joins/synonyms
+    for the selected connections. Injecting this makes 'revenue', 'top customers', 'USA'
+    etc. compile to the SAME correct SQL every time instead of the model guessing."""
+    from app.database_comm.metadata_store import get_glossary
+    terms: dict = {}
+    for cid in (state.connection_ids or []):
+        try:
+            terms.update(await get_glossary(cid) or {})
+        except Exception as e:
+            logger.debug(f"glossary load failed for {cid}: {e}")
+    if not terms:
+        return ""
+    lines = ["\nBUSINESS GLOSSARY (AUTHORITATIVE — when the question uses any of these terms, "
+             "use the exact definition/metric/join/value below; do NOT re-derive it):"]
+    for term, definition in terms.items():
+        lines.append(f"  • {term}: {definition}")
+    return "\n".join(lines) + "\n"
+
+
 async def generate_sql(state: DBAgentState) -> DBAgentState:
     """Use LLM to generate SQL from natural language question + schema context."""
     state.add_step("query_generator", "Generating SQL from your question...", "🤖")
@@ -766,6 +788,8 @@ async def generate_sql(state: DBAgentState) -> DBAgentState:
 
     mem = _memory_context(state)
     mem_block = f"\n{mem}\n" if mem else ""
+
+    glossary_block = await _glossary_block(state)
 
     fed_block = ""
     if state.is_federated:
@@ -830,7 +854,7 @@ Generate a SELECT query to answer the user's question.
 
 DATABASE SCHEMA:
 {schema_text}
-{fed_block}{mem_block}{steps_block}
+{fed_block}{glossary_block}{mem_block}{steps_block}
 OPERATION TYPE: {intent.operation if intent else 'SELECT'}
 {intent_instruction}
 
@@ -1148,10 +1172,32 @@ def _summarize_results(results: Optional[dict], max_rows: int = 5) -> str:
     return out
 
 
+def _is_empty_result(results: Optional[dict]) -> bool:
+    """True if the query ran fine but returned zero rows."""
+    if not isinstance(results, dict):
+        return False
+    rows = results.get("rows")
+    return (results.get("row_count") == 0) or (isinstance(rows, list) and len(rows) == 0)
+
+
+# Hint fed back to SQL generation when a filtered query returns 0 rows — the usual
+# cause is the filter value not matching how the data is actually stored.
+_EMPTY_RESULT_HINT = (
+    "The previous query executed successfully but returned 0 ROWS. This almost always means a "
+    "filter VALUE does not match how the data is stored — e.g. 'USA' vs 'United States', different "
+    "case or spacing, an abbreviation, or the wrong column. Do NOT repeat the same filter. Instead "
+    "match case-insensitively and loosely: use LOWER(col) LIKE LOWER('%value%') (or the DB's "
+    "equivalent), try common alternative spellings/synonyms, or widen the condition. If you are "
+    "unsure of the stored value, prefer a LIKE match over strict equality."
+)
+
+
 async def _read_step(state: DBAgentState, conn_manager: ConnectionManager) -> bool:
     """Run ONE read step (generate → validate → execute) with retries.
 
     Mutates state; returns True on success, False on unrecoverable error.
+    Self-corrects on: (1) invalid SQL, (2) DB execution errors — by feeding the real
+    error back — and (3) empty results from a likely value/format mismatch.
     Does not yield — callers stream by slicing state.thinking_steps.
     """
     for attempt in range(state.max_retries + 1):
@@ -1174,6 +1220,17 @@ async def _read_step(state: DBAgentState, conn_manager: ConnectionManager) -> bo
                 state.add_step("agent", f"Retrying after execution error (attempt {attempt + 2})...", "🔄")
                 continue
             return False
+        # Empty-result self-correction: a FILTERED query that returns nothing is usually
+        # a value mismatch — re-examine the values and retry once (never loops forever;
+        # if it's still empty afterward we accept it and report "no matching data").
+        if (_is_empty_result(state.results)
+                and "where" in (state.generated_sql or "").lower()
+                and state.empty_retries < state.max_empty_retries
+                and attempt < state.max_retries):
+            state.empty_retries += 1
+            state.validation_error = _EMPTY_RESULT_HINT
+            state.add_step("agent", "0 rows — re-checking the filter values and retrying", "🔎")
+            continue
         return True
     return False
 

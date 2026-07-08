@@ -1,0 +1,1099 @@
+{
+  "document_id": "977b7445-ebea-41f2-94ce-3d59f91e5543",
+  "document_name": "IMPLEMENTATION.md",
+  "total_chunks_processed": 38,
+  "entities": {
+    "Advanced RAG System": {
+      "name": "Advanced RAG System",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        0
+      ]
+    },
+    "Qdrant": {
+      "name": "Qdrant",
+      "entity_type": "ORG",
+      "mentions": 9,
+      "chunk_indices": [
+        0,
+        3,
+        6,
+        9,
+        12,
+        21,
+        24,
+        30,
+        33
+      ]
+    },
+    "FastAPI": {
+      "name": "FastAPI",
+      "entity_type": "CONCEPT",
+      "mentions": 3,
+      "chunk_indices": [
+        0,
+        15,
+        18
+      ]
+    },
+    "Gemini": {
+      "name": "Gemini",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        0,
+        9
+      ]
+    },
+    "Python >=3.11": {
+      "name": "Python >=3.11",
+      "entity_type": "METRIC",
+      "mentions": 1,
+      "chunk_indices": [
+        0
+      ]
+    },
+    "API Layer": {
+      "name": "API Layer",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        0
+      ]
+    },
+    "Service Layer": {
+      "name": "Service Layer",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        0
+      ]
+    },
+    "Pipeline Layer": {
+      "name": "Pipeline Layer",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        0
+      ]
+    },
+    "SVC": {
+      "name": "SVC",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "PIPE": {
+      "name": "PIPE",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "STORE": {
+      "name": "STORE",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "LLM_LAYER": {
+      "name": "LLM_LAYER",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "PageIndex": {
+      "name": "PageIndex",
+      "entity_type": "CONCEPT",
+      "mentions": 3,
+      "chunk_indices": [
+        3,
+        24,
+        30
+      ]
+    },
+    "Gemini Client": {
+      "name": "Gemini Client",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "Prompt Manager": {
+      "name": "Prompt Manager",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        3
+      ]
+    },
+    "app/config/": {
+      "name": "app/config/",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        6
+      ]
+    },
+    "settings.py": {
+      "name": "settings.py",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        6,
+        18
+      ]
+    },
+    "logging_config.py": {
+      "name": "logging_config.py",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        6,
+        18
+      ]
+    },
+    "app/api/v1/": {
+      "name": "app/api/v1/",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        6
+      ]
+    },
+    "endpoints/health.py": {
+      "name": "endpoints/health.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        6
+      ]
+    },
+    "app/core/": {
+      "name": "app/core/",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        6
+      ]
+    },
+    "exceptions.py": {
+      "name": "exceptions.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        6
+      ]
+    },
+    "FastEmbed": {
+      "name": "FastEmbed",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        9,
+        33
+      ]
+    },
+    "BM25": {
+      "name": "BM25",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        9
+      ]
+    },
+    "loader_factory.py": {
+      "name": "loader_factory.py",
+      "entity_type": "CONCEPT",
+      "mentions": 3,
+      "chunk_indices": [
+        9,
+        12,
+        21
+      ]
+    },
+    "python-magic": {
+      "name": "python-magic",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        9,
+        30
+      ]
+    },
+    "DiskCache": {
+      "name": "DiskCache",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        9,
+        33
+      ]
+    },
+    "Redis": {
+      "name": "Redis",
+      "entity_type": "ORG",
+      "mentions": 2,
+      "chunk_indices": [
+        9,
+        33
+      ]
+    },
+    "document_service.py": {
+      "name": "document_service.py",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        12,
+        27
+      ]
+    },
+    "query_service.py": {
+      "name": "query_service.py",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        12,
+        27
+      ]
+    },
+    "SQLite": {
+      "name": "SQLite",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        12,
+        18
+      ]
+    },
+    "CAG cache": {
+      "name": "CAG cache",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        12
+      ]
+    },
+    "Ingestion Flow": {
+      "name": "Ingestion Flow",
+      "entity_type": "EVENT",
+      "mentions": 1,
+      "chunk_indices": [
+        12
+      ]
+    },
+    "Query Flow": {
+      "name": "Query Flow",
+      "entity_type": "EVENT",
+      "mentions": 1,
+      "chunk_indices": [
+        12
+      ]
+    },
+    "POST /v1/query": {
+      "name": "POST /v1/query",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "semantic_cache.py": {
+      "name": "semantic_cache.py",
+      "entity_type": "CONCEPT",
+      "mentions": 2,
+      "chunk_indices": [
+        15,
+        27
+      ]
+    },
+    "query_decomposer.py": {
+      "name": "query_decomposer.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "chain_of_thought.py": {
+      "name": "chain_of_thought.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "answer_aggregator.py": {
+      "name": "answer_aggregator.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "StreamingResponse": {
+      "name": "StreamingResponse",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "Phase 1": {
+      "name": "Phase 1",
+      "entity_type": "EVENT",
+      "mentions": 1,
+      "chunk_indices": [
+        15
+      ]
+    },
+    "Pydantic BaseSettings": {
+      "name": "Pydantic BaseSettings",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        18
+      ]
+    },
+    "Loguru": {
+      "name": "Loguru",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        18
+      ]
+    },
+    "Document Loaders": {
+      "name": "Document Loaders",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        18
+      ]
+    },
+    "/health endpoint": {
+      "name": "/health endpoint",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        18
+      ]
+    },
+    "base_loader.py": {
+      "name": "base_loader.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "SQLite metadata store": {
+      "name": "SQLite metadata store",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "document endpoints": {
+      "name": "document endpoints",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "Phase 3: Ingestion Pipeline & Vector Store": {
+      "name": "Phase 3: Ingestion Pipeline & Vector Store",
+      "entity_type": "EVENT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "embedder.py": {
+      "name": "embedder.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "chunker.py": {
+      "name": "chunker.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        21
+      ]
+    },
+    "ingestion/pipeline.py orchestrator": {
+      "name": "ingestion/pipeline.py orchestrator",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "document upload endpoint": {
+      "name": "document upload endpoint",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "retrieval/pipeline.py": {
+      "name": "retrieval/pipeline.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "hybrid_retriever.py": {
+      "name": "hybrid_retriever.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "reranker.py": {
+      "name": "reranker.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "LLM": {
+      "name": "LLM",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        24
+      ]
+    },
+    "gemini_client.py": {
+      "name": "gemini_client.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        27
+      ]
+    },
+    "DuckDB integration": {
+      "name": "DuckDB integration",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        27
+      ]
+    },
+    "Phase 6: CAG Cache & Full Integration": {
+      "name": "Phase 6: CAG Cache & Full Integration",
+      "entity_type": "EVENT",
+      "mentions": 1,
+      "chunk_indices": [
+        27
+      ]
+    },
+    "generation/pipeline.py": {
+      "name": "generation/pipeline.py",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        27
+      ]
+    },
+    "FAISS": {
+      "name": "FAISS",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        30
+      ]
+    },
+    "MIME detection": {
+      "name": "MIME detection",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        30
+      ]
+    },
+    "Reasoning-First RAG": {
+      "name": "Reasoning-First RAG",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        30
+      ]
+    },
+    "Cache-Augmented Generation (CAG)": {
+      "name": "Cache-Augmented Generation (CAG)",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        30
+      ]
+    },
+    "RAG system": {
+      "name": "RAG system",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        30
+      ]
+    },
+    "sentence-transformers": {
+      "name": "sentence-transformers",
+      "entity_type": "ORG",
+      "mentions": 1,
+      "chunk_indices": [
+        33
+      ]
+    },
+    "Async Everything": {
+      "name": "Async Everything",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        33
+      ]
+    },
+    "Semantic Cache": {
+      "name": "Semantic Cache",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        33
+      ]
+    },
+    "90%+ elimination": {
+      "name": "90%+ elimination",
+      "entity_type": "METRIC",
+      "mentions": 1,
+      "chunk_indices": [
+        33
+      ]
+    },
+    "v1.1": {
+      "name": "v1.1",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "v1.5": {
+      "name": "v1.5",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "v2.0": {
+      "name": "v2.0",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "Multi-user support": {
+      "name": "Multi-user support",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "LangGraph-based agentic workflows": {
+      "name": "LangGraph-based agentic workflows",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "Redis cache backend": {
+      "name": "Redis cache backend",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "GraphRAG knowledge graph layer": {
+      "name": "GraphRAG knowledge graph layer",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    },
+    "Kubernetes deployment": {
+      "name": "Kubernetes deployment",
+      "entity_type": "CONCEPT",
+      "mentions": 1,
+      "chunk_indices": [
+        36
+      ]
+    }
+  },
+  "relationships": [
+    {
+      "source": "API Layer",
+      "target": "Advanced RAG System",
+      "relation_type": "PART_OF",
+      "description": "API Layer (FastAPI) is a component of the Advanced RAG System.",
+      "chunk_index": 0
+    },
+    {
+      "source": "Service Layer",
+      "target": "Advanced RAG System",
+      "relation_type": "PART_OF",
+      "description": "Service Layer contains core services for the Advanced RAG System.",
+      "chunk_index": 0
+    },
+    {
+      "source": "Pipeline Layer",
+      "target": "Advanced RAG System",
+      "relation_type": "PART_OF",
+      "description": "Pipeline Layer orchestrates ingestion, retrieval, and generation pipelines within the Advanced RAG System.",
+      "chunk_index": 0
+    },
+    {
+      "source": "FastAPI",
+      "target": "API Layer",
+      "relation_type": "PART_OF",
+      "description": "FastAPI framework powers the API Layer.",
+      "chunk_index": 0
+    },
+    {
+      "source": "Qdrant",
+      "target": "Advanced RAG System",
+      "relation_type": "PART_OF",
+      "description": "Qdrant vector database is used as the vector store in the Advanced RAG System.",
+      "chunk_index": 0
+    },
+    {
+      "source": "SVC",
+      "target": "PIPE",
+      "relation_type": "MANAGES",
+      "description": "Service component orchestrates the pipeline",
+      "chunk_index": 3
+    },
+    {
+      "source": "PIPE",
+      "target": "STORE",
+      "relation_type": "CONTAINS",
+      "description": "Pipeline includes the storage layer",
+      "chunk_index": 3
+    },
+    {
+      "source": "PIPE",
+      "target": "LLM_LAYER",
+      "relation_type": "CONTAINS",
+      "description": "Pipeline includes the LLM layer",
+      "chunk_index": 3
+    },
+    {
+      "source": "Qdrant",
+      "target": "STORE",
+      "relation_type": "PART_OF",
+      "description": "Qdrant vector store is part of the storage layer",
+      "chunk_index": 3
+    },
+    {
+      "source": "Gemini Client",
+      "target": "LLM_LAYER",
+      "relation_type": "PART_OF",
+      "description": "Gemini Client is a component of the LLM layer",
+      "chunk_index": 3
+    },
+    {
+      "source": "settings.py",
+      "target": "app/config/",
+      "relation_type": "PART_OF",
+      "description": "loads configuration via Pydantic BaseSettings",
+      "chunk_index": 6
+    },
+    {
+      "source": "logging_config.py",
+      "target": "app/config/",
+      "relation_type": "PART_OF",
+      "description": "sets up Loguru structured JSON logging with request ID correlation",
+      "chunk_index": 6
+    },
+    {
+      "source": "endpoints/health.py",
+      "target": "app/api/v1/",
+      "relation_type": "PART_OF",
+      "description": "provides liveness and readiness probes checking Qdrant and Gemini",
+      "chunk_index": 6
+    },
+    {
+      "source": "exceptions.py",
+      "target": "app/core/",
+      "relation_type": "PART_OF",
+      "description": "defines custom exception hierarchy (DocumentNotFound, EmbeddingError, LLMError)",
+      "chunk_index": 6
+    },
+    {
+      "source": "endpoints/health.py",
+      "target": "Qdrant",
+      "relation_type": "RELATED_TO",
+      "description": "health probe checks connectivity to Qdrant",
+      "chunk_index": 6
+    },
+    {
+      "source": "loader_factory.py",
+      "target": "python-magic",
+      "relation_type": "RELATED_TO",
+      "description": "loader_factory.py dispatches loaders by MIME type detected via python-magic",
+      "chunk_index": 9
+    },
+    {
+      "source": "Qdrant",
+      "target": "app/vectorstore",
+      "relation_type": "PART_OF",
+      "description": "Qdrant provides a local singleton connection used in the vectorstore component",
+      "chunk_index": 9
+    },
+    {
+      "source": "FastEmbed",
+      "target": "app/vectorstore",
+      "relation_type": "PART_OF",
+      "description": "FastEmbed is the dense embedder used within the vectorstore",
+      "chunk_index": 9
+    },
+    {
+      "source": "BM25",
+      "target": "app/vectorstore",
+      "relation_type": "PART_OF",
+      "description": "BM25 (and SPLADE) serve as the sparse encoder in the vectorstore",
+      "chunk_index": 9
+    },
+    {
+      "source": "DiskCache",
+      "target": "Redis",
+      "relation_type": "RELATED_TO",
+      "description": "DiskCache is the default backend for the cache and can be upgraded to Redis",
+      "chunk_index": 9
+    },
+    {
+      "source": "document_service.py",
+      "target": "Ingestion Flow",
+      "relation_type": "MANAGES",
+      "description": "Orchestrates upload, ingestion, and indexing steps",
+      "chunk_index": 12
+    },
+    {
+      "source": "query_service.py",
+      "target": "Query Flow",
+      "relation_type": "MANAGES",
+      "description": "Handles cache, reasoning, retrieval, generation, and cache storage",
+      "chunk_index": 12
+    },
+    {
+      "source": "Qdrant",
+      "target": "Ingestion Flow",
+      "relation_type": "PART_OF",
+      "description": "Stores dense and sparse vectors from semantic chunk embeddings",
+      "chunk_index": 12
+    },
+    {
+      "source": "SQLite",
+      "target": "Ingestion Flow",
+      "relation_type": "PART_OF",
+      "description": "Stores document metadata such as title, author, pages, timestamps",
+      "chunk_index": 12
+    },
+    {
+      "source": "Ingestion Flow",
+      "target": "CAG cache",
+      "relation_type": "CAUSES",
+      "description": "Invalidates related CAG cache entries after metadata storage",
+      "chunk_index": 12
+    },
+    {
+      "source": "POST /v1/query",
+      "target": "semantic_cache.py",
+      "relation_type": "CAUSES",
+      "description": "API request triggers cache check in semantic_cache.py; if hit, returns immediately.",
+      "chunk_index": 15
+    },
+    {
+      "source": "semantic_cache.py",
+      "target": "query_decomposer.py",
+      "relation_type": "CAUSES",
+      "description": "On cache miss, semantic_cache.py forwards request to query_decomposer.py to break complex query.",
+      "chunk_index": 15
+    },
+    {
+      "source": "query_decomposer.py",
+      "target": "chain_of_thought.py",
+      "relation_type": "CAUSES",
+      "description": "query_decomposer.py passes sub-queries to chain_of_thought.py for reasoning trace generation.",
+      "chunk_index": 15
+    },
+    {
+      "source": "answer_aggregator.py",
+      "target": "StreamingResponse",
+      "relation_type": "PRODUCES",
+      "description": "Aggregated answer is sent back as a StreamingResponse (SSE) or JSON.",
+      "chunk_index": 15
+    },
+    {
+      "source": "Phase 1",
+      "target": "FastAPI",
+      "relation_type": "CONTAINS",
+      "description": "Phase 1 includes building a FastAPI app with config, logging, middleware, and health checks.",
+      "chunk_index": 15
+    },
+    {
+      "source": "settings.py",
+      "target": "Pydantic BaseSettings",
+      "relation_type": "RELATED_TO",
+      "description": "settings.py implements configuration using Pydantic BaseSettings",
+      "chunk_index": 18
+    },
+    {
+      "source": "logging_config.py",
+      "target": "Loguru",
+      "relation_type": "RELATED_TO",
+      "description": "logging_config.py sets up logging with Loguru",
+      "chunk_index": 18
+    },
+    {
+      "source": "/health endpoint",
+      "target": "FastAPI",
+      "relation_type": "PART_OF",
+      "description": "The /health endpoint is added to the FastAPI app for liveness and readiness checks",
+      "chunk_index": 18
+    },
+    {
+      "source": "Document Loaders",
+      "target": "SQLite",
+      "relation_type": "PRODUCES",
+      "description": "Document Loaders load supported formats and store metadata in SQLite",
+      "chunk_index": 18
+    },
+    {
+      "source": "loader_factory.py",
+      "target": "base_loader.py",
+      "relation_type": "RELATED_TO",
+      "description": "loader_factory routes files to specific loader implementations that inherit from base_loader.py",
+      "chunk_index": 21
+    },
+    {
+      "source": "SQLite metadata store",
+      "target": "document endpoints",
+      "relation_type": "MANAGES",
+      "description": "metadata store provides CRUD operations for document endpoints (upload, list, get, delete)",
+      "chunk_index": 21
+    },
+    {
+      "source": "Phase 3: Ingestion Pipeline & Vector Store",
+      "target": "Qdrant",
+      "relation_type": "CONTAINS",
+      "description": "Phase 3 uses Qdrant as the vector store for embeddings",
+      "chunk_index": 21
+    },
+    {
+      "source": "Phase 3: Ingestion Pipeline & Vector Store",
+      "target": "embedder.py",
+      "relation_type": "CONTAINS",
+      "description": "Phase 3 includes embedder.py to generate embeddings for document chunks",
+      "chunk_index": 21
+    },
+    {
+      "source": "Phase 3: Ingestion Pipeline & Vector Store",
+      "target": "chunker.py",
+      "relation_type": "CONTAINS",
+      "description": "Phase 3 includes chunker.py to split documents into chunks before embedding",
+      "chunk_index": 21
+    },
+    {
+      "source": "ingestion/pipeline.py orchestrator",
+      "target": "document upload endpoint",
+      "relation_type": "RELATED_TO",
+      "description": "Wires up the document upload endpoint for ingesting files.",
+      "chunk_index": 24
+    },
+    {
+      "source": "ingestion/pipeline.py orchestrator",
+      "target": "Qdrant",
+      "relation_type": "MANAGES",
+      "description": "Stores embedded vectors in Qdrant vector store.",
+      "chunk_index": 24
+    },
+    {
+      "source": "ingestion/pipeline.py orchestrator",
+      "target": "PageIndex",
+      "relation_type": "MANAGES",
+      "description": "Stores page-level index in PageIndex for retrieval.",
+      "chunk_index": 24
+    },
+    {
+      "source": "retrieval/pipeline.py",
+      "target": "hybrid_retriever.py",
+      "relation_type": "CONTAINS",
+      "description": "Includes hybrid dense+ sparse retriever for parallel retrieval.",
+      "chunk_index": 24
+    },
+    {
+      "source": "retrieval/pipeline.py",
+      "target": "reranker.py",
+      "relation_type": "CONTAINS",
+      "description": "Includes cross-encoder reranker to re-rank retrieved results.",
+      "chunk_index": 24
+    },
+    {
+      "source": "gemini_client.py",
+      "target": "generation/pipeline.py",
+      "relation_type": "PART_OF",
+      "description": "gemini_client.py is integrated into the generation pipeline",
+      "chunk_index": 27
+    },
+    {
+      "source": "semantic_cache.py",
+      "target": "Phase 6: CAG Cache & Full Integration",
+      "relation_type": "PART_OF",
+      "description": "semantic_cache.py is implemented as part of Phase 6",
+      "chunk_index": 27
+    },
+    {
+      "source": "query_service.py",
+      "target": "semantic_cache.py",
+      "relation_type": "CONTAINS",
+      "description": "query_service.py incorporates the semantic cache",
+      "chunk_index": 27
+    },
+    {
+      "source": "document_service.py",
+      "target": "query_service.py",
+      "relation_type": "MANAGES",
+      "description": "document_service.py orchestrates the query service",
+      "chunk_index": 27
+    },
+    {
+      "source": "DuckDB integration",
+      "target": "Phase 6: CAG Cache & Full Integration",
+      "relation_type": "PART_OF",
+      "description": "DuckDB integration is added during Phase 6",
+      "chunk_index": 27
+    },
+    {
+      "source": "Qdrant",
+      "target": "FAISS",
+      "relation_type": "RELATED_TO",
+      "description": "Qdrant is heavier than FAISS but provides metadata filtering and native hybrid search",
+      "chunk_index": 30
+    },
+    {
+      "source": "MIME detection",
+      "target": "python-magic",
+      "relation_type": "RELATED_TO",
+      "description": "MIME detection uses the python-magic library to identify file types",
+      "chunk_index": 30
+    },
+    {
+      "source": "PageIndex",
+      "target": "Qdrant",
+      "relation_type": "RELATED_TO",
+      "description": "PageIndex operates independently of Qdrant, using BM25 scoring on stored pages",
+      "chunk_index": 30
+    },
+    {
+      "source": "Reasoning-First RAG",
+      "target": "RAG system",
+      "relation_type": "PART_OF",
+      "description": "Reasoning-First RAG is a design strategy within the overall RAG system",
+      "chunk_index": 30
+    },
+    {
+      "source": "Cache-Augmented Generation (CAG)",
+      "target": "RAG system",
+      "relation_type": "PART_OF",
+      "description": "Cache-Augmented Generation (CAG) caches answers to avoid repeated LLM queries",
+      "chunk_index": 30
+    },
+    {
+      "source": "DiskCache",
+      "target": "Redis",
+      "relation_type": "PART_OF",
+      "description": "DiskCache uses Redis as its backend, providing zero infrastructure overhead for single-node deployment.",
+      "chunk_index": 33
+    },
+    {
+      "source": "FastEmbed",
+      "target": "Qdrant",
+      "relation_type": "PART_OF",
+      "description": "FastEmbed is Qdrant-native, integrating directly with the Qdrant vector store.",
+      "chunk_index": 33
+    },
+    {
+      "source": "FastEmbed",
+      "target": "sentence-transformers",
+      "relation_type": "RELATED_TO",
+      "description": "FastEmbed serves as the primary embedder, with sentence-transformers as a fallback for cross-encoder reranking.",
+      "chunk_index": 33
+    },
+    {
+      "source": "Semantic Cache",
+      "target": "90%+ elimination",
+      "relation_type": "CAUSES",
+      "description": "Semantic Cache provides sub-millisecond cache hits, eliminating over 90% of repeated LLM calls.",
+      "chunk_index": 33
+    },
+    {
+      "source": "Multi-user support",
+      "target": "v1.1",
+      "relation_type": "PART_OF",
+      "description": "Multi-user support is planned for short-term release v1.1.",
+      "chunk_index": 36
+    },
+    {
+      "source": "LangGraph-based agentic workflows",
+      "target": "v1.5",
+      "relation_type": "PART_OF",
+      "description": "LangGraph-based agentic workflows are planned for medium-term release v1.5.",
+      "chunk_index": 36
+    },
+    {
+      "source": "Redis cache backend",
+      "target": "v1.5",
+      "relation_type": "PART_OF",
+      "description": "Redis cache backend is planned for medium-term release v1.5.",
+      "chunk_index": 36
+    },
+    {
+      "source": "GraphRAG knowledge graph layer",
+      "target": "v2.0",
+      "relation_type": "PART_OF",
+      "description": "GraphRAG knowledge graph layer is planned for long-term release v2.0.",
+      "chunk_index": 36
+    },
+    {
+      "source": "v2.0",
+      "target": "v1.5",
+      "relation_type": "AFTER",
+      "description": "Long-term release v2.0 follows medium-term release v1.5.",
+      "chunk_index": 36
+    }
+  ]
+}

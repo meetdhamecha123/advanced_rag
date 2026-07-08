@@ -1,0 +1,52 @@
+{
+  "document_id": "977b7445-ebea-41f2-94ce-3d59f91e5543",
+  "document_name": "IMPLEMENTATION.md",
+  "executive_summary": "**EXECUTIVE SUMMARY:**  \nThe IMPLEMENTATION.md outlines a comprehensive roadmap for building an advanced Retrieval\u2011Augmented Generation (RAG) platform that combines dense and sparse vector search, a page\u2011level BM25 index, and a semantic cache to deliver low\u2011latency, citation\u2011rich answers. The architecture is organized as a clean, modular pipeline\u2014FastAPI API layer \u2192 service layer \u2192 ingestion, retrieval, and generation pipelines\u2014each governed by centralized Pydantic settings and Loguru JSON logging. Core design principles include four decoupled RAG strategies (Hybrid, PageIndex, Reasoning\u2011First, Cache\u2011Augmented Generation), MIME\u2011type\u2011based document loading, parallel hybrid retrieval via `asyncio.gather`, a cache\u2011first query flow, and Server\u2011Sent Events (SSE) streaming for real\u2011time answer delivery.\n\nThe codebase is split into well\u2011defined packages. `app/core` provides custom exceptions, request\u2011ID middleware, and FastAPI dependencies. `app/pipelines` implements the three\u2011stage processin",
+  "total_sections": 5,
+  "total_chunks": 38,
+  "total_pages": 1,
+  "key_entities": [],
+  "key_topics": [],
+  "sections": [
+    {
+      "section_index": 0,
+      "start_chunk": 0,
+      "end_chunk": 7,
+      "page_range": "pages 1-1",
+      "summary": "The roadmap defines an advanced Retrieval\u2011Augmented Generation system built on a modular pipeline (FastAPI API layer \u2192 service layer \u2192 ingestion, retrieval, and generation pipelines) that integrates Qdrant (dense\u202f+\u202fsparse vectors), PageIndex (BM25), a CAG semantic cache, and Gemini LLM. Core design principles are four decoupled RAG strategies (Hybrid, PageIndex, Reasoning\u2011First, CAG), MIME\u2011type\u2011based document loading, parallel hybrid retrieval via `asyncio.gather`, a cache\u2011first query flow, and SSE streaming for real\u2011time answers. Configuration, logging, and API contracts are centralized in `app/config/` (Pydantic settings, Loguru JSON logs) and `app/api/v1/` (document, query, health, and cache endpoints with strict Pydantic schemas).",
+      "key_topics": []
+    },
+    {
+      "section_index": 1,
+      "start_chunk": 8,
+      "end_chunk": 15,
+      "page_range": "pages 1-1",
+      "summary": "The system is organized into modular packages: `app/core` supplies custom exceptions, request\u2011ID middleware, and FastAPI dependencies; `app/pipelines` defines ingestion (load\u202f\u2192\u202fpreprocess\u202f\u2192\u202fchunk\u202f\u2192\u202fembed\u202f\u2192\u202fstore), retrieval (query expansion\u202f\u2192\u202fhybrid dense\u2011sparse search\u202f\u2192\u202frerank\u202f\u2192\u202fmerge), and generation (reasoning\u202f\u2192\u202fcontext assembly\u202f\u2192\u202fGemini synthesis\u202f\u2192\u202fcitation); supporting modules include format\u2011specific loaders via a MIME\u2011based factory, a Qdrant vector store with dense FastEmbed and sparse BM25/SPLADE encoders, a Qdrant\u2011independent BM25 page index, a semantic cache (cosine similarity lookup with DiskCache backend), an async Gemini LLM wrapper with retry and prompt templating, and a reasoning engine that decomposes queries, runs parallel sub\u2011queries, and aggregates answers. Services orchestrate document upload through a dual\u2011chunking ingestion pipeline that stores semantic chunks in Qdrant and full pages in the page index, and handle queries by checking the cache, decomposing complex queries, performing hybrid retrieval and page\u2011index search, re\u2011ranking with a cross\u2011encoder, and aggregating results, with automatic cache invalidation on document updates. The accompanying flow diagrams illustrate this end\u2011to\u2011end process\u2014from metadata extraction and chunking to embedding, storage, and answer generation.",
+      "key_topics": []
+    },
+    {
+      "section_index": 2,
+      "start_chunk": 16,
+      "end_chunk": 23,
+      "page_range": "pages 1-1",
+      "summary": "The section defines the core backend modules\u2014`answer_aggregator.py` for merging sub\u2011query results, `answer_synthesizer.py` using Gemini\u2011grounded generation, `citation_builder.py` for source attribution, and `semantic_cache.py` for cached lookups\u2014delivered via SSE or JSON. It then outlines a three\u2011phase development roadmap: Phase\u202f1 builds a bootable FastAPI app with Pydantic settings, Loguru logging, middleware, custom exceptions, and health endpoints; Phase\u202f2 adds multi\u2011format document loaders (PDF, DOCX, Excel, text, images) and a SQLite metadata store; Phase\u202f3 implements an ingestion pipeline that preprocesses, chunks, extracts metadata, generates dense (FastEmbed) and sparse (BM25) embeddings, and stores them in Qdrant with a page\u2011level index.",
+      "key_topics": []
+    },
+    {
+      "section_index": 3,
+      "start_chunk": 24,
+      "end_chunk": 31,
+      "page_range": "pages 1-1",
+      "summary": "The document outlines a staged roadmap for building a full Retrieval\u2011Augmented Generation (RAG) system: Phase\u202f4 implements a hybrid dense\u2011sparse retriever, BM25 page\u2011level retriever, query expansion, and cross\u2011encoder reranking; Phase\u202f5 adds a reasoning\u2011first generation pipeline with Gemini LLM, chain\u2011of\u2011thought prompting, citation synthesis, and SSE streaming; Phase\u202f6 introduces a semantic cache, end\u2011to\u2011end query orchestration, DuckDB integration, and production hardening. Key design choices include using Qdrant (for native hybrid search and metadata filtering) instead of FAISS/Chroma, detecting file types via MIME rather than extensions to avoid silent corruption, and maintaining a vectorless PageIndex that leverages BM25 for full\u2011page queries. The deliverables progress from upload\u2011to\u2011store, through parallel retrieval and reranking, to streamed, cited answers, culminating in a complete, operational RAG service.",
+      "key_topics": []
+    },
+    {
+      "section_index": 4,
+      "start_chunk": 32,
+      "end_chunk": 39,
+      "page_range": "pages 1-1",
+      "summary": "The architecture adds Cache\u2011Augmented Generation (CAG) to bypass LLM calls for repeated queries, automatically invalidating cached answers when a document is re\u2011uploaded, and employs a Reasoning\u2011First RAG flow that decomposes complex queries before retrieval. It uses a zero\u2011overhead DiskCache (Redis\u2011compatible) and FastEmbed (a Qdrant\u2011native, quantized embedder 10\u00d7 faster than sentence\u2011transformers), with async I/O, parallel retrieval, connection pooling, batch embedding, SSE streaming, semantic caching, lazy loading, and gzip compression to maximize scalability and latency. The roadmap plans short\u2011term multi\u2011user JWT auth and chat history, medium\u2011term agentic workflows and Redis\u2011backed scaling, and long\u2011term multi\u2011tenant, Kubernetes, and evaluation features.",
+      "key_topics": []
+    }
+  ]
+}

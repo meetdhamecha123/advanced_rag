@@ -23,7 +23,15 @@ Spec schema (all keys always present):
     "reason":  <str>,                         # why this chart was chosen (tooltips/debug)
     "options": [<type>, ...],                 # alternative chart types the UI may offer
     "hide_table": <bool>,                     # UI shows ONLY the chart when True
+    "warnings": [<str>, ...],                 # chart-critic notes (why a type was changed)
+    "critic":   <str>,                        # final one-line critic verdict
   }
+
+Two-stage design — a *selection policy* proposes a chart from the data shape + the
+question, then a *chart-critic* (`_critique`) audits that proposal against "is this
+visual actually honest & readable?" rules and downgrades misleading picks (a line over
+unordered categories, a pie of negative/long-tailed data, a KPI over many rows, an
+identifier charted as a measure) to a truthful alternative — recording WHY in `warnings`.
 
 "none" means "do not draw a chart" (e.g. a write operation, or no rows). The frontend
 falls back to the data table for "none"/"table".
@@ -169,6 +177,9 @@ def _spec(
         # When True the UI shows ONLY the chart (no data table) — set when the user
         # explicitly asked for a chart/graph and a real visual could be produced.
         "hide_table": hide_table,
+        # Filled in by the chart-critic (`_critique`); always present so the schema is stable.
+        "warnings": [],
+        "critic": "",
     }
 
 
@@ -183,6 +194,20 @@ def _detect_explicit(question: str) -> Optional[str]:
         if any(n in q for n in needles):
             return chart
     return None
+
+
+# Words that signal a genuine part-to-whole question — the ONLY case where an auto pie
+# beats a bar. Without one of these, comparison-of-magnitudes reads better as a bar.
+_PROPORTION_WORDS = (
+    "share", "proportion", "percentage", "percent", "%", "breakdown", "composition",
+    "split", "makeup", "make up", "of total", "ratio", "part of", "distribution of",
+    "how much of", "contribution",
+)
+
+
+def _wants_proportion(question: str) -> bool:
+    q = (question or "").lower()
+    return any(w in q for w in _PROPORTION_WORDS)
 
 
 # Generic visualisation verbs/nouns that signal "I want a chart" without naming a type.
@@ -260,8 +285,13 @@ def _build_explicit(kind, cats, times, nums, n_rows) -> Optional[dict]:
     return None
 
 
-def _build_auto(cats, times, nums, n_rows) -> dict:
-    """Heuristic data-shape -> chart selection (the core dynamic logic)."""
+def _build_auto(question, cats, times, nums, n_rows) -> dict:
+    """Heuristic data-shape -> chart selection (the core selection policy).
+
+    Policy note: a bar is the default for categorical comparison. A pie is auto-chosen
+    ONLY for a genuine part-to-whole question (see `_wants_proportion`) with few slices —
+    otherwise a pie of arbitrary categories is a classic misleading default.
+    """
     cat = cats[0] if cats else None
     tim = times[0] if times else None
 
@@ -275,8 +305,9 @@ def _build_auto(cats, times, nums, n_rows) -> dict:
 
     # Exactly one category + measure(s).
     if len(cats) == 1 and nums and not times:
-        if len(nums) == 1 and 1 < n_rows <= _PIE_MAX_SLICES:
-            return _spec("pie", x=cat, y=[nums[0]], reason="few categories, part-to-whole")
+        if (len(nums) == 1 and 1 < n_rows <= _PIE_MAX_SLICES
+                and _wants_proportion(question)):
+            return _spec("pie", x=cat, y=[nums[0]], reason="part-to-whole, few categories")
         return _spec("bar", x=cat, y=nums, reason="categorical comparison")
 
     # Two categories + a measure -> grouped bar.
@@ -301,6 +332,113 @@ def _build_auto(cats, times, nums, n_rows) -> dict:
 
     # Anything else -> table is always safe.
     return _spec("table", reason="no better visual fit")
+
+
+# --------------------------------------------------------------------------- chart-critic
+def _num_values(rows: list[dict], col: Optional[str]) -> list[float]:
+    """Every genuinely-numeric value in a column (nulls/blanks skipped)."""
+    if not col:
+        return []
+    out: list[float] = []
+    for r in rows:
+        n = _to_number(r.get(col))
+        if n is not None:
+            out.append(n)
+    return out
+
+
+def _distinct(rows: list[dict], col: Optional[str]) -> int:
+    """Distinct non-null values in a column (used to gauge pie/bar cardinality)."""
+    if not col:
+        return 0
+    return len({str(r.get(col)) for r in rows if r.get(col) is not None})
+
+
+def _critique(
+    spec: dict, question: str, cats: list[str], times: list[str], nums: list[str],
+    n_rows: int, rows: list[dict], types: dict[str, str],
+) -> dict:
+    """Chart-critic: audit a proposed spec and repair misleading visuals in place.
+
+    Every rule downgrades to a MORE honest chart (never a fancier one) and records a
+    plain-English reason in `spec['warnings']`, so the UI can explain the deviation.
+    Never raises — a bad rule degrades to leaving the spec unchanged.
+    """
+    try:
+        t = spec.get("type")
+        x = spec.get("x")
+        ys = list(spec.get("y") or [])
+        warnings: list[str] = []
+
+        # 1) An identifier leaked into the measures. Charting an ID as a value is
+        #    meaningless — strip it. If nothing numeric remains, fall to count/table.
+        if t in ("bar", "line", "area", "pie", "doughnut", "kpi"):
+            real = [y for y in ys if not _looks_like_id(y)]
+            if real != ys:
+                warnings.append("Ignored an ID column that isn't a real measure.")
+                ys = real
+                spec["y"] = ys
+
+        # 2) Pie/doughnut = part-to-whole. Only honest with a non-negative measure and
+        #    few slices. Negatives can't be a share of a whole; a long tail is unreadable.
+        if t in ("pie", "doughnut"):
+            vals = _num_values(rows, ys[0] if ys else None)
+            if any(v < 0 for v in vals):
+                warnings.append("A pie can't show negative values — used a bar chart instead.")
+                t = "bar"
+            elif _distinct(rows, x) > 12:
+                warnings.append(
+                    f"{_distinct(rows, x)} categories is too many for a readable pie — used a bar chart.")
+                t = "bar"
+
+        # 3) Line/area imply an ordered continuum. Connecting unordered categories draws a
+        #    trend that doesn't exist. Only temporal (or numeric-ordinal) x earns a line.
+        if t in ("line", "area") and x is not None:
+            if types.get(x) != "temporal" and x not in nums:
+                warnings.append(
+                    "A line over unordered categories implies a trend that isn't there — used a bar chart.")
+                t = "bar"
+
+        # 4) Scatter needs two distinct numeric axes and enough points to reveal a shape.
+        if t == "scatter":
+            same_axis = bool(x and ys and x == ys[0])
+            if len(nums) < 2 or n_rows < 3 or same_axis:
+                warnings.append("Too few numeric points for a meaningful scatter — showing the table.")
+                t = "table"
+
+        # 5) A KPI shows ONE row's numbers. Over many rows it silently hides all but the
+        #    first — downgrade to a bar (if there's a category) or the table.
+        if t == "kpi" and n_rows > 1:
+            if cats and ys:
+                warnings.append("A single-number KPI can't represent many rows — used a bar chart.")
+                t, x = "bar", cats[0]
+            else:
+                warnings.append("A single-number KPI can't represent many rows — showing the table.")
+                t = "table"
+
+        # 6) A lone numeric row reads best as a KPI scorecard, not a one-bar chart.
+        if t == "bar" and n_rows == 1 and ys and not cats and not times:
+            t = "kpi"
+
+        # 7) A constant measure has no variation to show — keep the chart but say so.
+        if t in ("bar", "line", "area", "pie", "doughnut") and ys:
+            vals = _num_values(rows, ys[0])
+            if len(vals) > 1 and len(set(vals)) == 1:
+                warnings.append(f"'{ys[0]}' is identical for every row — the chart shows no variation.")
+
+        # 8) A bar with neither a label axis nor a measure (nor the count-fallback) is empty.
+        if t == "bar" and x is None and not ys:
+            t = "table"
+
+        spec["type"] = t
+        spec["x"] = x
+        spec["warnings"] = warnings
+        spec["critic"] = warnings[-1] if warnings else "Chart passed all sanity checks."
+        return spec
+    except Exception as exc:  # the critic must never break a query
+        spec.setdefault("warnings", [])
+        spec["critic"] = f"critic skipped: {exc}"
+        return spec
 
 
 def recommend_chart(question: str, sql: str, operation: str, rows: list[dict]) -> dict:
@@ -334,7 +472,11 @@ def recommend_chart(question: str, sql: str, operation: str, rows: list[dict]) -
         if explicit:
             spec = _build_explicit(explicit, cats, times, nums, n_rows)
         if spec is None:
-            spec = _build_auto(cats, times, nums, n_rows)
+            spec = _build_auto(question, cats, times, nums, n_rows)
+
+        # Chart-critic: audit the proposed spec and repair misleading visuals. This can
+        # change spec["type"] (e.g. line→bar), so it must run BEFORE hide_table is decided.
+        spec = _critique(spec, question, cats, times, nums, n_rows, rows, types)
 
         spec["title"] = title
         spec["options"] = options

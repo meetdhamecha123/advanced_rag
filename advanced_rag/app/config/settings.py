@@ -90,10 +90,16 @@ class Settings(BaseSettings):
     # ── AWS Bedrock (Claude) ──────────────────────────────────────────────
     aws_access_key_id: str = Field(default="", description="AWS Access Key ID for Bedrock")
     aws_secret_access_key: str = Field(default="", description="AWS Secret Access Key for Bedrock")
-    aws_default_region: str = Field(default="ap-south-1", description="AWS region for Bedrock")
+    aws_default_region: str = Field(default="us-east-2", description="AWS region for Bedrock")
     bedrock_model_id: str = Field(
-        default="apac.amazon.nova-pro-v1:0",
-        description="Bedrock APAC inference profile — Amazon Nova Pro (no credit card needed)",
+        default="openai.gpt-oss-120b-1:0",
+        description="Base gpt-oss-120b in us-east-2 (no billing). Switch to us.anthropic.claude-opus-4-6-v1 once a payment method is on the AWS account.",
+    )
+    bedrock_reasoning_effort: str = Field(
+        default="high",
+        description="Reasoning effort (low|medium|high) for gpt-oss on important tasks "
+                    "(planning, SQL, synthesis). 'high' = fewer confused SQL / nonsense "
+                    "tool calls, slower + more tokens. Dial to 'medium' to speed up.",
     )
 
 
@@ -146,6 +152,27 @@ class Settings(BaseSettings):
     # "basic" = 1 credit/search (fast); "advanced" = 2 credits (deeper crawl,
     # better relevance/extraction). Set TAVILY_SEARCH_DEPTH=advanced in .env.
     tavily_search_depth: str = Field(default="basic", description="Tavily search depth: basic | advanced")
+
+    # ── Deep Web Research (Exa neural search + Firecrawl page parsing) ────────
+    exa_api_key: str = Field(default="", description="Exa neural search API key (https://exa.ai)")
+    firecrawl_api_key: str = Field(default="", description="Firecrawl page-scrape API key (https://firecrawl.dev)")
+    # Budget for the deep-research planner (decompose → fan-out → reflect → repeat).
+    deep_research_max_subquestions: int = Field(default=5, description="Sub-questions per plan")
+    deep_research_max_rounds: int = Field(default=2, description="Search→reflect rounds (deep-till-satisfied cap)")
+    deep_research_fetch_top: int = Field(default=8, description="Top pages to fully read (Firecrawl) per run")
+    deep_research_max_cited: int = Field(default=12, description="Max sources cited in the answer")
+
+    # ── PDF parsing (LlamaParse) + RAG faithfulness (the 100-PDF story) ───────
+    llama_parse_api_key: str = Field(default="", description="LlamaParse API key (https://cloud.llamaindex.ai) for layout/table-aware PDF parsing")
+    # auto = use LlamaParse when a key is set, else PyMuPDF. Force with 'llamaparse' / 'pymupdf'.
+    pdf_parser: str = Field(default="auto", description="PDF parser: auto | llamaparse | pymupdf")
+    llama_parse_result_type: str = Field(default="markdown", description="LlamaParse output: markdown | text")
+    llama_parse_timeout_s: int = Field(default=180, description="Max seconds to wait for a LlamaParse job")
+    # When True, answers are verified claim-by-claim against retrieved context (RAGAS-style
+    # faithfulness) in the Validator — catches hallucination at 100-PDF scale. Costs one
+    # extra LLM pass per answer, so it's opt-in.
+    rag_faithfulness_verify: bool = Field(default=False, description="Claim-level faithfulness check in the Validator")
+
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA

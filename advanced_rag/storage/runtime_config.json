@@ -1,0 +1,7 @@
+{
+  "deep_research_max_subquestions": 5,
+  "deep_research_max_rounds": 4,
+  "deep_research_fetch_top": 19,
+  "deep_research_max_cited": 20,
+  "bedrock_reasoning_effort": "high"
+}

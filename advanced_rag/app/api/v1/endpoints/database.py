@@ -147,6 +147,57 @@ async def get_schema(connection_id: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ── Semantic layer / business glossary ───────────────────────────────────────
+
+class GlossaryTermRequest(BaseModel):
+    term: str
+    definition: str
+
+
+@router.get("/connections/{connection_id}/glossary")
+async def list_glossary(connection_id: str):
+    """All business terms → definitions for this connection (the semantic layer)."""
+    from app.database_comm.metadata_store import get_glossary
+    return {"connection_id": connection_id, "terms": await get_glossary(connection_id)}
+
+
+@router.post("/connections/{connection_id}/glossary")
+async def upsert_glossary_term(connection_id: str, req: GlossaryTermRequest):
+    """Add or update one glossary term (create/edit from the Settings UI)."""
+    from app.database_comm.metadata_store import add_glossary_term
+    term = req.term.strip()
+    if not term or not req.definition.strip():
+        raise HTTPException(status_code=400, detail="term and definition are required")
+    await add_glossary_term(connection_id, term, req.definition.strip())
+    return {"ok": True, "term": term}
+
+
+@router.delete("/connections/{connection_id}/glossary/{term}")
+async def delete_glossary_term_endpoint(connection_id: str, term: str):
+    from app.database_comm.metadata_store import delete_glossary_term
+    await delete_glossary_term(connection_id, term)
+    return {"ok": True, "term": term}
+
+
+@router.post("/connections/{connection_id}/glossary/generate")
+async def generate_glossary(connection_id: str):
+    """Auto-draft the glossary from this database's schema via the LLM, save it, and
+    return the terms for the user to review/edit."""
+    if not _conn_manager.get_connection(connection_id):
+        raise HTTPException(status_code=404, detail="Connection not found")
+    from app.database_comm.db_agent import DBAgentState, analyze_schema, _build_schema_text
+    from app.database_comm.glossary_service import generate_and_save_glossary
+    try:
+        state = DBAgentState(question="", connection_ids=[connection_id])
+        state = await analyze_schema(state, _conn_manager)
+        schema_text = _build_schema_text(state.schemas)
+        terms = await generate_and_save_glossary(connection_id, schema_text)
+        return {"ok": True, "connection_id": connection_id, "count": len(terms), "terms": terms}
+    except Exception as e:
+        logger.error(f"Glossary generation error: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.get("/connections/{connection_id}/tables/{table_name}/data", response_model=QueryResultResponse)
 async def get_table_data(
     connection_id: str, table_name: str,

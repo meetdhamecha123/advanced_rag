@@ -1,0 +1,188 @@
+{
+  "document_id": "51ca05cb-343e-42a0-8499-539eb7ce7abe",
+  "document_name": "ai_ml_llm_complete_interview_bank.md",
+  "executive_summary": "**EXECUTIVE SUMMARY:**  \nThe interview bank compiles over 300 first\u2011principles questions across ten AI/ML domains, each paired with a concise hint that forces the interviewee to reason from the ground up. It begins with a solid grounding in machine\u2011learning fundamentals\u2014defining supervised, unsupervised, and reinforcement learning, loss functions, gradient descent, and the essential train/validation/test split\u2014before moving quickly into the distinction between learnable parameters and pre\u2011set hyper\u2011parameters, regularization (L1/L2), the bias\u2011variance trade\u2011off, and the mechanics of back\u2011propagation, activation functions, and normalization layers. Core optimizers (SGD, Adam, AdamW) and loss functions such as cross\u2011entropy are explained alongside practical regularizers like dropout, early stopping, and weight\u2011initialization schemes that mitigate vanishing gradients.\n\nThe document then delves into deep\u2011learning architecture and training tricks that enable modern scale. It covers the lott",
+  "total_sections": 22,
+  "total_chunks": 176,
+  "total_pages": 1,
+  "key_entities": [],
+  "key_topics": [],
+  "sections": [
+    {
+      "section_index": 0,
+      "start_chunk": 0,
+      "end_chunk": 7,
+      "page_range": "pages 1-1",
+      "summary": "The document is a first\u2011principles interview question bank covering ten AI/ML domains with\u202f300+ questions, each paired with a concise \u201cfirst principle\u201d hint to guide answer construction. The opening section on Machine Learning Fundamentals defines ML as learning rules from data, outlines supervised, unsupervised, and reinforcement learning with real\u2011world examples, and explains core concepts such as loss functions, gradient descent, over\u2011/under\u2011fitting, and the purpose of train/validation/test splits.",
+      "key_topics": []
+    },
+    {
+      "section_index": 1,
+      "start_chunk": 8,
+      "end_chunk": 15,
+      "page_range": "pages 1-1",
+      "summary": "The section clarifies that **parameters** (weights, biases) are learned during training, while **hyperparameters** (e.g., learning rate, network depth, batch size) are set beforehand, and it introduces regularization\u2014**L1** (Lasso) encouraging sparsity and **L2** (Ridge) shrinking weights\u2014to prevent over\u2011fitting, alongside the bias\u2011variance trade\u2011off (total error\u202f=\u202fbias\u00b2\u202f+\u202fvariance\u202f+\u202firreducible noise). It defines a **feature** as an input variable and **feature engineering** as the process of transforming raw data into more informative representations, explains backpropagation as the systematic application of the chain rule to compute gradients for all weights, and stresses the necessity of **activation functions** (ReLU, Sigmoid, Tanh, GELU) for introducing non\u2011linearity. Finally, it contrasts **Batch Normalization** (normalizes across batch) with **Layer Normalization** (normalizes per sample), and compares optimizers\u2014**SGD** (basic gradient descent), **Adam** (adaptive per\u2011parameter learning rates), and **AdamW** (Adam with decoupled weight decay)\u2014highlighting their respective convergence and regularization benefits.",
+      "key_topics": []
+    },
+    {
+      "section_index": 2,
+      "start_chunk": 16,
+      "end_chunk": 23,
+      "page_range": "pages 1-1",
+      "summary": "Cross\u2011entropy loss is the negative log\u2011likelihood of the correct class under a softmax, so minimizing it is equivalent to maximizing label likelihood; deep nets experience vanishing gradients because back\u2011propagated derivatives multiply and shrink, a problem alleviated by ReLU/ResNets and variance\u2011preserving weight initialization (Xavier for sigmoid/tanh, He for ReLU). Dropout regularizes by randomly zeroing neurons, forcing redundant representations and acting like an ensemble of subnetworks, while high\u2011dimensional data become exponentially sparse (the curse of dimensionality) and early stopping prevents over\u2011fitting by halting training when validation loss rises. Gradient descent follows from a first\u2011order Taylor expansion (\u03b8\u2190\u03b8\u2212\u03b7\u2207L), whereas Newton\u2019s method is infeasible for neural networks because computing and inverting the full Hessian scales quadratically with the number of parameters.",
+      "key_topics": []
+    },
+    {
+      "section_index": 3,
+      "start_chunk": 24,
+      "end_chunk": 31,
+      "page_range": "pages 1-1",
+      "summary": "This section reviews core deep\u2011learning concepts: the lottery\u2011ticket hypothesis asserts that over\u2011parameterized networks contain sparse \u201cwinning\u2011ticket\u201d subnetworks that, when retrained from the same initialization, achieve the full model\u2019s performance; mixed\u2011precision training (FP16, BF16, FP32) speeds up computation and reduces memory by using lower\u2011precision arithmetic while keeping a master FP32 copy of weights for optimizer stability. It also explains gradient checkpointing (recomputing activations to cut memory), distinguishes data parallelism (replicated models on different data) from model and tensor parallelism (splitting layers or tensors across GPUs), and describes phenomena such as grokking (delayed generalization after apparent overfitting) and mode collapse in GANs (generator outputs collapse to few modes). Finally, it defines a neuron mathematically as\u202f\\(y = \\text{activation}(W\u00b7x + b)\\) and outlines why CNNs excel on images via weight sharing and translation invariance.",
+      "key_topics": []
+    },
+    {
+      "section_index": 4,
+      "start_chunk": 32,
+      "end_chunk": 39,
+      "page_range": "pages 1-1",
+      "summary": "The section reviews core deep\u2011learning components: RNNs process sequences step\u2011by\u2011step but suffer from sequential computation and vanishing gradients, a limitation overcome by LSTMs that use gated cell states to preserve long\u2011range information. It then outlines related techniques\u2014autoencoders that compress data into a latent space, GANs that train a generator against a discriminator in a minimax game, transfer learning that fine\u2011tunes pretrained models, residual (skip) connections that enable very deep networks by learning residuals, encoder\u2011decoder architectures for sequence\u2011to\u2011sequence tasks, and knowledge distillation, which trains a compact student model from a teacher\u2019s soft output distribution.",
+      "key_topics": []
+    },
+    {
+      "section_index": 5,
+      "start_chunk": 40,
+      "end_chunk": 47,
+      "page_range": "pages 1-1",
+      "summary": "Quantization compresses models by using lower\u2011precision formats\u2014FP16 (minor loss), INT8 (~2\u20114\u202f% loss, 2\u00d7 memory saving), INT4 (noticeable loss, 4\u00d7 saving) and NF4 for normally distributed weights\u2014while sequence modeling has evolved from sequential RNNs (O(n) time, limited range) and locally constrained CNNs (parallel but fixed receptive field) to fully parallel Transformers with O(n\u00b2) attention that dominate post\u20112017; beam search improves decoding by retaining the top\u2011k candidate sequences at each step. The inductive biases differ (CNNs: locality/translation equivariance; RNNs: causal dependence; Transformers: minimal bias but high data/computation needs), GAN training instability is mitigated by WGAN\u2019s Wasserstein loss with a 1\u2011Lipschitz critic, and VAEs use the reparameterization trick (z\u202f=\u202f\u03bc\u202f+\u202f\u03c3\u00b7\u03b5) to back\u2011propagate through sampling. Mixture\u2011of\u2011Experts scales models by routing tokens to a few expert feed\u2011forward networks, achieving large parameter counts with limited compute per token, and contrastive learning (e.g., CLIP) aligns image and text embeddings via an InfoNCE loss, creating a shared space for zero\u2011shot classification.",
+      "key_topics": []
+    },
+    {
+      "section_index": 6,
+      "start_chunk": 48,
+      "end_chunk": 55,
+      "page_range": "pages 1-1",
+      "summary": "The Transformer eliminates the RNN bottleneck of sequential computation by using fully parallelizable self\u2011attention: each token is projected into query, key, and value vectors and combined via the scaled\u2011dot\u2011product formula\u202f`softmax(QK\u1d40/\u221ad\u2096)\u00b7V` to weight contextual information. Multi\u2011head attention runs several independent Q\u2011K\u2011V projections in parallel for richer representations, while explicit positional encodings (e.g., sinusoidal, RoPE, ALiBi) inject token order because self\u2011attention is permutation\u2011invariant. Depending on attention directionality, Transformers are built as encoder\u2011only (bidirectional, e.g., BERT), decoder\u2011only (causal/masked, e.g., GPT), or encoder\u2011decoder (full\u2011input encoding plus autoregressive decoding, e.g., T5), with causal masking preventing future\u2011token leakage during generation.",
+      "key_topics": []
+    },
+    {
+      "section_index": 7,
+      "start_chunk": 56,
+      "end_chunk": 63,
+      "page_range": "pages 1-1",
+      "summary": "This section details key intermediate Transformer concepts: dot\u2011product attention is scaled by\u202f1/\u221ad\u2096 to keep variance and gradients stable, while the na\u00efve O(n\u00b2) cost is mitigated by Flash Attention (blockwise computation that avoids materializing the full n\u202f\u00d7\u202fn matrix), KV caching for autoregressive inference, Rotary Positional Embedding (rotating Q/K to encode relative positions), and Grouped Query Attention (sharing K,V across head groups, with Multi\u2011Query Attention as the extreme case). It also contrasts post\u2011norm (original) with pre\u2011norm (modern) layer\u2011normalization\u2014pre\u2011norm yields more stable gradients in deep models\u2014and explains that the feed\u2011forward network is a per\u2011token 2\u2011layer MLP (typically 4\u00d7 the model dimension) that stores learned \u201cfacts.\u201d",
+      "key_topics": []
+    },
+    {
+      "section_index": 8,
+      "start_chunk": 64,
+      "end_chunk": 71,
+      "page_range": "pages 1-1",
+      "summary": "State Space Models (SSMs) represent sequences with linear dynamics\u202f`h\u2032(t)=Ah(t)+Bx(t)`, and the Mamba architecture makes the matrices\u202fA,\u202fB,\u202fC input\u2011dependent, giving O(n) compute and a fixed\u2011size recurrent state that avoids the O(n\u00b2) attention and constant\u2011memory inference of Transformers, though it currently underperforms in in\u2011context learning. Speculative decoding speeds up generation by having a small draft model (e.g.,\u202f3\u202fB) produce\u202fk\u202ftokens that are verified in parallel by a large target model (e.g.,\u202f70\u202fB), typically yielding a 2\u20133\u00d7 throughput gain, while sparse\u2011attention models such as Longformer (window\u202f+\u202fglobal tokens) and BigBird (window\u202f+\u202fglobal\u202f+\u202frandom tokens) reduce attention complexity to O(n) and enable much longer contexts. KV\u2011cache memory grows linearly with context length (\u2248\u202f163\u202fKB per token for LLaMA\u20112\u201170B, \u2248\u202f20\u202fGB for 128\u202fK tokens), motivating memory\u2011efficient techniques, and core embedding concepts include dense learned vectors (vs. one\u2011hot), Word2Vec\u2019s CBOW/skip\u2011gram training, cosine similarity for semantic comparison, and BPE tokenization that builds subword vocabularies by iteratively merging frequent token pairs.",
+      "key_topics": []
+    },
+    {
+      "section_index": 9,
+      "start_chunk": 72,
+      "end_chunk": 79,
+      "page_range": "pages 1-1",
+      "summary": "Approximate nearest neighbor (ANN) search replaces exact O(n\u202f\u00d7\u202fd) lookup with algorithms such as graph\u2011based HNSW (a hierarchical small\u2011world graph with O(log\u202fn) search) and clustering\u2011based IVF, both exposed in Meta\u2019s FAISS library, yielding 100\u20131000\u00d7 speedups with modest recall loss. Retrieval pipelines use fast bi\u2011encoders (independent query/document embeddings) for large\u2011scale candidate generation and slower cross\u2011encoders (joint query\u2011document scoring) for reranking; matryoshka representation learning lets a single model produce useful embeddings at multiple dimensionalities, enabling flexible cost\u2011quality trade\u2011offs. Modern embedding models are trained via contrastive InfoNCE loss with hard negatives, benchmarked on the Massive Text Embedding Benchmark (MTEB), and can be compressed with product quantization or enhanced with ColBERT\u2019s token\u2011level late interaction for higher quality at reasonable storage.",
+      "key_topics": []
+    },
+    {
+      "section_index": 10,
+      "start_chunk": 80,
+      "end_chunk": 87,
+      "page_range": "pages 1-1",
+      "summary": "SPLADE generates high\u2011dimensional sparse vectors by feeding BERT outputs through a log(1+ReLU) activation, so most weights are zero and the non\u2011zero entries correspond to important lexical terms; when combined with dense embeddings, it enables hybrid search that captures both semantic similarity and exact term matching, with retrieval and reranking supported by systems such as Qdrant and Elasticsearch.  \nA language model defines the joint probability of a token sequence as a product of conditional probabilities, where base models are trained only on next\u2011token prediction and instruction\u2011tuned models are further fine\u2011tuned on (instruction, response) pairs to improve alignment and usefulness.  \nGeneration is controlled by temperature (logit scaling) and top\u2011p nucleus sampling, perplexity quantifies model surprise, and RLHF refines models through supervised fine\u2011tuning, reward\u2011model training on human preference pairs, and PPO\u2011based reinforcement learning with a KL penalty.",
+      "key_topics": []
+    },
+    {
+      "section_index": 11,
+      "start_chunk": 88,
+      "end_chunk": 95,
+      "page_range": "pages 1-1",
+      "summary": "This section surveys advanced LLM concepts: Direct Preference Optimization (DPO) replaces RLHF by directly maximizing a preference\u2011pair loss\u202f\\(L=-\\log\\sigma[\\beta(\\log\\frac{\\pi(y_w|x)}{\\pi_{\\text{ref}}(y_w|x)}-\\log\\frac{\\pi(y_l|x)}{\\pi_{\\text{ref}}(y_l|x)})]\\), eliminating the reward model and PPO loop, while Chinchilla scaling laws show that optimal model size and token count both scale as the square root of total compute (\u202f\\(N_{\\text{opt}}\\propto D_{\\text{opt}}\\propto\\sqrt{C}\\)\u202f), making models like LLaMA\u20112 compute\u2011optimal versus sub\u2011optimal GPT\u20113. It also explains why chain\u2011of\u2011thought prompting (\u201clet\u2019s think step\u2011by\u2011step\u201d) improves reasoning via problem decomposition and scratch\u2011space tokens, how in\u2011context learning emerges as a meta\u2011learning capability in larger models, and discusses emergent capabilities, mechanistic interpretability (features, circuits, SAE), KV\u2011cache memory cost calculations, and the o1/o3 approach that shifts reasoning compute to inference time. These ideas together shape the end\u2011to\u2011end design of GPT/Claude\u2011style systems.",
+      "key_topics": []
+    },
+    {
+      "section_index": 12,
+      "start_chunk": 96,
+      "end_chunk": 103,
+      "page_range": "pages 1-1",
+      "summary": "Building a GPT\u2011like model proceeds through four stages\u2014massive, cleaned and deduplicated data collection, next\u2011token pre\u2011training on trillions of tokens, instruction fine\u2011tuning, and alignment via RLHF (or alternatives such as Anthropic\u2019s Constitutional AI, which uses self\u2011critiquing and AI\u2011generated feedback). Core training data blend web crawls (\u224880\u202f% Common Crawl) with books, code, Wikipedia, and scholarly sources, and model capacity (e.g., GPT\u20114\u2019s 200\u202fB parameters) determines pattern\u2011learning ability; alignment relies on PPO with a KL\u2011divergence penalty to keep the policy near the supervised model and prevent reward hacking. The GPT\u20113 \u2192 InstructGPT \u2192 ChatGPT trajectory shows how RLHF and dialogue formatting dramatically improve helpfulness, safety, and adoption, while rigorous deduplication of pre\u2011training data reduces memorization and boosts quality.",
+      "key_topics": []
+    },
+    {
+      "section_index": 13,
+      "start_chunk": 104,
+      "end_chunk": 111,
+      "page_range": "pages 1-1",
+      "summary": "The section reviews advanced large\u2011model training methods: ZeRO\u2019s three stages progressively shard optimizer state, gradients, and model parameters to obtain up to N\u2011fold memory savings, enabling 100\u202fB\u2011parameter models on commodity GPUs; a 7\u202fB\u2011parameter model needs roughly 80\u2011100\u202fGB of GPU memory with mixed\u2011precision (\u22482\u202f\u00d7\u202fA100\u201180\u202fGB) when accounting for parameters, gradients, Adam states, and activations; tensor parallelism splits weight matrices across GPUs while pipeline parallelism distributes whole layers, each with distinct communication and scheduling trade\u2011offs. It also introduces RLAIF\u2014using powerful AI models as scalable, consistent preference labelers instead of humans\u2014and activation steering vectors, which shift model behavior by injecting concept\u2011specific directions into the residual\u2011stream activations without fine\u2011tuning. The basic portion contrasts generative AI (modeling\u202fP(x) or\u202fP(x|y) to create new data) with discriminative AI (modeling\u202fP(y|x)), and explains diffusion models as a forward noising process and a learned reverse denoising process, with text conditioning via cross\u2011attention in systems like Stable Diffusion.",
+      "key_topics": []
+    },
+    {
+      "section_index": 14,
+      "start_chunk": 112,
+      "end_chunk": 119,
+      "page_range": "pages 1-1",
+      "summary": "Retrieval\u2011augmented generation (RAG) improves LLM answers by retrieving top\u2011k documents at query time and inserting them into the model\u2019s context, reducing hallucinations and allowing knowledge updates without retraining; open\u2011weight models (e.g., LLaMA, Mistral) offer local control, privacy, and lower cost versus closed APIs (GPT\u20114, Claude) that provide higher baseline quality. Techniques such as classifier\u2011free guidance, LoRA low\u2011rank fine\u2011tuning, and tool\u2011calling (structured function calls) enhance generation quality, efficiency, and external tool integration, while generative AI still faces major risks\u2014including hallucination, bias, copyright infringement, misuse, safety breaches, and privacy leaks. Advanced concepts include the VAE ELBO, which balances reconstruction loss against KL regularization, and flow\u2011matching, which replaces stochastic diffusion with a learned vector field to achieve comparable image quality in far fewer sampling steps.",
+      "key_topics": []
+    },
+    {
+      "section_index": 15,
+      "start_chunk": 120,
+      "end_chunk": 127,
+      "page_range": "pages 1-1",
+      "summary": "Watermarking LLM outputs biases token sampling toward a predefined \u201cgreen\u201d subset, leaving a statistical signature that detectors can identify by counting an excess of green tokens\u2014though preserving the watermark through paraphrasing remains difficult. Efficient fine\u2011tuning uses LoRA, which adds low\u2011rank adapters (\u0394W\u202f=\u202fA\u00b7B) to frozen weights based on the hypothesis that task\u2011specific updates lie in a low\u2011dimensional subspace (typically r\u22488\u201116); QLoRA further compresses the base model to 4\u2011bit NF4 quantization, enabling large\u2011scale adaptation on a single GPU, while fine\u2011tuning encodes behavior and Retrieval\u2011Augmented Generation supplies up\u2011to\u2011date factual grounding, with LoRA helping prevent catastrophic forgetting. Instruction tuning (SFT) trains on instruction\u2011response pairs, RLHF adds a reward model and PPO for preference alignment, and DPO directly optimizes preferred versus rejected responses, offering a simpler yet competitive alternative.",
+      "key_topics": []
+    },
+    {
+      "section_index": 16,
+      "start_chunk": 128,
+      "end_chunk": 135,
+      "page_range": "pages 1-1",
+      "summary": "Fine\u2011tuning memory is dominated by model parameters, gradients, and optimizer states: FP32 full\u2011FT needs\u202f16\u202fB per parameter, LoRA\u202fBF16 adds a frozen model plus LoRA tensors, QLoRA\u202fNF4 reduces the frozen model to\u202f0.5\u202fB per parameter (allowing 7\u202fB models to train in ~12\u201116\u202fGB VRAM), and ORPO merges SFT and preference alignment into a single loss without a reference model; gradient checkpointing cuts memory from O(n) to O(\u221an) at ~33\u202f% extra compute, and Unsloth\u2019s custom Triton kernels give 2\u20115\u00d7 speedup and 50\u201180\u202f% VRAM reduction.  \n\nAgentic AI differs from chatbots by perceiving state, reasoning, and taking actions via tools; the ReAct pattern interleaves thought and action, MCP provides a universal JSON\u2011based protocol for tool integration, and human\u2011in\u2011the\u2011loop safeguards require explicit approval for high\u2011risk actions.",
+      "key_topics": []
+    },
+    {
+      "section_index": 17,
+      "start_chunk": 136,
+      "end_chunk": 143,
+      "page_range": "pages 1-1",
+      "summary": "Agents employ a layered memory system: short\u2011term in\u2011context history, external semantic embeddings, external episodic logs, external procedural code, and a working\u2011memory scratchpad for intermediate results.\u202fThe orchestrator/sub\u2011agent pattern separates a high\u2011level planner (orchestrator) that decomposes tasks from specialized sub\u2011agents that execute them, forming the plan\u2011and\u2011execute architecture (planner LLM creates a stepwise plan, executor LLM carries it out), in contrast to the interleaved ReAct approach.\u202fRobust production requires loop guards (step caps, loop detection, timeouts, human escalation), self\u2011reflection via a critic LLM, and mitigation of key failure modes (hallucinated tool calls, compounding errors, context overflow, prompt injection, infinite loops, over\u2011confidence, goal drift); advanced reasoning can be improved with Tree of Thoughts, which generates, evaluates, and prunes multiple reasoning branches.",
+      "key_topics": []
+    },
+    {
+      "section_index": 18,
+      "start_chunk": 144,
+      "end_chunk": 151,
+      "page_range": "pages 1-1",
+      "summary": "MCTS treats an LLM\u2019s current reasoning trace as a state, the next token as an action, and uses the classic selection\u2011expansion\u2011simulation\u2011backpropagation loop to explore many possible reasoning paths efficiently, a technique used in systems such as AlphaCode\u202f2 and o1\u2011style models. Reliable evaluation of agentic LLMs must go beyond final answers, employing outcome\u2011based, trajectory\u2011based, LLM\u2011as\u2011judge, deterministic checks, and synthetic environments, while prompt\u2011injection attacks\u2014malicious instructions hidden in external data\u2014are mitigated by separating instruction and data channels, privilege levels, human approval, output validation, and sandboxed tool execution. GPUs dominate LLM training/inference because their thousands of parallel cores and high\u2011bandwidth VRAM (e.g., A100\u2019s 312\u202fTFLOP/s, 80\u202fGB) far outpace CPUs, making VRAM the primary size constraint; a 7\u2011billion\u2011parameter model needs ~14\u202fGB in BF16 (or less with INT8/INT4) and fits on consumer RTX\u202f3090/4090 cards.",
+      "key_topics": []
+    },
+    {
+      "section_index": 19,
+      "start_chunk": 152,
+      "end_chunk": 159,
+      "page_range": "pages 1-1",
+      "summary": "The H100 (Hopper,\u202f2022) replaces the A100 (Ampere,\u202f2020) with HBM3 memory, 3.35\u202fTB/s bandwidth, 989\u202fTFLOP/s BF16 (\u22483\u00d7 faster) and FP8 support, costing roughly\u202f$4\u20118\u202f/hr in the cloud versus\u202f$2\u20113\u202f/hr for the A100. Running a 70\u2011billion\u2011parameter model in FP16 needs ~140\u202fGB VRAM, so multi\u2011GPU configurations or quantization (e.g., INT4 \u2192\u202f35\u202fGB\u202f+\u202fKV cache \u2248\u202f45\u202fGB) are required; continuous batching and PagedAttention dramatically improve GPU utilization, boosting throughput 5\u201110\u00d7 and allowing 2\u20114\u00d7 more concurrent requests. LLM inference is dominated by memory\u2011bandwidth limits (\u2248140\u202fGB per token on an A100 yields ~14\u202fTPS), making TTFT, TPS, and P50/P99 latency critical, with batching, quantization, or MoE as primary mitigation strategies.",
+      "key_topics": []
+    },
+    {
+      "section_index": 20,
+      "start_chunk": 160,
+      "end_chunk": 167,
+      "page_range": "pages 1-1",
+      "summary": "Using the Kaplan\u2011Chinchilla formula, LLaMA\u20112\u202f70B required roughly\u202f1.4\u202f\u00d7\u202f10\u00b2\u00b3 FLOPs (\u22483,250 GPU\u2011years on a single H100), which Meta accelerated to about\u202f60\u202fdays with ~2,000 H100 GPUs; efficient scaling relies on Ring\u2011AllReduce for bandwidth\u2011optimal gradient aggregation and the roofline model to identify whether a phase is compute\u2011bound (prefill) or memory\u2011bandwidth\u2011bound (decode). Mixture\u2011of\u2011Experts reduces inference FLOPs by activating only a subset of parameters (e.g., Mixtral\u202f8\u00d77B uses ~13\u202fB active vs 70\u202fB dense) while still requiring VRAM for the full model, leading to a cost\u2011optimized inference stack that combines INT4 quantization, vLLM with PagedAttention, speculative decoding with a 7\u202fB draft, and KV\u2011cache quantization\u2014typically ~8\u202fA100\u202f80\u202fGB GPUs (~$17\u202fk/month) for 1,000\u202fRPM. The accompanying rapid\u2011fire table lists key metrics such as token\u2011per\u2011word ratio, context window size, bytes per parameter, VRAM requirements, and H100 compute bandwidth.",
+      "key_topics": []
+    },
+    {
+      "section_index": 21,
+      "start_chunk": 168,
+      "end_chunk": 175,
+      "page_range": "pages 1-1",
+      "summary": "The section offers a quick\u2011reference table of core LLM hyperparameters\u2014training FLOPs \u2248\u202f6\u202f\u00d7\u202fN\u202f\u00d7\u202fD, Adam\u2019s 2\u00d7\u2011parameter overhead, typical LoRA rank 8\u201364, Chinchilla\u2019s ~20 tokens per parameter, embedding dimensions (768 for BERT\u2011base, 8,192 for LLaMA\u20113\u201170B), vocab sizes (\u224850\u202fk for GPT\u20112, 32\u202fk for LLaMA, ~100\u202fk for GPT\u20114), and a 4\u00d7 feed\u2011forward expansion ratio. It then presents a 14\u2011week curriculum progressing from ML fundamentals to agents and a curated list of essential papers (e.g., \u201cAttention Is All You Need,\u201d GPT\u20113, InstructGPT, DPO, LoRA/QLoRA, FlashAttention, LLaMA\u202f2, Chinchilla, Mamba, Mixtral, RAG, ReAct) that form the foundation of modern large\u2011language\u2011model research and practice.",
+      "key_topics": []
+    }
+  ]
+}

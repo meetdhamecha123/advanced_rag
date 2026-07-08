@@ -34,36 +34,88 @@ class MCPOrchestrator:
         self._gate = get_confirmation_gate()
         self._execution_store = ExecutionStore()
 
-    def _get_provider_tool(self, provider_name, action):
-        if provider_name == "gmail":
+    def _provider_tools(self, provider_name):
+        """All tool instances (read + write) for a provider, or [] if unknown."""
+        p = provider_name
+        if p == "gmail":
             from app.integrations.providers.gmail.tools import GmailReadTool, GmailSendTool
-            r, w = GmailReadTool(), GmailSendTool()
-            return r if action in [a["action"] for a in r.list_actions()] else w
-        elif provider_name == "drive":
+            return [GmailReadTool(), GmailSendTool()]
+        if p == "drive":
             from app.integrations.providers.drive.tools import DriveReadTool, DriveWriteTool
-            r, w = DriveReadTool(), DriveWriteTool()
-            return r if action in [a["action"] for a in r.list_actions()] else w
-        elif provider_name == "docs":
+            return [DriveReadTool(), DriveWriteTool()]
+        if p == "docs":
             from app.integrations.providers.docs.tools import DocsReadTool, DocsWriteTool
-            r, w = DocsReadTool(), DocsWriteTool()
-            return r if action in [a["action"] for a in r.list_actions()] else w
-        elif provider_name == "sheets":
+            return [DocsReadTool(), DocsWriteTool()]
+        if p == "sheets":
             from app.integrations.providers.sheets.tools import SheetsReadTool, SheetsWriteTool
-            r, w = SheetsReadTool(), SheetsWriteTool()
-            return r if action in [a["action"] for a in r.list_actions()] else w
-        elif provider_name == "slack":
+            return [SheetsReadTool(), SheetsWriteTool()]
+        if p == "slack":
             from app.integrations.providers.slack.tools import SlackReadTool, SlackWriteTool
-            r, w = SlackReadTool(), SlackWriteTool()
-            return r if action in [a["action"] for a in r.list_actions()] else w
-        elif provider_name == "web":
+            return [SlackReadTool(), SlackWriteTool()]
+        if p == "web":
             from app.integrations.providers.web.tools import WebSearchTool
-            return WebSearchTool()
-        raise ValueError(f"Unknown provider: {provider_name}")
+            return [WebSearchTool()]
+        return []
+
+    def _get_provider_tool(self, provider_name, action):
+        tools = self._provider_tools(provider_name)
+        if not tools:
+            raise ValueError(f"Unknown provider: {provider_name}")
+        for t in tools:
+            if action in [a["action"] for a in t.list_actions()]:
+                return t
+        return tools[-1]  # unknown action → write tool; execute() returns "Unknown action"
+
+    def _provider_actions(self, provider_name) -> dict:
+        """{action: {param: type}} across all tools of a provider — the param schema."""
+        out: dict = {}
+        for t in self._provider_tools(provider_name):
+            for a in t.list_actions():
+                out[a["action"]] = a.get("params", {}) or {}
+        return out
+
+    def _validate_step_def(self, provider, action, params) -> Optional[str]:
+        """Validate an action + params against the provider's declared schema BEFORE
+        executing. Catches hallucinated providers/actions/params and returns a CLEAR,
+        actionable error the agent self-corrects from — instead of a cryptic 500.
+        Also coerces obvious numeric strings in place (e.g. max_results '10' → 10)."""
+        acts = self._provider_actions(provider)
+        if not acts:
+            return (f"Unknown provider '{provider}'. Valid providers: "
+                    "gmail, drive, docs, sheets, slack, web.")
+        if action not in acts:
+            return (f"Unknown action '{action}' for provider '{provider}'. "
+                    f"Valid actions: {', '.join(sorted(acts))}.")
+        schema = acts[action]
+        params = params if isinstance(params, dict) else {}
+        unknown = [k for k in params if k not in schema]
+        if unknown:
+            return (f"Unknown parameter(s) {unknown} for {provider}.{action}. This action "
+                    f"ONLY accepts: {schema or '(no params)'}. Remove invalid params and use exactly these.")
+        for k, typ in schema.items():
+            if k in params and isinstance(typ, str) and typ.startswith("int") and isinstance(params[k], str):
+                try:
+                    if params[k].strip():
+                        params[k] = int(float(params[k]))
+                except Exception:
+                    pass
+        return None
 
     async def execute_workflow(self, steps, user_id, db, prompt="", on_step_complete=None, auto_confirm=False):
         execution_id = str(uuid.uuid4())[:8]
         result = WorkflowResult(execution_id)
         await self._execution_store.create(user_id, prompt, steps, db, execution_id=execution_id)
+        # Schema validation up-front: a hallucinated provider/action/param fails here with a
+        # CLEAR error the agent can fix, instead of a cryptic tool 500. Coerces params in place.
+        for sd in steps:
+            verr = self._validate_step_def(sd.get("provider", ""), sd.get("action", ""), sd.get("params") or {})
+            if verr:
+                step = WorkflowStep(index=0, provider=sd.get("provider", ""),
+                                    action=sd.get("action", ""), params=sd.get("params") or {})
+                step.status = "failed"; step.error = verr
+                result.steps.append(step); result.status = "failed"
+                await self._execution_store.fail(execution_id, verr, db)
+                return result
         await self._execution_store.update_status(execution_id, "running", db)
         for i, step_def in enumerate(steps):
             step = WorkflowStep(index=i, provider=step_def["provider"], action=step_def["action"], params=step_def.get("params", {}))

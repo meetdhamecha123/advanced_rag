@@ -81,6 +81,10 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 }}
 
 ## Rules
+- PLAN BEFORE YOU ACT. Before choosing db_query or a tool, think it through: WHICH database,
+  table and columns (or which tool and exactly which params) does the goal actually need?
+  Reason it out first, then act. A wrong guess wastes a round — a moment of planning avoids
+  confused SQL and pointless tool calls.
 - MATCH EFFORT TO DIFFICULTY. If the goal is simple, conversational, or answerable from
   what you already know (INCLUDING the current date above), just FINISH immediately with
   the answer — do NOT search or call any tool. Speed matters for easy questions.
@@ -114,8 +118,13 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 - If the request is genuinely AMBIGUOUS (missing a key detail, several valid meanings),
   use "clarify" to ASK the user — do NOT guess randomly.
 - Once you've started gathering, don't finish with an empty or "go check these sites" answer.
-- If an action FAILED, read its error and try a DIFFERENT approach. Don't repeat a failing
-  call. NEVER invent IDs — discover them with a list/search action first.
+- If an action FAILED, READ its error carefully and fix exactly what it says (it lists the
+  valid actions/params) — then try again. Don't repeat the same failing call.
+- DISCOVERY-FIRST — never invent IDs. Any id (file_id, message_id, thread_id, channel, etc.)
+  MUST come from a prior list/search action's result; if you don't have it yet, list/search
+  for it FIRST. Guessing an id will fail.
+- Use ONLY the parameters an action actually accepts (shown in the catalog). Do not add
+  extra/made-up params — the call is validated and will be rejected with the valid ones.
 - For "to all Slack channels" use slack.broadcast_message; to send a Drive file to Slack use
   slack.send_drive_file with {{"channel","drive_file_name"}}.
 - For a tool call, ALWAYS set "action":"tool" with the call in the "tool" object.
@@ -631,7 +640,11 @@ class AgenticLoop:
             try:
                 raw = await gateway.generate(
                     prompt=user, system_instruction=system,
-                    temperature=0.2, max_tokens=650, task_type=TaskType.FAST,
+                    # REASON → high reasoning effort: the controller THINKS through which
+                    # DB/tool/query is actually needed before acting (plan-before-act),
+                    # which prevents confused SQL and nonsense tool calls. max_tokens is
+                    # generous so reasoning + the JSON decision both fit (no truncation).
+                    temperature=0.2, max_tokens=5000, task_type=TaskType.REASON,
                 )
                 return self._parse_json(raw)
             except Exception as e:
@@ -979,7 +992,7 @@ class AgenticLoop:
         try:
             reply = await gateway.generate(
                 prompt=user, system_instruction=system,
-                temperature=0.4, max_tokens=2200, task_type=TaskType.SYNTHESIZE,
+                temperature=0.4, max_tokens=8000, task_type=TaskType.SYNTHESIZE,
             )
             return reply.strip() or draft or "I gathered information but couldn't compose a full answer."
         except Exception as e:
@@ -996,7 +1009,7 @@ class AgenticLoop:
         try:
             async for chunk in gateway.generate_stream(
                 prompt=user, system_instruction=system,
-                temperature=0.4, max_tokens=2200, task_type=TaskType.SYNTHESIZE,
+                temperature=0.4, max_tokens=8000, task_type=TaskType.SYNTHESIZE,
             ):
                 if chunk:
                     acc += chunk

@@ -33,7 +33,7 @@ from app.llm.providers.openrouter import OpenRouterProvider
 from app.llm.providers.nvidia import NvidiaProvider
 from app.llm.providers.bedrock import BedrockProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
-from app.llm.task_router import TaskType, resolve_model
+from app.llm.task_router import TaskType, resolve_model, effort_for_task
 from app.llm.metrics import MetricsCollector
 from app.core.exceptions import LLMError, LLMRateLimitError
 
@@ -194,6 +194,17 @@ class LLMGateway:
 
         return keys
 
+    def _reasoning_kwargs(self, provider_type: ProviderType, task_type: Optional[TaskType]) -> dict:
+        """Reasoning-effort kwarg for the provider call — only Bedrock (gpt-oss) uses it;
+        every other provider gets an empty dict so its signature is untouched."""
+        if provider_type != ProviderType.BEDROCK:
+            return {}
+        # Honor the Settings-UI override (mtime-cached, cheap on this hot path).
+        from app.config.runtime_config import get_runtime_config
+        base = get_runtime_config().get(
+            "bedrock_reasoning_effort", self.settings.bedrock_reasoning_effort)
+        return {"reasoning_effort": effort_for_task(task_type, base)}
+
     async def generate(
         self,
         prompt: str,
@@ -253,6 +264,7 @@ class LLMGateway:
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
+                        **self._reasoning_kwargs(pref.provider, task_type),
                     ),
                     timeout=self._request_timeout,
                 )
@@ -315,6 +327,7 @@ class LLMGateway:
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
+                        **self._reasoning_kwargs(provider_type, task_type),
                     ),
                     timeout=self._request_timeout,
                 )
@@ -417,6 +430,7 @@ class LLMGateway:
                         api_key=key_state.key, prompt=prompt, model=pref.model,
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
+                        **self._reasoning_kwargs(pref.provider, task_type),
                     ),
                     timeout=self._request_timeout,
                 )
@@ -453,6 +467,7 @@ class LLMGateway:
                         api_key=api_key, prompt=prompt, model=model,
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
+                        **self._reasoning_kwargs(provider_type, task_type),
                     ),
                     timeout=self._request_timeout,
                 )
@@ -543,6 +558,7 @@ class LLMGateway:
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,
+                    **self._reasoning_kwargs(pref.provider, task_type),
                 ):
                     yield chunk
 
@@ -608,6 +624,7 @@ class LLMGateway:
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,
+                    **self._reasoning_kwargs(provider_type, task_type),
                 ):
                     yield chunk
 

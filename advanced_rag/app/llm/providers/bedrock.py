@@ -59,6 +59,7 @@ class BedrockProvider(LLMProvider):
         system_instruction: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
+        reasoning_effort: Optional[str] = None,
     ) -> LLMResponse:
         """Generate a response via AWS Bedrock Converse API."""
         import asyncio
@@ -78,6 +79,10 @@ class BedrockProvider(LLMProvider):
 
         if system_instruction:
             kwargs["system"] = [{"text": system_instruction}]
+
+        extra = self._reasoning_fields(model, reasoning_effort)
+        if extra:
+            kwargs["additionalModelRequestFields"] = extra
 
         try:
             # boto3 is synchronous — run in thread pool to avoid blocking the event loop
@@ -142,6 +147,7 @@ class BedrockProvider(LLMProvider):
         system_instruction: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 4096,
+        reasoning_effort: Optional[str] = None,
     ) -> AsyncIterator[str]:
         """Stream a response via AWS Bedrock Converse Stream API."""
         import asyncio
@@ -161,6 +167,10 @@ class BedrockProvider(LLMProvider):
 
         if system_instruction:
             kwargs["system"] = [{"text": system_instruction}]
+
+        extra = self._reasoning_fields(model, reasoning_effort)
+        if extra:
+            kwargs["additionalModelRequestFields"] = extra
 
         try:
             # Start streaming — boto3 is sync, run in executor
@@ -221,6 +231,16 @@ class BedrockProvider(LLMProvider):
     @classmethod
     def _effective_max_tokens(cls, max_tokens: Optional[int]) -> int:
         return max(int(max_tokens or 0), cls._MIN_MAX_TOKENS)
+
+    @staticmethod
+    def _reasoning_fields(model: str, reasoning_effort: Optional[str]) -> dict:
+        """gpt-oss reasoning models honor a `reasoning_effort` (low|medium|high) via
+        additionalModelRequestFields — it makes them THINK before answering, which
+        cuts confused SQL and nonsense tool calls. Only attach it for gpt-oss; other
+        Bedrock models (Claude uses `thinking`, Nova has none) would 400 on the field."""
+        if not reasoning_effort:
+            return {}
+        return {"reasoning_effort": reasoning_effort} if "gpt-oss" in (model or "").lower() else {}
 
     def validate_key(self, api_key: str) -> bool:
         """Bedrock uses IAM credentials, not API keys. Always returns True."""

@@ -100,6 +100,10 @@ class EvalResult:
     faithfulness: Optional[float] = None
     answer_relevancy: Optional[float] = None
     retrieved_doc_ids: list[str] = field(default_factory=list)
+    # Claim-level faithfulness detail (RAGAS-style) — what makes the score explainable.
+    n_claims: int = 0
+    n_unsupported: int = 0
+    unsupported_claims: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return self.__dict__
@@ -143,7 +147,14 @@ class RagEvaluator:
                 retrieved_doc_ids=retrieved_ids,
             )
             if self.use_llm_judge and resp.answer:
-                r.faithfulness = await judge_faithfulness(resp.answer, context)
+                # Claim-level faithfulness (RAGAS-style): explainable + lists unsupported claims.
+                from app.eval.faithfulness import verify_faithfulness
+                fr = await verify_faithfulness(resp.answer, context)
+                # Fall back to the coarse single-number judge only if claim-level was unavailable.
+                r.faithfulness = fr.score if fr.score is not None else await judge_faithfulness(resp.answer, context)
+                r.n_claims = fr.n_total
+                r.n_unsupported = len(fr.unsupported)
+                r.unsupported_claims = fr.unsupported
                 r.answer_relevancy = await judge_answer_relevancy(resp.answer, question)
             results.append(r)
 

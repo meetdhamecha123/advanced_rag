@@ -44,6 +44,7 @@ class AgentRunRequest(BaseModel):
     use_reasoning: bool = True
     dry_run: bool = False                    # preview actions without executing them
     history: list[dict] | None = None        # recent {role, content} turns for context
+    deep_research: bool = False              # run the multi-round web research planner
 
 
 class AgentRunResponse(BaseModel):
@@ -106,7 +107,7 @@ async def run_agent_stream(request: AgentRunRequest):
     """
     from app.services.agentic_loop import AgenticLoop
 
-    logger.info(f"🔁 Agentic loop: {request.prompt[:80]}")
+    logger.info(f"🔁 Agentic loop: {request.prompt[:80]} (deep_research={request.deep_research})")
 
     async def event_stream():
         # Drain the loop into a queue so the reader can emit keep-alives whenever
@@ -117,6 +118,18 @@ async def run_agent_stream(request: AgentRunRequest):
             # Own DB session for the full stream — a request-scoped Depends session
             # could be torn down before the generator finishes yielding.
             try:
+                # Deep research mode → the multi-round web planner (its own service),
+                # which streams the SAME event shape as the agentic loop.
+                if request.deep_research:
+                    from app.services.deep_research import DeepResearchService
+                    async for event in DeepResearchService().run_stream(
+                        prompt=request.prompt,
+                        user_id=request.user_id,
+                        history=request.history,
+                        session_id=request.session_id,
+                    ):
+                        await queue.put(("event", event))
+                    return
                 async with AsyncSessionLocal() as db:
                     loop = AgenticLoop()
                     async for event in loop.run_stream(

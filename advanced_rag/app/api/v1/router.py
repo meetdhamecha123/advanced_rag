@@ -2,7 +2,7 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     health, documents, query, cache, chat,
     analytics, ws_chat, monitoring, database, orchestration,
-    integrations, mcp, agent, graphrag,
+    integrations, mcp, agent, graphrag, app_config,
 )
 
 router = APIRouter()
@@ -20,3 +20,4 @@ router.include_router(integrations.router)    # MCP Phase 2 — OAuth integratio
 router.include_router(mcp.router)             # MCP Phase 2 — tool execution
 router.include_router(agent.router)           # Unified Agent — RAG answer + MCP action
 router.include_router(graphrag.router)        # GraphRAG — knowledge-graph build + query
+router.include_router(app_config.router)      # Settings — runtime config (reasoning + research budget)

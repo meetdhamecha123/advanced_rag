@@ -89,6 +89,11 @@ class ValidatorAgent(BaseAgent):
             context.hallucination_risk = "unknown"
             context.is_valid = True
 
+        # Opt-in claim-level faithfulness (RAGAS-style): verify each claim against the
+        # retrieved context. Grounds hallucination_risk in real evidence and caps confidence
+        # so an unfaithful answer can't score "high". Costs one extra LLM pass — hence the flag.
+        await self._maybe_verify_faithfulness(context)
+
         # Determine if answer passes validation
         context.is_valid = context.confidence_score >= self.CONFIDENCE_THRESHOLD
 
@@ -98,6 +103,37 @@ class ValidatorAgent(BaseAgent):
                 f"confidence={context.confidence_score:.2f} "
                 f"hallucination={context.hallucination_risk}"
             )
+
+    async def _maybe_verify_faithfulness(self, context: AgentContext) -> None:
+        """Run claim-level faithfulness when enabled; fold the result into the scores."""
+        from app.config.settings import get_settings
+        if not get_settings().rag_faithfulness_verify:
+            return
+        if not context.answer or not context.retrieved_chunks:
+            return
+        try:
+            from app.eval.faithfulness import verify_faithfulness
+            ctx_text = "\n\n".join(
+                getattr(c, "content", getattr(c, "text", str(c)))
+                for c in context.retrieved_chunks[:12]
+            )
+            fr = await verify_faithfulness(context.answer, ctx_text, gateway=self._gateway)
+            if fr.score is None:
+                return
+            context.hallucination_risk = fr.hallucination_risk
+            # An answer can't be more confident than it is faithful.
+            context.confidence_score = min(context.confidence_score, fr.score)
+            if fr.unsupported:
+                note = f"{len(fr.unsupported)}/{fr.n_total} claims not grounded in sources"
+                context.confidence_reason = (
+                    f"{context.confidence_reason} | {note}" if context.confidence_reason else note
+                )
+            logger.info(
+                f"🔎 Faithfulness {fr.score:.2f} "
+                f"({fr.n_supported}/{fr.n_total} claims grounded) → risk={fr.hallucination_risk}"
+            )
+        except Exception as e:
+            logger.debug(f"faithfulness verify skipped: {e}")
 
     def _parse_response(self, response: str, context: AgentContext) -> None:
         """Parse the validator LLM response."""
