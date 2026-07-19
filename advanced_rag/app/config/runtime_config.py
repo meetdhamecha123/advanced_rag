@@ -21,12 +21,21 @@ from loguru import logger
 # Overridable keys → (kind, min, max). Anything not here is ignored on write.
 _ALLOWED: dict[str, tuple] = {
     "bedrock_reasoning_effort": ("effort", None, None),
+    "agent_max_iterations": ("int", 3, 30),
+    "agent_adaptive_iterations": ("bool", None, None),
+    "agent_adaptive_llm": ("bool", None, None),
+    "agent_verify_completion": ("bool", None, None),
+    "db_schema_sample_values": ("bool", None, None),
+    "db_schema_sample_values_count": ("int", 1, 10),
+    "mcp_auto_confirm": ("bool", None, None),
     "deep_research_max_subquestions": ("int", 1, 12),
     "deep_research_max_rounds": ("int", 1, 5),
     "deep_research_fetch_top": ("int", 0, 20),
     "deep_research_max_cited": ("int", 1, 30),
 }
 _EFFORT_VALUES = {"low", "medium", "high"}
+_TRUE = {"true", "1", "yes", "on"}
+_FALSE = {"false", "0", "no", "off"}
 
 # mtime-keyed cache so hot-path reads don't re-parse the file every call.
 _cache: dict[str, Any] = {}
@@ -67,6 +76,15 @@ def _coerce(key: str, value: Any) -> Any:
         if v not in _EFFORT_VALUES:
             raise ValueError(f"{key} must be one of {sorted(_EFFORT_VALUES)}")
         return v
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value
+        v = str(value).strip().lower()
+        if v in _TRUE:
+            return True
+        if v in _FALSE:
+            return False
+        raise ValueError(f"{key} must be a boolean")
     if kind == "int":
         try:
             v = int(value)
@@ -103,6 +121,20 @@ def effective(settings) -> dict[str, Any]:
     return {
         "bedrock_reasoning_effort": o.get(
             "bedrock_reasoning_effort", settings.bedrock_reasoning_effort),
+        "agent_max_iterations": o.get(
+            "agent_max_iterations", settings.agent_max_iterations),
+        "agent_adaptive_iterations": o.get(
+            "agent_adaptive_iterations", settings.agent_adaptive_iterations),
+        "agent_adaptive_llm": o.get(
+            "agent_adaptive_llm", settings.agent_adaptive_llm),
+        "agent_verify_completion": o.get(
+            "agent_verify_completion", settings.agent_verify_completion),
+        "db_schema_sample_values": o.get(
+            "db_schema_sample_values", settings.db_schema_sample_values),
+        "db_schema_sample_values_count": o.get(
+            "db_schema_sample_values_count", settings.db_schema_sample_values_count),
+        "mcp_auto_confirm": o.get(
+            "mcp_auto_confirm", settings.mcp_auto_confirm),
         "deep_research_max_subquestions": o.get(
             "deep_research_max_subquestions", settings.deep_research_max_subquestions),
         "deep_research_max_rounds": o.get(

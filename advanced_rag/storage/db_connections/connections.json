@@ -1,1 +1,44 @@
-[]
+[
+  {
+    "id": "09ce1910-bdb3-4b66-8b35-d073b2b993bf",
+    "name": "Demo Orders (SQLite)",
+    "connector_type": "sqlite",
+    "created_at": "2026-07-08T15:36:45.229852+00:00",
+    "file_path": "E:\\Advanced_python_skills\\advanced_rag\\storage\\trust_demo\\orders.db",
+    "host": null,
+    "port": null,
+    "database": null,
+    "username": null,
+    "encrypted_password": null,
+    "ssl": false,
+    "options": {}
+  },
+  {
+    "id": "92413830-c997-405b-81bc-3bfa8857a28b",
+    "name": "Demo Inventory (SQLite)",
+    "connector_type": "sqlite",
+    "created_at": "2026-07-08T15:36:45.230382+00:00",
+    "file_path": "E:\\Advanced_python_skills\\advanced_rag\\storage\\trust_demo\\inventory.db",
+    "host": null,
+    "port": null,
+    "database": null,
+    "username": null,
+    "encrypted_password": null,
+    "ssl": false,
+    "options": {}
+  },
+  {
+    "id": "4c5b8ed3-6959-4c40-bf0b-ca43b1adbdff",
+    "name": "Demo Stripe Payments (CSV)",
+    "connector_type": "csv",
+    "created_at": "2026-07-08T15:36:45.231457+00:00",
+    "file_path": "E:\\Advanced_python_skills\\advanced_rag\\storage\\trust_demo\\stripe.csv",
+    "host": null,
+    "port": null,
+    "database": null,
+    "username": null,
+    "encrypted_password": null,
+    "ssl": false,
+    "options": {}
+  }
+]

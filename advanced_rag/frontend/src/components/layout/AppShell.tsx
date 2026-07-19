@@ -23,10 +23,9 @@ export default function AppShell() {
 
   useKeyboardShortcuts();
 
-  const isViewer = location.pathname === '/viewer';
   const isWorkspace = location.pathname === '/';
   const isDatabase = location.pathname === '/database';
-  const isFullWidth = isViewer || isWorkspace || isDatabase;
+  const isFullWidth = isWorkspace || isDatabase;
 
   return (
     <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', bgcolor: 'background.default' }}>

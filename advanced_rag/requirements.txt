@@ -90,3 +90,8 @@ cryptography>=44.0.0
 sqlparse>=0.4.0
 chromadb>=0.5.0
 aiosqlite>=0.19.0
+
+# ── Markdown → PDF for "send as PDF" to Slack (pure-Python, no system deps) ──
+fpdf2>=2.7.0
+# Server-side chart rendering (data → PNG) for charts in PDFs / Slack (Agg backend)
+matplotlib>=3.7.0

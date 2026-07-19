@@ -20,6 +20,13 @@ router = APIRouter(prefix="/config", tags=["config"])
 class RuntimeConfigUpdate(BaseModel):
     """Partial patch — only the fields the user changed are sent (others stay None)."""
     bedrock_reasoning_effort: Optional[str] = None
+    agent_max_iterations: Optional[int] = None
+    agent_adaptive_iterations: Optional[bool] = None
+    agent_adaptive_llm: Optional[bool] = None
+    agent_verify_completion: Optional[bool] = None
+    db_schema_sample_values: Optional[bool] = None
+    db_schema_sample_values_count: Optional[int] = None
+    mcp_auto_confirm: Optional[bool] = None
     deep_research_max_subquestions: Optional[int] = None
     deep_research_max_rounds: Optional[int] = None
     deep_research_fetch_top: Optional[int] = None
@@ -30,7 +37,13 @@ def _payload() -> dict:
     """Current effective config + which keys are user-overridden vs. env default."""
     s = get_settings()
     eff = effective(s)
-    model = (s.bedrock_model_id or "")
+    # Reflect the ACTIVE provider's model (the first entry in LLM_PROVIDER_PRIORITY),
+    # so switching to Claude shows the real model instead of the Bedrock default.
+    _first_provider = (s.llm_provider_priority or "").split(",")[0].strip().lower()
+    if getattr(s, "llm_use_claude", False) or _first_provider == "anthropic":
+        model = (s.anthropic_model or "claude-opus-4-8")
+    else:
+        model = (s.bedrock_model_id or "")
     return {
         "llm": {
             "active_model": model,
@@ -48,6 +61,25 @@ def _payload() -> dict:
                 "profile to switch — no code change needed."
             ),
         },
+        "agent": {
+            # Normal agentic loop (non-Deep-Research) think→act→observe budget.
+            "max_iterations": eff["agent_max_iterations"],
+            # Adaptive depth: auto-pick the cap by complexity (bounded by max_iterations).
+            "adaptive": eff["agent_adaptive_iterations"],
+            # Use a tiny LLM classifier for the adaptive decision (smarter, one extra call).
+            "adaptive_llm": eff["agent_adaptive_llm"],
+            # Persistence-until-satisfied: self-check the answer at finish and keep going
+            # (bounded) if a concrete part of the request is still unmet.
+            "verify_completion": eff["agent_verify_completion"],
+        },
+        "database": {
+            # Feed real per-column example values into the schema the NL2SQL model reads
+            # (better SQL / charts). Off = no sample queries run + no values leave the DB.
+            "sample_values": eff["db_schema_sample_values"],
+            "sample_values_count": eff["db_schema_sample_values_count"],
+        },
+        # Auto-confirm sensitive MCP actions (skip the confirmation modal). Security-relevant.
+        "mcp_auto_confirm": eff["mcp_auto_confirm"],
         "deep_research": {
             "max_subquestions": eff["deep_research_max_subquestions"],
             "max_rounds": eff["deep_research_max_rounds"],

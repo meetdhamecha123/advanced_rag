@@ -22,10 +22,8 @@ import { useTheme, alpha } from '@mui/material/styles';
 const ROUTE_MAP: Record<string, { label: string }> = {
   '/': { label: 'Workspace' },
   '/dashboard': { label: 'Dashboard' },
-  '/chat': { label: 'Chat' },
   '/documents': { label: 'Documents' },
   '/settings': { label: 'Settings' },
-  '/viewer': { label: 'Viewer' },
 };
 
 export default function TopBar() {
@@ -80,11 +78,11 @@ export default function TopBar() {
           </Typography>
         </Box>
 
-        {/* ── Search trigger (navigates to chat) ── */}
+        {/* ── Search trigger (navigates to the Workspace) ── */}
         {!isMobile && (
           <Tooltip title="Search documents (Ctrl+K)" placement="bottom">
             <Box
-              onClick={() => navigate('/chat')}
+              onClick={() => navigate('/')}
               sx={{
                 display: 'flex', alignItems: 'center', gap: 0.75,
                 ml: 2, px: 1.5, py: 0.35,

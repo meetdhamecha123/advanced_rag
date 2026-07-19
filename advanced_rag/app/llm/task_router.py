@@ -84,8 +84,14 @@ def resolve_model(
 # ── Reasoning effort per task (for reasoning models like gpt-oss) ─────────────
 # "Think before answering" is what stops confused SQL and nonsense tool calls,
 # but it costs latency + tokens — so spend it where it matters (planning, SQL,
-# synthesis, validation) and stay cheap on trivial routing/classification.
-_HIGH_EFFORT_TASKS = {TaskType.CODE, TaskType.REASON, TaskType.SYNTHESIZE}
+# validation) and stay cheap on trivial routing/classification.
+#
+# SYNTHESIZE is deliberately NOT high-effort: the answer is generated AFTER the
+# controller has already planned and gathered everything, so it needs little
+# reasoning. High effort here made gpt-oss burn seconds on a hidden reasoning pass
+# BEFORE emitting the first token — the answer then "dumped" all at once and
+# streaming felt broken. Medium effort → first token appears fast → live streaming.
+_HIGH_EFFORT_TASKS = {TaskType.CODE, TaskType.REASON}
 _LOW_EFFORT_TASKS = {TaskType.CLASSIFY, TaskType.FAST}
 
 

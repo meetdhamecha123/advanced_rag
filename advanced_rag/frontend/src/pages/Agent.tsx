@@ -9,7 +9,7 @@
  *     a collapsible left-hand History panel (toggle via the history icon)
  */
 
-import { memo, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react';
 import {
   Box, Paper, Typography, TextField, IconButton, Chip, CircularProgress, Collapse,
   Tooltip, Divider, Dialog, DialogTitle, DialogContent,
@@ -18,20 +18,31 @@ import { useTheme, alpha } from '@mui/material/styles';
 import {
   SendRounded, StopRounded, BoltRounded, AutoAwesomeRounded,
   ExpandMoreRounded, ExpandLessRounded, CheckCircleRounded, ErrorRounded,
-  RadioButtonUncheckedRounded, BuildRounded, HistoryRounded, AddRounded,
+  RadioButtonUncheckedRounded, HistoryRounded, AddRounded,
   DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded,
-  ImageRounded, TableViewRounded, ScheduleRounded, PublicRounded, StorageRounded,
-  TravelExploreRounded,
+  ImageRounded, TableViewRounded, StorageRounded,
+  TravelExploreRounded, CodeRounded, ChatRounded, ViewSidebarRounded, TableChartRounded,
+  PsychologyRounded, FactCheckRounded, PublicRounded,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 
 import { downloadCsv, downloadChartPng, safeFileName } from '@/utils/exportData';
 import MarkdownRenderer from '@/components/common/MarkdownRenderer';
 import ConfirmDialog from '@/components/common/ConfirmDialog';
-import ChartView from '@/components/database/ChartView';
-import DatabasePanel from '@/components/agent/DatabasePanel';
-// Heavy (echarts + echarts-gl) — only loaded when the user opens the Chart Studio.
+import TrustVerdict from '@/components/database/TrustVerdict';
+import type { TrustReport } from '@/stores/useDatabaseStore';
+// The agent DB workspace reuses the Database page's building blocks: a connections rail
+// (with New Connection), a paginated data grid, and a direct-SQL panel.
+import ConnectionList from '@/components/database/ConnectionList';
+import DataGrid from '@/components/database/DataGrid';
+import QueryPanel from '@/components/database/QueryPanel';
+import ConnectionDialog from '@/components/database/ConnectionDialog';
+import { useDatabaseStore } from '@/stores/useDatabaseStore';
+// Heavy (echarts + echarts-gl) — lazy-loaded. MiniDashboard is the default auto view;
+// ChartStudio is the manual "Customize / 3D" builder opened on demand.
+const MiniDashboard = lazy(() => import('@/components/database/MiniDashboard'));
 const ChartStudio = lazy(() => import('@/components/database/ChartStudio'));
+const FullDashboard = lazy(() => import('@/components/database/FullDashboard'));
 import type { ChartSpec } from '@/stores/useDatabaseStore';
 import { getConnectionStatus } from '@/api/integrations';
 import {
@@ -41,7 +52,7 @@ import {
   type ConfirmationRequiredEvent, type SearchPayload,
 } from '@/api/agent';
 import {
-  useAgentStore, type AgentMessage, type TimelineItem,
+  useAgentStore, type AgentMessage, type TimelineItem, type DashboardPanel,
   type DbTimelineItem, type DbResultPreview,
 } from '@/stores/useAgentStore';
 
@@ -109,6 +120,8 @@ function applyDbSubstep(timeline: TimelineItem[], data: DbSubstepEvent): Timelin
     return patchDb(timeline, data.parent, { results: ev.data as DbResultPreview });
   if (ev.type === 'chart' && ev.data && typeof ev.data === 'object')
     return patchDb(timeline, data.parent, { chart: ev.data as ChartSpec });
+  if (ev.type === 'trust' && ev.data && typeof ev.data === 'object')
+    return patchDb(timeline, data.parent, { trust: ev.data as TrustReport });
   return timeline;
 }
 
@@ -251,9 +264,12 @@ function DbResultCard({ item }: { item: DbTimelineItem }) {
   const savePng = () =>
     downloadChartPng(chartBoxRef.current, `${fileBase}.png`, theme.palette.background.paper);
   return (
-    <Paper variant="outlined" sx={{ mt: 1.25, p: 1.25, borderRadius: 2 }}>
+    <Paper variant="outlined" sx={{ mt: 1.25, p: 1.25, borderRadius: 2, minWidth: 0, overflow: 'hidden' }}>
+      {/* The rich trust verdict is the headline of the answer; it supersedes the
+          compact chip when present. */}
+      {item.trust && <TrustVerdict report={item.trust} />}
       <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap', mb: 0.75 }}>
-        {item.verification && (
+        {item.verification && !item.trust && (
           <Chip
             size="small"
             label={item.verification.label}
@@ -269,7 +285,7 @@ function DbResultCard({ item }: { item: DbTimelineItem }) {
           <Chip
             key={v}
             size="small"
-            label={v === 'table' ? 'Table' : 'Chart'}
+            label={v === 'table' ? 'Table' : 'Dashboard'}
             onClick={() => setUserView(v)}
             color={effectiveView === v ? 'primary' : 'default'}
             variant={effectiveView === v ? 'filled' : 'outlined'}
@@ -305,8 +321,10 @@ function DbResultCard({ item }: { item: DbTimelineItem }) {
         />
       </Box>
       {effectiveView === 'chart' && hasChart ? (
-        <Box ref={chartBoxRef} sx={{ height: 320, position: 'relative' }}>
-          <ChartView spec={item.chart!} columns={cols} rows={rows} />
+        <Box ref={chartBoxRef} sx={{ position: 'relative' }}>
+          <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress size={22} /></Box>}>
+            <MiniDashboard columns={cols} rows={rows} chart={item.chart!} question={item.question} />
+          </Suspense>
         </Box>
       ) : (
         <DbMiniTable results={item.results} />
@@ -357,7 +375,7 @@ function summarizeAnswer(text: string): string {
     .replace(/^\s*[-=]{3,}\s*$/gm, '')      // rules / separators
     .replace(/\s+/g, ' ')
     .trim();
-  if (t.length > 240) t = `${t.slice(0, 240).replace(/\s+\S*$/, '')}…`;
+  if (t.length > 800) t = `${t.slice(0, 800).replace(/\s+\S*$/, '')}…`;
   return t;
 }
 
@@ -366,12 +384,21 @@ function oneLine(s: string, max: number): string {
   return t.length > max ? `${t.slice(0, max).replace(/\s+\S*$/, '')}…` : t;
 }
 
+// Keep the MOST RECENT assistant answer near-verbatim (tables + detail intact) so a
+// follow-up like "send it to Slack", "email that", or "make it a PDF" can act on the
+// EXISTING content instead of re-gathering it. Capped so one big answer can't blow the
+// context window.
+function keepAnswerFull(text: string, max = 24000): string {
+  const t = text.trim();
+  return t.length > max ? `${t.slice(0, max)}\n…[truncated]` : t;
+}
+
 // How much of the chat to remember. Recent turns are kept in (summarized) detail;
 // everything older is collapsed into a one-line recap of the user's questions so the
 // agent can still recall "what did I ask earlier" across the whole session — cheaply,
 // since questions are short (no answers/CSV/tables re-sent).
-const RECENT_MSGS = 8;          // last ~4 exchanges kept in detail
-const MAX_OLDER_QS = 12;        // earlier questions to keep for recall
+const RECENT_MSGS = 14;         // last ~7 exchanges kept in detail (big context window now)
+const MAX_OLDER_QS = 24;        // earlier questions to keep for whole-session recall
 
 // Build the conversation memory sent with each request.
 function buildHistory(msgs: AgentMessage[]): { role: string; content: string }[] {
@@ -391,13 +418,22 @@ function buildHistory(msgs: AgentMessage[]): { role: string; content: string }[]
     out.push({ role: 'user', content: recap });
   }
 
-  // Recent turns in detail (assistant answers summarized to keep tokens sane).
-  for (const m of recent) {
+  // Index of the LAST assistant answer — kept full so "send it / email that / make a PDF"
+  // follow-ups reuse it instead of re-gathering. Older answers stay summarized (token-cheap).
+  let lastAssistantIdx = -1;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    if (recent[i].role === 'assistant') { lastAssistantIdx = i; break; }
+  }
+
+  // Recent turns in detail (older assistant answers summarized to keep tokens sane).
+  recent.forEach((m, i) => {
     out.push({
       role: m.role,
-      content: m.role === 'assistant' ? summarizeAnswer(m.content) : oneLine(m.content, 400),
+      content: m.role !== 'assistant'
+        ? oneLine(m.content, 400)
+        : i === lastAssistantIdx ? keepAnswerFull(m.content) : summarizeAnswer(m.content),
     });
-  }
+  });
   return out;
 }
 
@@ -437,6 +473,12 @@ function SearchResultsCard({ search }: { search: SearchPayload }) {
   const isDark = theme.palette.mode === 'dark';
   return (
     <Box sx={{ mt: 0.5 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.5 }}>
+        <PublicRounded sx={{ fontSize: 13, color: 'text.disabled' }} />
+        <Typography variant="caption" sx={{ color: 'text.disabled', fontWeight: 600, letterSpacing: '.01em' }}>
+          Searched the web
+        </Typography>
+      </Box>
       <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 1 }}>
         <Typography variant="body2" sx={{ color: 'text.primary', fontWeight: 500, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {search.query || 'Web search'}
@@ -489,7 +531,185 @@ function SearchResultsCard({ search }: { search: SearchPayload }) {
   );
 }
 
-// ── Live thinking-process timeline ────────────────────────────────────────────
+// ── Live thinking-process timeline (premium, Claude-style) ───────────────────
+// A trace you actually enjoy watching: a shimmering "Thinking" header, a gradient
+// rail, pulsing live nodes, colour-coded tool chips, the deterministic plan as a
+// checklist card, and the verifier's verdict — each step easing in as it arrives.
+
+const PROVIDER_COLOR: Record<string, string> = {
+  web: '#06B6D4', slack: '#E01E5A', gmail: '#EA4335',
+  drive: '#F9AB00', docs: '#4285F4', sheets: '#0F9D58',
+};
+
+/** Colour-coded chip for a tool call — `provider.action` readable at a glance. */
+function ToolChip({ provider, action, status }: { provider: string; action: string; status: string }) {
+  const base = PROVIDER_COLOR[provider] ?? '#8B5CF6';
+  const failed = status === 'failed';
+  const c = failed ? '#EF4444' : base;
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: 'inline-flex', alignItems: 'center', gap: 0.45, flexShrink: 0,
+        px: 0.7, py: 0.2, borderRadius: 1.5,
+        border: `1px solid ${alpha(c, 0.4)}`, bgcolor: alpha(c, 0.1), color: c,
+        fontFamily: 'ui-monospace, monospace', fontSize: 10.5, fontWeight: 700,
+        ...(status === 'running' && {
+          animation: 'chipGlow 1.5s ease-in-out infinite',
+          '@keyframes chipGlow': { '0%,100%': { opacity: 0.55 }, '50%': { opacity: 1 } },
+        }),
+      }}
+    >
+      <Box sx={{ width: 5, height: 5, borderRadius: '50%', bgcolor: 'currentColor' }} />
+      {provider}.{action}
+    </Box>
+  );
+}
+
+// Phase → the leading icon: brain for reasoning, globe for a web search, DB for a query,
+// sparkle for the plan, a fact-check for the verifier, a tick for finish. Gives each step a
+// recognisable identity (Claude-style) instead of a uniform dot.
+function iconFor(it: TimelineItem): ElementType {
+  if (it.kind === 'db') return StorageRounded;
+  if (it.kind === 'action') return it.search ? PublicRounded : BoltRounded;
+  switch (it.phase) {
+    case 'retrieve': return TravelExploreRounded;
+    case 'plan': return AutoAwesomeRounded;
+    case 'verify': return FactCheckRounded;
+    case 'finish': return CheckCircleRounded;
+    case 'give_up': return ErrorRounded;
+    default: return PsychologyRounded;   // start / reason / general thinking
+  }
+}
+
+/** Rail node: a soft pulsing dot while live, the step's phase icon (muted) when done. */
+function StepNode({ status, Icon }: { status: string; Icon: ElementType }) {
+  const theme = useTheme();
+  if (status === 'running') {
+    return (
+      <Box sx={{ position: 'relative', width: 18, height: 18, display: 'grid', placeItems: 'center' }}>
+        <Box sx={{
+          position: 'absolute', inset: 0, borderRadius: '50%',
+          border: `2px solid ${alpha(theme.palette.primary.main, 0.5)}`,
+          animation: 'ringPulse 1.6s ease-out infinite',
+          '@keyframes ringPulse': {
+            '0%': { transform: 'scale(0.45)', opacity: 1 },
+            '100%': { transform: 'scale(1.45)', opacity: 0 },
+          },
+        }} />
+        <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: 'primary.main' }} />
+      </Box>
+    );
+  }
+  if (status === 'failed') return <ErrorRounded sx={{ fontSize: 15, color: 'error.main' }} />;
+  const c = Icon === CheckCircleRounded ? alpha(theme.palette.success.main, 0.8) : alpha(theme.palette.text.primary, 0.5);
+  return <Icon sx={{ fontSize: 15, color: c }} />;
+}
+
+/** The deterministic execution plan → a highlighted checklist card. */
+function PlanCard({ title, detail }: { title: string; detail: string }) {
+  const theme = useTheme();
+  const summary = title.includes('·') ? title.split('·').slice(1).join('·').trim() : '';
+  const lines = (detail || '')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('-') || /^\d+\./.test(l));
+  return (
+    <Box sx={{
+      borderRadius: 2, p: 1, mt: 0.1,
+      border: `1px solid ${alpha(theme.palette.primary.main, 0.3)}`,
+      bgcolor: alpha(theme.palette.primary.main, 0.06),
+    }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, flexWrap: 'wrap', mb: lines.length ? 0.6 : 0 }}>
+        <Box component="span" sx={{
+          fontSize: 9, fontWeight: 800, letterSpacing: '.12em', px: 0.6, py: 0.2,
+          borderRadius: 0.8, color: '#fff', bgcolor: 'primary.main',
+        }}>PLAN</Box>
+        {summary && (
+          <Typography sx={{ fontSize: 11, fontWeight: 700, color: 'primary.main', fontFamily: 'ui-monospace, monospace' }}>
+            {summary}
+          </Typography>
+        )}
+      </Box>
+      {lines.slice(0, 9).map((l, i) => (
+        <Box key={i} sx={{ display: 'flex', gap: 0.7, alignItems: 'flex-start', py: 0.12 }}>
+          <Box sx={{ mt: '6px', width: 4, height: 4, borderRadius: '50%', flexShrink: 0,
+            bgcolor: alpha(theme.palette.primary.main, 0.65) }} />
+          <Typography sx={{ fontSize: 11.5, lineHeight: 1.45, color: 'text.secondary' }}>
+            {l.replace(/^-\s*/, '')}
+          </Typography>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+/** Verifier verdict → a pass/fail pill. */
+function VerdictChip({ title, detail, failed }: { title: string; detail: string; failed: boolean }) {
+  const c = failed ? '#F59E0B' : '#10B981';
+  return (
+    <Box>
+      <Box component="span" sx={{
+        display: 'inline-flex', alignItems: 'center', gap: 0.5,
+        px: 0.8, py: 0.25, borderRadius: 1.5,
+        border: `1px solid ${alpha(c, 0.4)}`, bgcolor: alpha(c, 0.12), color: c,
+        fontSize: 11, fontWeight: 700,
+      }}>
+        {failed ? '⚠' : '✓'} {title}
+      </Box>
+      {failed && detail && (
+        <Typography sx={{ display: 'block', mt: 0.35, fontSize: 11, color: 'warning.main', lineHeight: 1.4 }}>
+          {detail}
+        </Typography>
+      )}
+    </Box>
+  );
+}
+
+// A blinking "typing" caret appended to the answer while it streams (Claude/Opus feel).
+function StreamCaret() {
+  return (
+    <Box component="span" sx={{
+      display: 'inline-block', width: '2px', height: '1.05em', ml: '2px',
+      verticalAlign: 'text-bottom', borderRadius: '1px', bgcolor: 'primary.main',
+      animation: 'caretBlink 1s steps(1) infinite',
+      '@keyframes caretBlink': { '0%,49%': { opacity: 1 }, '50%,100%': { opacity: 0 } },
+    }} />
+  );
+}
+
+// Shown while the model is composing the answer but hasn't emitted a token yet — a soft
+// shimmering "Writing the answer" with three drifting dots.
+function WritingIndicator() {
+  const theme = useTheme();
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.75, mt: 0.5 }}>
+      <AutoAwesomeRounded sx={{
+        fontSize: 15, color: 'primary.main',
+        animation: 'spark 1.6s ease-in-out infinite',
+        '@keyframes spark': { '0%,100%': { opacity: 0.45, transform: 'scale(0.9)' }, '50%': { opacity: 1, transform: 'scale(1.12)' } },
+      }} />
+      <Typography sx={{
+        fontSize: 12.5, fontWeight: 600,
+        background: `linear-gradient(90deg, ${theme.palette.text.disabled} 20%, ${theme.palette.primary.main} 50%, ${theme.palette.text.disabled} 80%)`,
+        backgroundSize: '200% 100%', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent',
+        animation: 'shimmer 2s linear infinite',
+        '@keyframes shimmer': { '0%': { backgroundPosition: '200% 0' }, '100%': { backgroundPosition: '-200% 0' } },
+      }}>
+        Writing the answer
+      </Typography>
+      <Box sx={{ display: 'flex', gap: 0.4 }}>
+        {[0, 1, 2].map((i) => (
+          <Box key={i} sx={{
+            width: 4, height: 4, borderRadius: '50%', bgcolor: alpha(theme.palette.primary.main, 0.6),
+            animation: 'writeDot 1.2s ease-in-out infinite', animationDelay: `${i * 0.16}s`,
+            '@keyframes writeDot': { '0%,60%,100%': { transform: 'translateY(0)', opacity: 0.4 }, '30%': { transform: 'translateY(-4px)', opacity: 1 } },
+          }} />
+        ))}
+      </Box>
+    </Box>
+  );
+}
 
 const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { items: TimelineItem[]; streaming?: boolean }) {
   const theme = useTheme();
@@ -497,98 +717,160 @@ const ThinkingTimeline = memo(function ThinkingTimeline({ items, streaming }: { 
   const [open, setOpen] = useState(!!streaming);
   if (!items.length) return null;
 
-  const paperBg = isDark ? '#101216' : '#fff';
-  const lineColor = alpha(theme.palette.text.primary, isDark ? 0.12 : 0.1);
+  const toolCount = items.filter((i) => i.kind === 'action' || i.kind === 'db').length;
+  const nodeBg = isDark ? '#101216' : '#fff';
+  // The current activity — shown as a gray-italic subtitle while thinking (Claude-style).
+  const last = items[items.length - 1];
+  const currentActivity = last
+    ? (last.kind === 'thinking' ? last.title
+      : last.kind === 'db' ? (last.question ? `Querying: ${last.question}` : 'Querying the database')
+      : (last.label || `${last.provider}.${last.action}`))
+    : '';
 
   return (
     <Paper
       variant="outlined"
       sx={{
-        mt: 1, p: 1, borderRadius: 2,
-        borderColor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.1),
+        mt: 1, p: 1.15, borderRadius: 2.5,
+        borderColor: streaming
+          ? alpha(theme.palette.primary.main, 0.35)
+          : alpha(theme.palette.text.primary, isDark ? 0.12 : 0.1),
         bgcolor: alpha(theme.palette.text.primary, isDark ? 0.03 : 0.015),
+        transition: 'border-color .35s ease',
       }}
     >
+      {/* ── Header ── */}
       <Box
         onClick={() => setOpen((o) => !o)}
-        sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer', userSelect: 'none' }}
+        sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, cursor: 'pointer', userSelect: 'none' }}
       >
-        <AutoAwesomeRounded
-          sx={{
-            fontSize: 16, color: theme.palette.primary.main,
-            ...(streaming && {
-              animation: 'agentpulse 1.2s ease-in-out infinite',
-              '@keyframes agentpulse': { '0%, 100%': { opacity: 0.4 }, '50%': { opacity: 1 } },
-            }),
-          }}
-        />
-        <Typography variant="caption" sx={{ fontWeight: 600, color: theme.palette.text.secondary }}>
-          {streaming ? 'Thinking…' : `Reasoning · ${items.length} step${items.length === 1 ? '' : 's'}`}
-        </Typography>
-        <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', color: theme.palette.text.disabled }}>
+        <AutoAwesomeRounded sx={{
+          fontSize: 16, mt: '1px', flexShrink: 0, color: 'primary.main',
+          ...(streaming && {
+            animation: 'spark 1.6s ease-in-out infinite',
+            '@keyframes spark': {
+              '0%,100%': { opacity: 0.45, transform: 'scale(0.9)' },
+              '50%': { opacity: 1, transform: 'scale(1.1)' },
+            },
+          }),
+        }} />
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+            {streaming ? (
+              <Typography sx={{
+                fontSize: 12.5, fontWeight: 700,
+                background: `linear-gradient(90deg, ${theme.palette.text.disabled} 20%, ${theme.palette.primary.main} 50%, ${theme.palette.text.disabled} 80%)`,
+                backgroundSize: '200% 100%',
+                WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent',
+                animation: 'shimmer 2s linear infinite',
+                '@keyframes shimmer': {
+                  '0%': { backgroundPosition: '200% 0' },
+                  '100%': { backgroundPosition: '-200% 0' },
+                },
+              }}>
+                Thinking…
+              </Typography>
+            ) : (
+              <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary' }}>
+                Reasoning · {items.length} step{items.length === 1 ? '' : 's'}
+              </Typography>
+            )}
+            {toolCount > 0 && (
+              <Box component="span" sx={{
+                fontSize: 9.5, fontWeight: 700, px: 0.6, py: 0.15, borderRadius: 1,
+                color: 'text.secondary', bgcolor: alpha(theme.palette.text.primary, 0.07),
+              }}>
+                {toolCount} tool{toolCount === 1 ? '' : 's'}
+              </Box>
+            )}
+          </Box>
+          {/* Gray-italic "what it's doing right now" line, like Claude's research trace */}
+          {streaming && currentActivity && (
+            <Typography noWrap sx={{
+              fontSize: 12, fontStyle: 'italic', color: 'text.disabled', mt: 0.25,
+              maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis',
+            }}>
+              {currentActivity}
+            </Typography>
+          )}
+        </Box>
+        <Box sx={{ display: 'flex', color: 'text.disabled', mt: '1px', flexShrink: 0 }}>
           {open ? <ExpandLessRounded sx={{ fontSize: 18 }} /> : <ExpandMoreRounded sx={{ fontSize: 18 }} />}
         </Box>
       </Box>
 
+      {/* ── Steps ── */}
       <Collapse in={open}>
-        <Box
-          sx={{
-            position: 'relative', mt: 1,
-            '&::before': {
-              content: '""', position: 'absolute', left: 10, top: 6, bottom: 6,
-              width: 2, bgcolor: lineColor,
-            },
-          }}
-        >
-          {items.map((it, i) => (
-            <Box key={i} sx={{ position: 'relative', pl: 3.25, py: 0.4, minHeight: 20 }}>
+        <Box sx={{
+          position: 'relative', mt: 1,
+          '&::before': {
+            content: '""', position: 'absolute', left: 9, top: 8, bottom: 8, width: 2, borderRadius: 1,
+            background: `linear-gradient(180deg, ${alpha(theme.palette.primary.main, 0.4)}, ${alpha(theme.palette.text.primary, isDark ? 0.1 : 0.08)})`,
+          },
+        }}>
+          {items.map((it, i) => {
+            const status = it.kind === 'db'
+              ? (it.status === 'awaiting_confirmation' ? 'running' : it.status)
+              : it.status;
+            const isPlan = it.kind === 'thinking' && it.phase === 'plan';
+            const isVerify = it.kind === 'thinking' && it.phase === 'verify';
+            return (
               <Box
+                key={i}
                 sx={{
-                  position: 'absolute', left: 0, top: 4, width: 20, height: 20,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  borderRadius: '50%', bgcolor: paperBg,
+                  position: 'relative', pl: 3.5, py: 0.45, minHeight: 20,
+                  animation: 'stepIn .3s ease-out both',
+                  animationDelay: `${Math.min(i, 8) * 28}ms`,
+                  '@keyframes stepIn': {
+                    from: { opacity: 0, transform: 'translateY(3px)' },
+                    to: { opacity: 1, transform: 'none' },
+                  },
                 }}
               >
-                {it.kind === 'thinking'
-                  ? <ScheduleRounded sx={{ fontSize: 13, color: theme.palette.text.disabled }} />
-                  : it.kind === 'db'
-                    ? <StorageRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
-                    : it.provider === 'web'
-                      ? <PublicRounded sx={{ fontSize: 13, color: theme.palette.primary.main }} />
-                      : <BuildRounded sx={{ fontSize: 13, color: theme.palette.text.secondary }} />}
-              </Box>
+                <Box sx={{
+                  position: 'absolute', left: 0, top: 3, width: 19, height: 19,
+                  display: 'grid', placeItems: 'center', borderRadius: '50%', bgcolor: nodeBg,
+                }}>
+                  <StepNode status={status} Icon={iconFor(it)} />
+                </Box>
 
-              {it.kind === 'thinking' ? (
-                // A single flowing thought (Claude-style) — the model's own reasoning.
-                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.75 }}>
-                  <Typography variant="body2" sx={{ color: 'text.secondary', whiteSpace: 'pre-wrap', lineHeight: 1.5, fontSize: 12.5, flex: 1 }}>
+                {isPlan ? (
+                  <PlanCard title={it.title} detail={it.detail || ''} />
+                ) : isVerify ? (
+                  <VerdictChip title={it.title} detail={it.detail || ''}
+                    failed={/fail/i.test(it.title)} />
+                ) : it.kind === 'thinking' ? (
+                  <Typography sx={{
+                    color: 'text.secondary', whiteSpace: 'pre-wrap',
+                    lineHeight: 1.62, fontSize: 13,
+                  }}>
                     {(it.detail && it.detail.trim()) || it.title}
                   </Typography>
-                  {it.status === 'running' && <StatusMarker status="running" />}
-                </Box>
-              ) : it.kind === 'db' ? (
-                <DbTimelineBlock item={it} />
-              ) : it.search && it.search.results.length > 0 ? (
-                // Web search → a research-trace card (favicons + titles + domains).
-                <SearchResultsCard search={it.search} />
-              ) : (
-                // Any other tool action (fetch_url, Gmail, Drive, Slack…): clean label + status.
-                <Box>
-                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flexWrap: 'wrap' }}>
-                    <Typography variant="body2" sx={{ color: 'text.primary', fontWeight: 500, fontSize: 12.5, wordBreak: 'break-word' }}>
-                      {it.label || `${it.provider}.${it.action}`}
-                    </Typography>
-                    <StatusMarker status={it.status} />
+                ) : it.kind === 'db' ? (
+                  <DbTimelineBlock item={it} />
+                ) : it.search && it.search.results.length > 0 ? (
+                  <SearchResultsCard search={it.search} />
+                ) : (
+                  <Box>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, flexWrap: 'wrap' }}>
+                      <ToolChip provider={it.provider} action={it.action} status={it.status} />
+                      <Typography sx={{
+                        color: 'text.primary', fontWeight: 500, fontSize: 12.5,
+                        wordBreak: 'break-word', minWidth: 0,
+                      }}>
+                        {it.label || ''}
+                      </Typography>
+                    </Box>
+                    {it.status === 'failed' && it.summary && (
+                      <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25, wordBreak: 'break-word' }}>
+                        {it.summary.slice(0, 200)}
+                      </Typography>
+                    )}
                   </Box>
-                  {it.status === 'failed' && it.summary && (
-                    <Typography variant="caption" sx={{ display: 'block', color: 'error.main', mt: 0.25, wordBreak: 'break-word' }}>
-                      {it.summary.slice(0, 200)}
-                    </Typography>
-                  )}
-                </Box>
-              )}
-            </Box>
-          ))}
+                )}
+              </Box>
+            );
+          })}
         </Box>
       </Collapse>
     </Paper>
@@ -661,8 +943,45 @@ function HistoryPanel({
 
 // ── Page ──────────────────────────────────────────────────────────────────────
 
+// Left-rail width for the connections / history sidebar.
+const LEFT_W = 236;
+const RIGHT_MIN_W = 340;
+const RIGHT_MAX_W = 760;
+const RIGHT_DEFAULT_W = 468;
+
+// Natural-language triggers for the whole-database dashboard (only when a DB is selected).
+// Direct: "dashboard", "all the charts", "analyze the whole database".
+const DASHBOARD_INTENT =
+  /\bdashboards?\b|\ball (of )?(the )?charts?\b|analyz\w*\s+(the\s+)?(whole|entire|full|complete)\s+(data\s?base|db)|full\s+(db\s+)?analysis/i;
+// Combined: a request to DELIVER a data artifact (a document / PDF / report to Slack). We
+// route these to the dashboard flow — that's where the reliable chart→PDF→Slack pipeline
+// lives (the normal agent tries Google Docs, which 403s). e.g. "create a document with the
+// product totals and send it to #social", "analyze customer data → Slack as a PDF".
+const DELIVER_INTENT = /\b(slack|pdf|documents?|docs?|reports?|files?|export|send|share|post|attach)\b/i;
+const DATA_INTENT = /\b(analy[sz]\w*|reports?|insights?|charts?|graphs?|visuali\w*|dashboards?|metrics?|data|totals?|summary|sales|orders?|products?|customers?|revenue|database|records?)\b/i;
+
+function wantsDashboard(text: string): boolean {
+  return DASHBOARD_INTENT.test(text) || (DELIVER_INTENT.test(text) && DATA_INTENT.test(text));
+}
+
+// "Send the ABOVE / this data / that report to Slack" → a REUSE request. It must NOT rebuild
+// the dashboard (re-plan + re-query) — it should take what is already on screen and send it.
+// Mirrors the backend wants_reuse; "this/that" only count with a result-noun to avoid firing
+// on "sales this month".
+const REUSE_RE =
+  /\b(above|previous|prior)\b|\b(send|share|post|export|e-?mail|deliver|forward|give)\b[^.?!]{0,24}\b(it|that|the\s+(result|report|answer|data|dashboard|analysis|charts?|table|file)|this\s+(report|data|dashboard|result|analysis|chart|file))\b/i;
+// A gather/produce verb means the content is being MADE this turn ("analyze sales and send
+// it") → build+send, NOT reuse. Mirrors the backend so routing agrees.
+const GATHER_RE =
+  /\b(give me|get|find|fetch|search|look up|latest|news|generate|create|make|build|compile|gather|pull|prepare|draft|research|analy[sz]e|summar\w*|list|show|write|produce|calculate|compute|download|retrieve)\b/i;
+function isReuseRequest(text: string): boolean {
+  const t = text || '';
+  return REUSE_RE.test(t) && !GATHER_RE.test(t);
+}
+
 export default function Agent() {
   const theme = useTheme();
+  const isDark = theme.palette.mode === 'dark';
   const { enqueueSnackbar } = useSnackbar();
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -671,15 +990,41 @@ export default function Agent() {
   const setActive = useAgentStore((s) => s.setActive);
   const saveMessages = useAgentStore((s) => s.saveMessages);
 
+  // The agent's DB scope = the checkboxes in the connections rail (shared store, like the
+  // Database page). ConnectionList drives these; the agent queries only the checked DBs.
+  // (New Connection lives in ConnectionList's own "+" button.)
+  const selectedConnIds = useDatabaseStore((s) => s.selectedConnectionIds);
+
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [deepResearch, setDeepResearch] = useState(false);
   const [userId, setUserId] = useState('');
   const [confirmReq, setConfirmReq] = useState<ConfirmationRequiredEvent | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(true);
-  const [leftTab, setLeftTab] = useState<'history' | 'data'>('history');
-  const [selectedConnIds, setSelectedConnIds] = useState<string[]>([]);
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
+  const [leftTab, setLeftTab] = useState<'connections' | 'history'>('connections');
+  const [rightMode, setRightMode] = useState<'chat' | 'sql'>('chat');
+  const [rightW, setRightW] = useState(RIGHT_DEFAULT_W);
+
+  // Right-panel drag resizer (mirrors the Database page).
+  const dragging = useRef(false);
+  const dragX0 = useRef(0);
+  const dragW0 = useRef(RIGHT_DEFAULT_W);
+  const onDragStart = useCallback((e: React.MouseEvent) => {
+    dragging.current = true; dragX0.current = e.clientX; dragW0.current = rightW;
+    document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none';
+    const onMove = (ev: MouseEvent) => {
+      if (!dragging.current) return;
+      const delta = dragX0.current - ev.clientX;
+      setRightW(Math.min(RIGHT_MAX_W, Math.max(RIGHT_MIN_W, dragW0.current + delta)));
+    };
+    const onUp = () => {
+      dragging.current = false; document.body.style.cursor = ''; document.body.style.userSelect = '';
+      document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
+    };
+    document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+  }, [rightW]);
 
   const awaitingRef = useRef(false);       // paused mid-loop, waiting on the user
   const sessionIdRef = useRef<string>(''); // persist target across pause/resume
@@ -687,12 +1032,24 @@ export default function Agent() {
   const messagesRef = useRef<AgentMessage[]>([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
 
-  // Restore the active session's messages on first mount.
+  const fetchSessions = useAgentStore((s) => s.fetchSessions);
+  const fetchSessionMessages = useAgentStore((s) => s.fetchSessionMessages);
+  const loaded = useAgentStore((s) => s.loaded);
+
+  // Fetch sessions from backend on first mount (replaces localStorage hydration).
   useEffect(() => {
-    if (activeId) {
-      const s = useAgentStore.getState().sessions.find((x) => x.id === activeId);
-      if (s) setMessages(s.messages);
-    }
+    fetchSessions().then(() => {
+      const state = useAgentStore.getState();
+      if (state.activeId) {
+        // Load messages for the active session from SQLite
+        state.fetchSessionMessages(state.activeId).then((msgs) => {
+          if (msgs.length > 0) setMessages(msgs);
+        });
+      }
+    });
+    // Start clean: the DB store is shared with the Database page, so drop any table it
+    // left open — the agent must open with the FULL centred chat, not a data view.
+    useDatabaseStore.getState().setActiveTable(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -706,10 +1063,7 @@ export default function Agent() {
         const primary = google || connections.find((c) => c.user_id);
         if (primary?.user_id) setUserId(primary.user_id);
       })
-      .catch(() => {
-        const stored = localStorage.getItem('mcp_user_id');
-        if (stored) setUserId(stored);
-      });
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -743,9 +1097,17 @@ export default function Agent() {
 
   const loadSession = useCallback((id: string) => {
     if (isSending) abortRef.current?.abort();
-    const s = useAgentStore.getState().sessions.find((x) => x.id === id);
     setActive(id);
-    setMessages(s ? s.messages : []);
+    // Load messages from the backend (SQLite) instead of in-memory/localStorage
+    const cached = useAgentStore.getState().sessions.find((x) => x.id === id);
+    if (cached && cached.messages.length > 0) {
+      setMessages(cached.messages);
+    } else {
+      setMessages([]);
+      useAgentStore.getState().fetchSessionMessages(id).then((msgs) => {
+        if (msgs.length > 0) setMessages(msgs);
+      });
+    }
   }, [isSending, setActive]);
 
   const newChat = useCallback(() => {
@@ -835,6 +1197,50 @@ export default function Agent() {
       const text = (override || input).trim();
       if (!text || isSending) return;
 
+      // Whole-database dashboard: if the user asks for charts / a dashboard / to analyze the
+      // database (optionally "send to Slack as a PDF") AND a database is selected, render the
+      // multi-panel FullDashboard (self-streams verified panels + has the chart→PDF→Slack
+      // send flow) instead of the normal single-answer agent run.
+      if (selectedConnIds.length > 0 && wantsDashboard(text)) {
+        // REUSE ("send the ABOVE / this data to Slack"): do NOT rebuild. If a dashboard is
+        // already on screen, just trigger ITS Slack send on the panels it already rendered
+        // (flip autoSlack on the existing message → its send flow fires, no re-plan/re-query).
+        if (isReuseRequest(text)) {
+          let hasDash = false;
+          for (let i = messagesRef.current.length - 1; i >= 0; i--) {
+            if (messagesRef.current[i].role === 'assistant' && messagesRef.current[i].dashboard) { hasDash = true; break; }
+          }
+          if (hasDash) {
+            if (!override) setInput('');
+            setMessages((prev) => {
+              let idx = -1;
+              for (let i = prev.length - 1; i >= 0; i--) {
+                if (prev[i].role === 'assistant' && prev[i].dashboard) { idx = i; break; }
+              }
+              if (idx < 0) return prev;
+              const next = [...prev];
+              next[idx] = { ...next[idx], dashboard: { ...next[idx].dashboard!, goal: text, autoSlack: true } };
+              return [...next, { role: 'user', content: text }];
+            });
+            enqueueSnackbar('Sending the dashboard above to Slack — no rebuild', { variant: 'info', autoHideDuration: 3000 });
+            return;
+          }
+          // Reuse, but nothing to reuse as a dashboard → fall through to the normal agent run,
+          // which reuses the prior ANSWER via the backend (wants_reuse) instead of rebuilding.
+        } else {
+          if (!override) setInput('');
+          const sid = useAgentStore.getState().activeId || newSession();
+          sessionIdRef.current = sid;
+          const autoSlack = /\b(slack|send|share|post)\b/i.test(text);
+          setMessages((prev) => [
+            ...prev,
+            { role: 'user', content: text },
+            { role: 'assistant', content: '', dashboard: { connectionId: selectedConnIds[0], goal: text, autoSlack } },
+          ]);
+          return;
+        }
+      }
+
       if (!override) setInput('');
       const sessionId = useAgentStore.getState().activeId || newSession();
       sessionIdRef.current = sessionId;
@@ -855,7 +1261,8 @@ export default function Agent() {
           {
             prompt: text, user_id: userId, document_ids: null,
             // Always send the checkbox selection (even []). An empty array means
-            // "no database selected" → the agent gets no DB access. See DatabasePanel.
+            // "no database selected" → the agent gets no DB access. Driven by the
+            // Connections rail (ConnectionList → useDatabaseStore.selectedConnectionIds).
             connection_ids: selectedConnIds,
             session_id: sessionId, history: priorHistory,
             deep_research: deepResearch,
@@ -865,8 +1272,37 @@ export default function Agent() {
         ),
       );
     },
-    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds, deepResearch],
+    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds, deepResearch, enqueueSnackbar],
   );
+
+  // One-click entry to the whole-database dashboard (no phrasing needed). Charts are
+  // rendered in the browser, so the PDF→Slack export lives here, not in the server agent.
+  const openFullDashboard = useCallback((autoSlack = false) => {
+    if (isSending || selectedConnIds.length === 0) return;
+    const sid = useAgentStore.getState().activeId || newSession();
+    sessionIdRef.current = sid;
+    setMessages((prev) => [
+      ...prev,
+      { role: 'user', content: autoSlack ? '📊 Dashboard → send to Slack' : '📊 Full database dashboard' },
+      {
+        role: 'assistant', content: '',
+        dashboard: { connectionId: selectedConnIds[0], goal: 'a broad executive overview of the whole database', autoSlack },
+      },
+    ]);
+  }, [isSending, selectedConnIds, newSession]);
+
+  // Persist a freshly-built dashboard's panels into its message so reopening from History
+  // REPLAYS them instead of re-streaming through the LLM (was burning tokens every reopen).
+  // Index-keyed — messages are append-only, so idx stays valid for the dashboard message.
+  const persistDashboardPanels = useCallback((idx: number, panels: DashboardPanel[]) => {
+    const prev = messagesRef.current;
+    const msg = prev[idx];
+    if (!msg?.dashboard || msg.dashboard.panels?.length || panels.length === 0) return; // no dash / already saved
+    const next = [...prev];
+    next[idx] = { ...msg, dashboard: { ...msg.dashboard, panels } };
+    setMessages(next);
+    if (sessionIdRef.current) saveMessages(sessionIdRef.current, next);
+  }, [saveMessages]);
 
   const handleStop = useCallback(() => {
     abortRef.current?.abort();
@@ -886,20 +1322,273 @@ export default function Agent() {
     [confirmReq, runStreamInto, handleEvent],
   );
 
+  // ── Data-view tabs ──────────────────────────────────────────────────────────
+  // The chat owns the centre until you open a table. Opening one (from the rail) adds a
+  // closable tab and pushes the chat to the right; closing the last tab gives the chat the
+  // full centre back.
+  const activeConnectionId = useDatabaseStore((s) => s.activeConnectionId);
+  const activeTable = useDatabaseStore((s) => s.activeTable);
+  const [dataTabs, setDataTabs] = useState<{ key: string; connId: string; table: string }[]>([]);
+
+  useEffect(() => {
+    if (!activeConnectionId || !activeTable) return;
+    const key = `${activeConnectionId}:${activeTable}`;
+    setDataTabs((prev) => (prev.some((t) => t.key === key)
+      ? prev
+      : [...prev, { key, connId: activeConnectionId, table: activeTable }]));
+  }, [activeConnectionId, activeTable]);
+
+  const activeKey = activeConnectionId && activeTable ? `${activeConnectionId}:${activeTable}` : null;
+  const hasData = dataTabs.length > 0;
+
+  // setActiveConnection() clears activeTable, so always set the table right after it.
+  const openTab = useCallback((t: { connId: string; table: string }) => {
+    const st = useDatabaseStore.getState();
+    st.setActiveConnection(t.connId);
+    st.setActiveTable(t.table);
+  }, []);
+
+  const closeTab = useCallback((key: string) => {
+    const st = useDatabaseStore.getState();
+    const cur = st.activeConnectionId && st.activeTable ? `${st.activeConnectionId}:${st.activeTable}` : null;
+    const next = dataTabs.filter((t) => t.key !== key);
+    setDataTabs(next);
+    if (key === cur) {
+      const last = next[next.length - 1];
+      if (last) { st.setActiveConnection(last.connId); st.setActiveTable(last.table); }
+      else st.setActiveTable(null);   // last tab closed → chat goes full-width
+    }
+  }, [dataTabs]);
+
+  const closeAllTabs = useCallback(() => {
+    setDataTabs([]);
+    useDatabaseStore.getState().setActiveTable(null);
+  }, []);
+
+  // The agent chat body (messages + composer) — rendered in the centre, or in the right
+  // panel while a data view is open.
+  const chatBody = (
+    <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+      {/* Messages */}
+      <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', px: 1.5, pt: 1.5 }}>
+        {messages.length === 0 && (
+          <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 0.25 }}>
+              Ask about the selected databases, or give the agent a goal:
+            </Typography>
+            {EXAMPLES.map((ex) => (
+              <Chip key={ex} label={ex} onClick={() => handleSend(ex)} variant="outlined"
+                sx={{ cursor: 'pointer', height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }} />
+            ))}
+          </Box>
+        )}
+
+        {messages.map((m, i) => (
+          <Box key={i} sx={{ mb: 2, minWidth: 0 }}>
+            {m.role === 'user' ? (
+              <Paper sx={{ p: 1.25, bgcolor: 'background.default', display: 'inline-block', maxWidth: '90%' }}>
+                <Typography variant="body2" sx={{ color: 'text.primary' }}>{m.content}</Typography>
+              </Paper>
+            ) : m.dashboard ? (
+              <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress size={22} /></Box>}>
+                <FullDashboard
+                  connectionId={m.dashboard.connectionId}
+                  connectionName={m.dashboard.connectionName}
+                  goal={m.dashboard.goal}
+                  autoSlack={m.dashboard.autoSlack}
+                  initialPanels={m.dashboard.panels}
+                  onPanelsReady={(panels) => persistDashboardPanels(i, panels)}
+                />
+              </Suspense>
+            ) : (
+              <Box>
+                {m.timeline && m.timeline.length > 0 && (
+                  <ThinkingTimeline items={m.timeline} streaming={m.streaming} />
+                )}
+                {m.content && (
+                  <Box sx={{ mt: m.timeline && m.timeline.length ? 1.25 : 0, position: 'relative' }}>
+                    <MarkdownRenderer content={m.content} />
+                    {m.streaming && <StreamCaret />}
+                  </Box>
+                )}
+                {/* Composing (streaming, timeline done, no answer text yet) → animated "writing" */}
+                {!m.content && m.streaming && m.timeline && m.timeline.length > 0 && <WritingIndicator />}
+
+                {/* The actual DB result (chart + table) — shown in the ANSWER,
+                    not buried in the Reasoning box. */}
+                {(() => {
+                  const db = lastDbResult(m.timeline);
+                  return db ? <DbResultCard item={db} /> : null;
+                })()}
+
+                {/* Clarify options — click to answer the agent's question */}
+                {m.options && m.options.length > 0 && (
+                  <Box sx={{ mt: 1, display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                    {m.options.map((opt) => (
+                      <Chip
+                        key={opt}
+                        label={opt}
+                        onClick={() => handleSend(opt)}
+                        variant="outlined"
+                        disabled={isSending}
+                        sx={{
+                          cursor: 'pointer', height: 'auto', py: 0.5,
+                          fontWeight: 500,
+                          color: 'text.primary',
+                          borderColor: alpha(theme.palette.primary.main, 0.45),
+                          bgcolor: alpha(theme.palette.primary.main, isDark ? 0.14 : 0.06),
+                          '& .MuiChip-label': { whiteSpace: 'normal' },
+                          '&:hover': {
+                            bgcolor: alpha(theme.palette.primary.main, 0.24),
+                            borderColor: theme.palette.primary.main,
+                          },
+                        }}
+                      />
+                    ))}
+                  </Box>
+                )}
+                {!m.content && (!m.timeline || m.timeline.length === 0) && m.streaming && (
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.5 }}>
+                    <CircularProgress size={14} />
+                    <Typography variant="body2" color="text.secondary">Starting…</Typography>
+                  </Box>
+                )}
+                {m.error && (
+                  <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>{m.error}</Typography>
+                )}
+              </Box>
+            )}
+          </Box>
+        ))}
+        <div ref={bottomRef} />
+      </Box>
+
+      {/* Composer */}
+      <Box sx={{ px: 1.5, pt: 1, pb: 1.25, borderTop: `1px solid ${theme.palette.divider}` }}>
+        <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 0.75, flexWrap: 'wrap' }}>
+          <Tooltip title="Deep research: decomposes your question, searches the web across Tavily + Exa, reads the top pages (Firecrawl), checks for gaps, and answers with citations. Thorough but slower.">
+            <Chip
+              size="small"
+              icon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
+              label="Deep research"
+              onClick={() => setDeepResearch((v) => !v)}
+              color={deepResearch ? 'primary' : 'default'}
+              variant={deepResearch ? 'filled' : 'outlined'}
+              disabled={isSending}
+              sx={{ height: 26 }}
+            />
+          </Tooltip>
+          <Tooltip title={selectedConnIds.length === 0
+            ? 'Check a database in the Connections rail first'
+            : 'Build a full multi-chart dashboard of the selected database, then export it as a premium PDF.'}>
+            <span>
+              <Chip
+                size="small"
+                icon={<AutoGraphRounded sx={{ fontSize: 16 }} />}
+                label="Full Dashboard"
+                onClick={() => openFullDashboard(false)}
+                variant="outlined"
+                disabled={isSending || selectedConnIds.length === 0}
+                sx={{ height: 26 }}
+              />
+            </span>
+          </Tooltip>
+          {deepResearch && (
+            <Typography variant="caption" color="text.secondary">
+              Multi-round web research with citations.
+            </Typography>
+          )}
+        </Box>
+        <Box sx={{ display: 'flex', gap: 1 }}>
+          <TextField
+            fullWidth size="small"
+            placeholder={deepResearch ? 'Ask a research question…' : 'Ask your data, or give the agent a goal…'}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }
+            }}
+            disabled={isSending}
+          />
+          {isSending ? (
+            <Tooltip title="Stop">
+              <IconButton color="error" onClick={handleStop}><StopRounded /></IconButton>
+            </Tooltip>
+          ) : (
+            <IconButton color="primary" onClick={() => void handleSend()} disabled={!input.trim()}>
+              <SendRounded />
+            </IconButton>
+          )}
+        </Box>
+      </Box>
+    </Box>
+  );
+
+  // The chat pane (header + Chat/SQL body). `centre` = it currently owns the centre column,
+  // so it carries the sidebar toggle; otherwise it sits on the right and can be hidden.
+  const chatPane = (centre: boolean) => (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0, flex: 1 }}>
+      <Box sx={{
+        display: 'flex', alignItems: 'center', gap: 1, px: 1, height: 44, flexShrink: 0,
+        borderBottom: `1px solid ${theme.palette.divider}`,
+      }}>
+        {centre && (
+          <Tooltip title={showLeft ? 'Hide sidebar' : 'Show sidebar'}>
+            <IconButton size="small" onClick={() => setShowLeft((o) => !o)}><ViewSidebarRounded fontSize="small" /></IconButton>
+          </Tooltip>
+        )}
+        <BoltRounded sx={{ color: theme.palette.primary.main, fontSize: 20 }} />
+        <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Agent</Typography>
+        {centre && userId && <Chip label={userId} size="small" variant="outlined" sx={{ height: 20, fontSize: 10 }} />}
+        <Box sx={{ flex: 1 }} />
+        <Box sx={{ display: 'flex', p: 0.35, borderRadius: 1.5, bgcolor: alpha(theme.palette.text.primary, isDark ? 0.06 : 0.05) }}>
+          {([['chat', 'Chat', ChatRounded], ['sql', 'SQL', CodeRounded]] as const).map(([val, label, Icon]) => {
+            const active = rightMode === val;
+            return (
+              <Box
+                key={val} role="button" tabIndex={0}
+                onClick={() => setRightMode(val)}
+                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setRightMode(val); } }}
+                sx={{
+                  display: 'flex', alignItems: 'center', gap: 0.5, px: 1, py: 0.4, borderRadius: 1, cursor: 'pointer',
+                  bgcolor: active ? theme.palette.background.paper : 'transparent',
+                  boxShadow: active ? '0 1px 2px rgba(0,0,0,0.18)' : 'none',
+                  color: active ? 'text.primary' : 'text.disabled',
+                }}
+              >
+                <Icon sx={{ fontSize: 14 }} />
+                <Typography variant="caption" sx={{ fontWeight: active ? 700 : 500 }}>{label}</Typography>
+              </Box>
+            );
+          })}
+        </Box>
+        {rightMode === 'chat' && (
+          <Tooltip title="New chat"><IconButton size="small" onClick={newChat}><AddRounded fontSize="small" /></IconButton></Tooltip>
+        )}
+        {!centre && (
+          <Tooltip title="Hide assistant">
+            <IconButton size="small" onClick={() => setShowRight(false)}><CloseRounded fontSize="small" /></IconButton>
+          </Tooltip>
+        )}
+      </Box>
+      {rightMode === 'sql' ? <QueryPanel /> : chatBody}
+    </Box>
+  );
+
   return (
-    <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-      {historyOpen && (
-        <Box
-          sx={{
-            width: 268, flexShrink: 0, height: '100%', display: 'flex', flexDirection: 'column',
-            minHeight: 0, borderRight: `1px solid ${theme.palette.divider}`, pr: 1, mr: 1,
-          }}
-        >
-          <Box sx={{ display: 'flex', gap: 0.5, px: 0.5, pt: 0.5 }}>
-            {(['history', 'data'] as const).map((t) => (
+    <Box sx={{ display: 'flex', height: '100%', minHeight: 0, overflow: 'hidden' }}>
+      {/* ── LEFT rail — connections (checkbox scope + New Connection) / chat history ── */}
+      {showLeft && (
+        <Box sx={{
+          width: LEFT_W, flexShrink: 0, height: '100%', display: 'flex', flexDirection: 'column',
+          minHeight: 0, borderRight: `1px solid ${theme.palette.divider}`,
+        }}>
+          <Box sx={{ display: 'flex', gap: 0.5, p: 0.75 }}>
+            {(['connections', 'history'] as const).map((t) => (
               <Chip
                 key={t}
-                label={t === 'history' ? 'History' : 'Databases'}
+                label={t === 'connections' ? 'Connections' : 'History'}
+                icon={t === 'connections' ? <StorageRounded sx={{ fontSize: 14 }} /> : <HistoryRounded sx={{ fontSize: 14 }} />}
                 size="small"
                 onClick={() => setLeftTab(t)}
                 color={leftTab === t ? 'primary' : 'default'}
@@ -908,149 +1597,125 @@ export default function Agent() {
               />
             ))}
           </Box>
-          <Box sx={{ flex: 1, minHeight: 0, mt: 0.5 }}>
-            {leftTab === 'history' ? (
-              <HistoryPanel onPick={loadSession} onNew={newChat} currentId={activeId} />
-            ) : (
-              <DatabasePanel selectedIds={selectedConnIds} onSelectionChange={setSelectedConnIds} />
-            )}
+          <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+            {leftTab === 'connections'
+              ? <ConnectionList />
+              : <HistoryPanel onPick={loadSession} onNew={newChat} currentId={activeId} />}
           </Box>
         </Box>
       )}
 
-      <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1 }}>
-        {/* Header */}
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, px: 0.5, pb: 1.5 }}>
-          <Tooltip title={historyOpen ? 'Hide history' : 'Show history'}>
-            <IconButton size="small" onClick={() => setHistoryOpen((o) => !o)}>
-              <HistoryRounded fontSize="small" />
-            </IconButton>
-          </Tooltip>
-          <BoltRounded sx={{ color: theme.palette.primary.main }} />
-          <Box>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>Agent</Typography>
-            <Typography variant="caption" color="text.secondary">
-              Give it a goal — it thinks, acts, checks the result, and keeps going. Watch every step live.
-            </Typography>
-          </Box>
-          {userId && <Chip label={userId} size="small" sx={{ ml: 'auto' }} variant="outlined" />}
-        </Box>
-
-        {/* Messages */}
-        <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: { xs: 1.5, md: 3 } }}>
-          <Box sx={{ maxWidth: 820, mx: 'auto', width: '100%' }}>
-          {messages.length === 0 && (
-            <Box sx={{ mt: 4, display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 0.5 }}>Try:</Typography>
-              {EXAMPLES.map((ex) => (
-                <Chip key={ex} label={ex} onClick={() => handleSend(ex)} variant="outlined"
-                  sx={{ cursor: 'pointer', height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }} />
-              ))}
-            </Box>
-          )}
-
-          {messages.map((m, i) => (
-            <Box key={i} sx={{ mb: 2 }}>
-              {m.role === 'user' ? (
-                <Paper sx={{ p: 1.25, bgcolor: 'background.default', display: 'inline-block', maxWidth: '85%' }}>
-                  <Typography variant="body2" sx={{ color: 'text.primary' }}>{m.content}</Typography>
-                </Paper>
-              ) : (
-                <Box>
-                  {m.timeline && m.timeline.length > 0 && (
-                    <ThinkingTimeline items={m.timeline} streaming={m.streaming} />
-                  )}
-                  {m.content && (
-                    <Box sx={{ mt: m.timeline && m.timeline.length ? 1.25 : 0 }}>
-                      <MarkdownRenderer content={m.content} />
-                    </Box>
-                  )}
-
-                  {/* The actual DB result (chart + table) — shown in the ANSWER,
-                      not buried in the Reasoning box. */}
-                  {(() => {
-                    const db = lastDbResult(m.timeline);
-                    return db ? <DbResultCard item={db} /> : null;
-                  })()}
-
-                  {/* Clarify options — click to answer the agent's question */}
-                  {m.options && m.options.length > 0 && (
-                    <Box sx={{ mt: 1, display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
-                      {m.options.map((opt) => (
-                        <Chip
-                          key={opt}
-                          label={opt}
-                          onClick={() => handleSend(opt)}
-                          variant="outlined"
-                          color="primary"
-                          disabled={isSending}
-                          sx={{ cursor: 'pointer', height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }}
-                        />
-                      ))}
-                    </Box>
-                  )}
-                  {!m.content && (!m.timeline || m.timeline.length === 0) && m.streaming && (
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.5 }}>
-                      <CircularProgress size={14} />
-                      <Typography variant="body2" color="text.secondary">Starting…</Typography>
-                    </Box>
-                  )}
-                  {m.error && (
-                    <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>{m.error}</Typography>
-                  )}
-                </Box>
+      {/* ── CENTER — the CHAT owns the centre until a table is opened; then the tabbed
+             data view takes it and the chat moves to the right panel. ── */}
+      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+        {hasData ? (
+          <>
+            {/* Workspace toolbar */}
+            <Box sx={{
+              display: 'flex', alignItems: 'center', gap: 1, px: 1, height: 44, flexShrink: 0,
+              borderBottom: `1px solid ${theme.palette.divider}`,
+            }}>
+              <Tooltip title={showLeft ? 'Hide sidebar' : 'Show sidebar'}>
+                <IconButton size="small" onClick={() => setShowLeft((o) => !o)}><ViewSidebarRounded fontSize="small" /></IconButton>
+              </Tooltip>
+              <StorageRounded sx={{ fontSize: 18, color: theme.palette.primary.main }} />
+              <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>Data view</Typography>
+              {selectedConnIds.length > 0 && (
+                <Chip size="small" label={`${selectedConnIds.length} in agent scope`}
+                  sx={{ height: 20, fontSize: 10.5, fontWeight: 600, bgcolor: alpha('#22C55E', 0.12), color: '#16A34A' }} />
+              )}
+              <Box sx={{ flex: 1 }} />
+              <Tooltip title="Close all tabs (back to full chat)">
+                <IconButton size="small" onClick={closeAllTabs}><CloseRounded fontSize="small" /></IconButton>
+              </Tooltip>
+              {!showRight && (
+                <Tooltip title="Show assistant">
+                  <IconButton size="small" onClick={() => setShowRight(true)}><ChatRounded fontSize="small" /></IconButton>
+                </Tooltip>
               )}
             </Box>
-          ))}
-          <div ref={bottomRef} />
-          </Box>
-        </Box>
 
-        {/* Composer */}
-        <Box sx={{ pt: 1.5, maxWidth: 820, mx: 'auto', width: '100%', px: { xs: 1.5, md: 3 } }}>
-          {/* Mode toggle: Deep research */}
-          <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.75 }}>
-            <Tooltip title="Deep research: decomposes your question, searches the web across Tavily + Exa, reads the top pages (Firecrawl), checks for gaps, and answers with citations. Thorough but slower.">
-              <Chip
-                size="small"
-                icon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
-                label="Deep research"
-                onClick={() => setDeepResearch((v) => !v)}
-                color={deepResearch ? 'primary' : 'default'}
-                variant={deepResearch ? 'filled' : 'outlined'}
-                disabled={isSending}
-                sx={{ height: 26 }}
-              />
-            </Tooltip>
-            {deepResearch && (
-              <Typography variant="caption" color="text.secondary">
-                Multi-round web research with citations — takes longer.
-              </Typography>
-            )}
-          </Box>
-          <Box sx={{ display: 'flex', gap: 1 }}>
-            <TextField
-              fullWidth size="small"
-              placeholder={deepResearch ? 'Ask a research question…' : 'Give the agent a goal…'}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }
-              }}
-              disabled={isSending}
-            />
-            {isSending ? (
-              <Tooltip title="Stop">
-                <IconButton color="error" onClick={handleStop}><StopRounded /></IconButton>
-              </Tooltip>
-            ) : (
-              <IconButton color="primary" onClick={() => void handleSend()} disabled={!input.trim()}>
-                <SendRounded />
-              </IconButton>
-            )}
-          </Box>
-        </Box>
+            {/* Tab bar — one closable tab per opened table (VS Code style) */}
+            <Box sx={{
+              display: 'flex', alignItems: 'stretch', flexShrink: 0, overflowX: 'auto',
+              bgcolor: isDark ? '#0D1117' : '#F0F2F5',
+              borderBottom: `1px solid ${theme.palette.divider}`,
+              '&::-webkit-scrollbar': { height: 0 },
+            }}>
+              {dataTabs.map((t) => {
+                const active = t.key === activeKey;
+                return (
+                  <Box
+                    key={t.key}
+                    onClick={() => openTab(t)}
+                    sx={{
+                      display: 'flex', alignItems: 'center', gap: 0.6, px: 1.25, py: 0.5,
+                      minWidth: 0, maxWidth: 190, cursor: 'pointer',
+                      bgcolor: active ? (isDark ? '#161B22' : '#FFFFFF') : 'transparent',
+                      borderTop: `2px solid ${active ? theme.palette.primary.main : 'transparent'}`,
+                      borderRight: `1px solid ${theme.palette.divider}`,
+                      transition: 'background .1s',
+                      '&:hover': {
+                        bgcolor: active ? (isDark ? '#161B22' : '#FFFFFF') : alpha(theme.palette.text.primary, 0.04),
+                      },
+                      '&:hover .tab-close': { opacity: 1 },
+                    }}
+                  >
+                    <TableChartRounded sx={{ fontSize: 13, flexShrink: 0, color: active ? 'primary.main' : 'text.disabled' }} />
+                    <Typography sx={{
+                      fontSize: '0.72rem', fontWeight: active ? 600 : 400, flex: 1, minWidth: 0,
+                      color: active ? 'text.primary' : 'text.secondary',
+                      fontFamily: 'ui-monospace, monospace',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>
+                      {t.table}
+                    </Typography>
+                    <IconButton
+                      className="tab-close" size="small"
+                      onClick={(e) => { e.stopPropagation(); closeTab(t.key); }}
+                      sx={{
+                        p: 0.15, flexShrink: 0, opacity: active ? 0.6 : 0, transition: 'opacity .1s',
+                        color: 'text.disabled', '&:hover': { color: 'error.main', opacity: 1 },
+                      }}
+                    >
+                      <CloseRounded sx={{ fontSize: 12 }} />
+                    </IconButton>
+                  </Box>
+                );
+              })}
+            </Box>
+
+            <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+              <DataGrid />
+            </Box>
+          </>
+        ) : (
+          chatPane(true)   // no table open → the chat gets the full centre
+        )}
       </Box>
+
+      {/* ── Resizer + RIGHT panel — the chat only moves aside while a data view is open ── */}
+      {hasData && showRight && (
+        <>
+          <Box
+            role="separator" aria-orientation="vertical" onMouseDown={onDragStart}
+            sx={{
+              width: 5, flexShrink: 0, cursor: 'col-resize', borderLeft: `1px solid ${theme.palette.divider}`,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.12) },
+            }}
+          >
+            <Box sx={{ width: 2, height: 24, borderRadius: 1, bgcolor: alpha(theme.palette.text.primary, 0.15) }} />
+          </Box>
+
+          <Box sx={{
+            width: rightW, flexShrink: 0, height: '100%', display: 'flex', flexDirection: 'column',
+            minHeight: 0, bgcolor: theme.palette.background.paper,
+          }}>
+            {chatPane(false)}
+          </Box>
+        </>
+      )}
 
       {/* Confirm-in-loop modal — fires on a write that requires confirmation.
           Confirm/Cancel resumes the paused loop via POST /agent/confirm. */}
@@ -1064,6 +1729,9 @@ export default function Agent() {
         onConfirm={() => void resolveConfirm(true)}
         onCancel={() => void resolveConfirm(false)}
       />
+
+      {/* New Connection dialog (opened from the rail or the workspace toolbar). */}
+      <ConnectionDialog />
     </Box>
   );
 }

@@ -10,7 +10,7 @@ Handles the OAuth2 lifecycle:
 
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -188,9 +188,11 @@ async def oauth_callback(
 
             logger.info(f"✅ Google OAuth connected for {user_email}")
 
-            # Redirect to frontend with success indicator
+            # Redirect to frontend with success indicator. Use the configured frontend
+            # origin (FRONTEND_URL) — NOT cors_origins[0], which pins to :5173 even when
+            # the app is served on :4173, sending the browser to a dead port.
             settings = get_settings()
-            frontend_url = settings.cors_origins[0] if settings.cors_origins else "http://localhost:5173"
+            frontend_url = settings.frontend_url or "http://localhost:5173"
             return RedirectResponse(
                 url=f"{frontend_url}/integrations?status=connected&provider=google&email={user_email}"
             )
@@ -264,7 +266,7 @@ async def oauth_callback(
             )
 
             settings = get_settings()
-            frontend_url = settings.cors_origins[0] if settings.cors_origins else "http://localhost:5173"
+            frontend_url = settings.frontend_url or "http://localhost:5173"
             return RedirectResponse(
                 url=f"{frontend_url}/integrations?status=connected&provider=slack&team={team_name}"
             )
@@ -340,3 +342,63 @@ async def disconnect_provider(
     deleted = await token_store.revoke(user_id, provider, db)
 
     return DisconnectResponse(provider=provider, disconnected=deleted)
+
+
+# ── Slack: channel list + send a generated PDF ───────────────────────────────
+# Used by the "Send dashboard to Slack (PDF)" flow: the frontend renders the dashboard,
+# captures it to a PDF client-side, the user picks a channel + confirms, then POSTs the
+# PDF here. We resolve the workspace's Slack token and upload the bytes.
+
+async def _slack_token(db: AsyncSession) -> str:
+    """Resolve a valid Slack bot token for the connected workspace, or 401 if not connected."""
+    token = await _get_token_store().get_valid_access_token_any_user("slack", db)
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Slack is not connected. Connect Slack under Integrations first.",
+        )
+    return token
+
+
+@router.get("/slack/channels")
+async def slack_channels(db: AsyncSession = Depends(get_db_session)):
+    """List Slack channels for the send-to-Slack channel picker."""
+    from app.integrations.providers.slack.client import SlackClient
+    token = await _slack_token(db)
+    try:
+        channels = await SlackClient(token).list_channels(limit=200)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not list Slack channels: {e}")
+    return {"channels": [{"id": c["id"], "name": c["name"]} for c in channels]}
+
+
+@router.post("/slack/send-pdf")
+async def slack_send_pdf(
+    file: UploadFile = File(..., description="The PDF to upload"),
+    channel: str = Form(..., description="Channel name or ID"),
+    message: str = Form("", description="Optional message posted with the file"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Upload a (client-generated) PDF to a Slack channel. Mandatory-confirmation flow:
+    the frontend shows a confirm modal before calling this — the action only runs on POST."""
+    from app.integrations.providers.slack.client import SlackClient
+    token = await _slack_token(db)
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file.")
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf uploads are supported.")
+
+    client = SlackClient(token)
+    try:
+        if message:
+            # Post the caption first so the file lands under a titled message.
+            await client.send_message(channel, message)
+        result = await client.upload_file_bytes(channel, data, file.filename, title=file.filename)
+    except Exception as e:
+        logger.error(f"Slack send-pdf failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Slack upload failed: {e}")
+
+    logger.info(f"📤 Slack: uploaded {file.filename} ({len(data)} bytes) to {channel}")
+    return {"ok": True, "channel": channel, "filename": file.filename, "bytes": len(data), "result": result}

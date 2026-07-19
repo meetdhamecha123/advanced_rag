@@ -6,6 +6,7 @@ import duckdb
 from loguru import logger
 from app.database_comm.connectors.base_connector import (
     BaseConnector, ConnectorType, SchemaInfo, TableInfo, ColumnInfo, QueryResult, WriteResult,
+    derive_sample_values, sample_settings,
 )
 
 
@@ -73,6 +74,9 @@ class SQLiteConnector(BaseConnector):
 
         db_path = self._db_path
         alias = self._alias
+        # Per-column example values (governance-gated): one cheap LIMIT query per table,
+        # distinct examples derived in memory. Off → no sample queries run at all.
+        want_samples, sample_n = sample_settings()
 
         def _inspect():
             # Introspect with stdlib sqlite3 (read-only) instead of DuckDB's
@@ -128,6 +132,21 @@ class SQLiteConnector(BaseConnector):
                         count = cur.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
                     except Exception:
                         count = None
+
+                    # Attach a few real distinct example values to each column.
+                    if want_samples and columns:
+                        try:
+                            cur.execute(f'SELECT * FROM "{name}" LIMIT 20')
+                            sample_rows = cur.fetchall()
+                            if sample_rows:
+                                order = [d[0] for d in cur.description]
+                                samples = derive_sample_values(order, sample_rows, per_col=sample_n)
+                                by_name = {c.name: c for c in columns}
+                                for cname, vals in samples.items():
+                                    if cname in by_name:
+                                        by_name[cname].sample_values = vals
+                        except Exception as e:
+                            logger.debug(f"Sample-value fetch failed for {name}: {e}")
 
                     tables.append(TableInfo(
                         name=name, columns=columns, row_count=count, schema_name=alias,

@@ -3,7 +3,7 @@
  *
  * Shortcuts:
  *   Ctrl+B  → Toggle side panel
- *   Ctrl+N  → Navigate to /chat (new chat)
+ *   Ctrl+N  → Navigate to the Workspace
  *   Ctrl+D  → Navigate to /documents
  *   Ctrl+,  → Navigate to /settings
  */
@@ -13,9 +13,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useUIStore, type PanelId } from '@/stores/useUIStore';
 
 const ROUTE_TO_PANEL: Record<string, PanelId> = {
-  chat: 'chat',
   documents: 'documents',
-  viewer: 'viewer',
 };
 
 export function useKeyboardShortcuts() {
@@ -39,13 +37,13 @@ export function useKeyboardShortcuts() {
 
       if (ctrl && e.key === 'b') {
         e.preventDefault();
-        // Toggle panel for current route, or fallback to chat
+        // Toggle the panel for the current route (if any).
         const basePath = location.pathname.split('/')[1] || '';
-        const panelId = ROUTE_TO_PANEL[basePath] ?? activePanelId ?? 'chat';
-        togglePanel(panelId);
+        const panelId = ROUTE_TO_PANEL[basePath] ?? activePanelId;
+        if (panelId) togglePanel(panelId);
       } else if (ctrl && e.key === 'n') {
         e.preventDefault();
-        navigate('/chat');
+        navigate('/');
       } else if (ctrl && e.key === 'd') {
         e.preventDefault();
         navigate('/documents');

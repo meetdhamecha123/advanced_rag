@@ -20,23 +20,29 @@ export const documentsApi = {
     return data;
   },
 
-  upload: async (file: File, name?: string) => {
+  upload: async (file: File, name?: string, onProgress?: (pct: number) => void) => {
     const form = new FormData();
     form.append('file', file);
     if (name) form.append('name', name);
     const { data } = await client.post<DocumentUploadResponse>('/documents/', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 300_000,
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+      },
     });
     return data;
   },
 
-  batchUpload: async (files: File[]) => {
+  batchUpload: async (files: File[], onProgress?: (pct: number) => void) => {
     const form = new FormData();
     files.forEach((f) => form.append('files', f));
     const { data } = await client.post<DocumentUploadResponse[]>('/documents/batch', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 600_000,
+      onUploadProgress: (e) => {
+        if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
+      },
     });
     return data;
   },

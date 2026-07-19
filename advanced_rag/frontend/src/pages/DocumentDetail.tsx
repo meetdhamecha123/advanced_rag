@@ -237,17 +237,17 @@ export default function DocumentDetail() {
 
         <Box sx={{ display: 'flex', gap: 1, flexShrink: 0 }}>
           {doc.status === 'indexed' && (
-            <Tooltip title="Open in Viewer">
+            <Tooltip title="Open in Workspace">
               <span>
                 <Button
                   size="small"
                   variant="outlined"
                   color="primary"
                   startIcon={<FolderOpen sx={{ fontSize: 15 }} />}
-                  onClick={() => navigate('/viewer')}
+                  onClick={() => navigate('/')}
                   sx={{ borderRadius: '6px', fontSize: '0.75rem' }}
                 >
-                  Open File
+                  Open in Workspace
                 </Button>
               </span>
             </Tooltip>

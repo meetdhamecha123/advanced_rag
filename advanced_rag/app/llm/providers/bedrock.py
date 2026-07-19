@@ -226,11 +226,16 @@ class BedrockProvider(LLMProvider):
     # we raise). Enforce a generous floor so every call has room to reason AND
     # answer. Harmless for non-reasoning models (they stop early at end_turn and
     # aren't billed for unused tokens).
-    _MIN_MAX_TOKENS = 4096
+    _MIN_MAX_TOKENS = 8192  # fallback if settings can't load
 
     @classmethod
     def _effective_max_tokens(cls, max_tokens: Optional[int]) -> int:
-        return max(int(max_tokens or 0), cls._MIN_MAX_TOKENS)
+        try:
+            from app.config.settings import get_settings
+            floor = int(getattr(get_settings(), "bedrock_min_max_tokens", cls._MIN_MAX_TOKENS))
+        except Exception:
+            floor = cls._MIN_MAX_TOKENS
+        return max(int(max_tokens or 0), floor)
 
     @staticmethod
     def _reasoning_fields(model: str, reasoning_effort: Optional[str]) -> dict:

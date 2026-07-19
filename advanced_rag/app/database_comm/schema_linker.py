@@ -65,16 +65,34 @@ class SchemaLinker:
         """Build the index over ``items`` — a list of ``(unique_key, table_dict)``."""
         self.keys = [k for k, _ in items]
         self.docs = {k: table_document(t) for k, t in items}
+        # Default: skip Chroma entirely and use the lexical fallback. Chroma's DEFAULT
+        # embedder downloads a separate ~79 MB ONNX all-MiniLM model from S3 and
+        # re-triggers on every build() — a network storm on slow links. Opt in via
+        # SCHEMA_LINKER_USE_CHROMA=true (then it reuses the cached ST model below).
+        from app.config.settings import get_settings
+        settings = get_settings()
+        if not settings.schema_linker_use_chroma:
+            self._collection = None
+            self.mode = "lexical"
+            return
         try:
             import chromadb
+            from chromadb.utils import embedding_functions
+            # Reuse the SAME sentence-transformers model the RAG pipeline already caches
+            # (HF_HOME) — NOT Chroma's default ONNX embedder — so no extra 79 MB download.
+            ef = embedding_functions.SentenceTransformerEmbeddingFunction(
+                model_name=settings.embedding_model,
+            )
             try:
                 client = chromadb.EphemeralClient()
             except Exception:
                 client = chromadb.Client()
-            self._collection = client.get_or_create_collection(name=self.collection_name)
+            self._collection = client.get_or_create_collection(
+                name=self.collection_name, embedding_function=ef,
+            )
             ids = list(self.docs.keys())
             if ids:
-                # add() computes embeddings (downloads the model on first run).
+                # add() computes embeddings locally with the cached ST model (no download).
                 self._collection.add(ids=ids, documents=[self.docs[i] for i in ids])
             self.mode = "chroma"
         except Exception as exc:  # offline / chromadb missing / model download blocked

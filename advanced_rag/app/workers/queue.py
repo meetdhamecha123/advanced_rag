@@ -23,14 +23,19 @@ async def _arq_worker_alive(pool) -> bool:
     If none exist, no worker is consuming jobs and we should not enqueue.
     """
     try:
-        redis = pool._redis if hasattr(pool, "_redis") else pool.redis
-        # arq stores worker health-check keys as "arq:health-check:<worker_name>"
-        keys = await redis.keys("arq:health-check:*")
-        if keys:
-            return True
-        # Fallback: older arq versions use "arq:worker:*"
-        keys = await redis.keys("arq:worker:*")
-        return bool(keys)
+        # arq's create_pool returns an ArqRedis, which IS the redis client — call it directly.
+        # (The old code reached for pool._redis / pool.redis, neither of which exists, so it
+        # raised AttributeError → returned False → the worker was never used.)
+        redis = getattr(pool, "_redis", None) or getattr(pool, "redis", None) or pool
+        # arq writes the worker heartbeat under "<queue_name>:health-check" — with the default
+        # queue "arq:queue" that is "arq:queue:health-check". Match broadly so this holds across
+        # arq versions / custom queue names (the old "arq:health-check:*" pattern never matched,
+        # so every upload silently fell back to inline and the durable worker sat idle).
+        for pattern in ("arq:*health-check*", "arq:health-check*", "arq:worker:*"):
+            keys = await redis.keys(pattern)
+            if keys:
+                return True
+        return False
     except Exception:
         return False
 

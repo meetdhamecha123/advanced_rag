@@ -38,6 +38,13 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     ]
+    # Where OAuth callbacks redirect the browser back to after connecting an account.
+    # MUST match the origin actually serving the frontend (e.g. Vite dev = :5173,
+    # `vite preview` / built app = :4173). Override with FRONTEND_URL in .env.
+    frontend_url: str = Field(
+        default="http://localhost:5173",
+        description="Frontend origin OAuth callbacks redirect to (set FRONTEND_URL to your served port, e.g. http://localhost:4173)",
+    )
 
     # ── Authentication ───────────────────────────────────────────────────
     # Set RAG_API_KEY to enable API key authentication on all endpoints.
@@ -96,11 +103,34 @@ class Settings(BaseSettings):
         description="Base gpt-oss-120b in us-east-2 (no billing). Switch to us.anthropic.claude-opus-4-6-v1 once a payment method is on the AWS account.",
     )
     bedrock_reasoning_effort: str = Field(
-        default="high",
+        default="medium",
         description="Reasoning effort (low|medium|high) for gpt-oss on important tasks "
-                    "(planning, SQL, synthesis). 'high' = fewer confused SQL / nonsense "
-                    "tool calls, slower + more tokens. Dial to 'medium' to speed up.",
+                    "(planning, SQL, synthesis). NOTE: 'high' made gpt-oss-120b spend its "
+                    "ENTIRE token budget on the hidden reasoning pass and return NO text — "
+                    "the agent controller then got empty responses and stalled. 'medium' "
+                    "still plans before acting but reliably leaves room to emit the answer.",
     )
+    bedrock_min_max_tokens: int = Field(
+        default=16384,
+        description="Floor for Bedrock maxTokens. gpt-oss reasoning models burn output "
+                    "tokens on a hidden reasoning pass before answering; at 'high' effort "
+                    "a 4096 budget can be fully consumed by reasoning, leaving an empty "
+                    "answer. Raise this if you still see 'model spent its whole token "
+                    "budget on reasoning' errors.",
+    )
+
+    # ── Anthropic / Claude (via OpenAI-compatible endpoint) ───────────────
+    # Temporary "better output" trial: set LLM_PROVIDER_PRIORITY=anthropic to route
+    # EVERY call to claude-opus-4-8. Uses the `openai` SDK against Anthropic's
+    # OpenAI-compatible base URL — no native anthropic SDK, no model routing.
+    claude_api_key: str = Field(default="", description="Anthropic API key (sk-ant-…) for Claude via the OpenAI-compatible endpoint")
+    # A KILL-SWITCH that forces anthropic-only, bypassing LLM_PROVIDER_PRIORITY. Use this to
+    # flip to Claude on a container whose OS env still caches the old priority (docker restart
+    # doesn't refresh compose env_file, so a NEW var like this one is read straight from .env).
+    llm_use_claude: bool = Field(default=False, description="True → route EVERY call to Claude (anthropic), ignoring LLM_PROVIDER_PRIORITY")
+    anthropic_model: str = Field(default="claude-opus-4-8", description="Claude model id used for every call when anthropic is the active provider")
+    anthropic_base_url: str = Field(default="https://api.anthropic.com/v1/", description="Anthropic's OpenAI-compatible base URL")
+    anthropic_timeout_seconds: int = Field(default=300, description="HTTP timeout for Claude calls (Opus can be slow on large outputs)")
 
 
     # ── LLM Gateway ───────────────────────────────────────────────────────
@@ -124,6 +154,11 @@ class Settings(BaseSettings):
     # question-relevant tables to the LLM instead of the whole schema.
     db_schema_rag_threshold: int = Field(default=15, description="Table count above which RAG schema linking kicks in")
     db_schema_rag_top_k: int = Field(default=5, description="How many relevant tables to retrieve (before FK-hop expansion)")
+    # Feed a few REAL distinct example values per column into the schema the NL2SQL model
+    # reads (learns value formats / enums / join keys → better SQL, charts, dashboards).
+    # Off = zero sample queries run + no data values leave the DB. Governance-gated.
+    db_schema_sample_values: bool = Field(default=True, description="Include per-column example values in the schema sent to the LLM")
+    db_schema_sample_values_count: int = Field(default=3, description="How many distinct example values per column")
 
     # ── Google OAuth2 ────────────────────────────────────────────────────
     google_client_id: str = Field(default="", description="Google OAuth2 Client ID from Google Cloud Console")
@@ -145,8 +180,19 @@ class Settings(BaseSettings):
     # MCP_AUTO_CONFIRM=false in .env to restore confirmation prompts.
     mcp_auto_confirm: bool = True
     # Max think→act rounds the autonomous agent loop will run before composing a
-    # final answer. Higher = more persistent (and more LLM calls).
+    # final answer. Higher = more persistent (and more LLM calls). In adaptive mode
+    # this is the CEILING; the loop scales down for simple asks.
     agent_max_iterations: int = 12
+    # Adaptive depth: auto-pick the per-query iteration cap by complexity (snappy for
+    # simple asks, deeper for multi-step ones), bounded by agent_max_iterations.
+    agent_adaptive_iterations: bool = True
+    # Use a tiny LLM classification (instead of keyword heuristics) to judge complexity
+    # in adaptive mode. Smarter, but adds one fast LLM call before the loop starts.
+    agent_adaptive_llm: bool = False
+    # Persistence-until-satisfied: after the agent tries to finish, an LLM self-check
+    # confirms the user's request is FULLY answered; a concrete fixable gap sends the loop
+    # back for more (bounded). Adds one fast LLM call at finish for research/data tasks.
+    agent_verify_completion: bool = True
     # ── Web Search (Tavily) — API-key provider, no OAuth ─────────────────
     tavily_api_key: str = Field(default="", description="Tavily web search API key (https://tavily.com)")
     # "basic" = 1 credit/search (fast); "advanced" = 2 credits (deeper crawl,
@@ -191,6 +237,12 @@ class Settings(BaseSettings):
 
     # ── Embeddings (multilingual) ────────────────────────────────────────
     embedding_model: str = "all-MiniLM-L6-v2"
+    # DB-agent schema linking: use ChromaDB semantic table retrieval. When True, Chroma
+    # is configured to REUSE the cached sentence-transformers model above — NOT Chroma's
+    # default ONNX embedder, which downloads a separate ~79 MB model from S3 and
+    # re-triggers on every query (slow / network-hammering). When False (default), a
+    # dependency-free lexical fallback is used: always works, zero downloads.
+    schema_linker_use_chroma: bool = False
     embedding_batch_size: int = 64
     reranker_model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     reranker_top_k: int = 10

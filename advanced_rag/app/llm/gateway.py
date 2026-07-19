@@ -32,6 +32,7 @@ from app.llm.providers.groq import GroqProvider
 from app.llm.providers.openrouter import OpenRouterProvider
 from app.llm.providers.nvidia import NvidiaProvider
 from app.llm.providers.bedrock import BedrockProvider
+from app.llm.providers.claude import AnthropicProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
 from app.llm.task_router import TaskType, resolve_model, effort_for_task
 from app.llm.metrics import MetricsCollector
@@ -78,6 +79,7 @@ class LLMGateway:
             ProviderType.OPENROUTER: OpenRouterProvider(),
             ProviderType.NVIDIA: NvidiaProvider(),
             ProviderType.BEDROCK: BedrockProvider(),
+            ProviderType.ANTHROPIC: AnthropicProvider(),
         }
 
         # Initialize key pool
@@ -90,6 +92,7 @@ class LLMGateway:
             ProviderType.OPENROUTER: CircuitBreaker(name="openrouter"),
             ProviderType.NVIDIA: CircuitBreaker(name="nvidia"),
             ProviderType.BEDROCK: CircuitBreaker(name="bedrock"),
+            ProviderType.ANTHROPIC: CircuitBreaker(name="anthropic"),
         }
 
         # Initialize metrics collector
@@ -119,6 +122,14 @@ class LLMGateway:
                 priority.append(ProviderType.NVIDIA)
             elif p == "bedrock":
                 priority.append(ProviderType.BEDROCK)
+            elif p == "anthropic":
+                priority.append(ProviderType.ANTHROPIC)
+
+        # Kill-switch: LLM_USE_CLAUDE=true forces anthropic-only, bypassing the (possibly
+        # stale, OS-env-cached) LLM_PROVIDER_PRIORITY. This new var is read straight from
+        # .env, so it flips the whole app to Claude on a `docker restart` alone.
+        if getattr(self.settings, "llm_use_claude", False) and getattr(self.settings, "claude_api_key", "").strip():
+            priority = [ProviderType.ANTHROPIC]
 
         cooldown = getattr(self.settings, "llm_key_cooldown_seconds", 60)
 
@@ -166,6 +177,13 @@ class LLMGateway:
         aws_key = getattr(self.settings, "aws_access_key_id", "")
         if bedrock_model and aws_key and aws_key.strip() and ProviderType.BEDROCK in allow:
             pool.add_provider(ProviderType.BEDROCK, bedrock_model, ["bedrock-iam"])
+
+        # Register Anthropic (Claude via OpenAI-compatible endpoint). One model for
+        # everything — set LLM_PROVIDER_PRIORITY=anthropic + CLAUDE_API_KEY to switch.
+        claude_key = getattr(self.settings, "claude_api_key", "")
+        anthropic_model = getattr(self.settings, "anthropic_model", "claude-opus-4-8")
+        if claude_key and claude_key.strip() and ProviderType.ANTHROPIC in allow:
+            pool.add_provider(ProviderType.ANTHROPIC, anthropic_model, [claude_key.strip()])
 
         return pool
 

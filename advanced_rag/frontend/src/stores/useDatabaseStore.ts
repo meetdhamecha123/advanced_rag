@@ -67,11 +67,32 @@ export interface LocateData {
   truncated: boolean;
 }
 
+// Trust layer — verify-before-answer verdict attached to a read result.
+export interface TrustRows {
+  columns: string[];
+  rows: unknown[][];
+}
+export interface TrustCheck {
+  name: string;
+  status: 'pass' | 'warn' | 'fail';
+  reason: string;
+  rows?: TrustRows;
+  meta?: Record<string, unknown>;
+}
+export interface TrustReport {
+  verdict: 'verified' | 'caveats' | 'distrust';
+  headline: string;
+  checks: TrustCheck[];
+  caveats: string[];
+  reconciliation?: Record<string, unknown> | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   sql?: string;
+  trust?: TrustReport;
   results?: {
     columns: string[];
     rows: unknown[][];

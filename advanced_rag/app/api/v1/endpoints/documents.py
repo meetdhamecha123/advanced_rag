@@ -569,7 +569,7 @@ async def retry_document(
     summary="List all documents",
 )
 async def list_documents(
-    page: int = Query(default=1, ge=1),
+    page: int = Query(default=1, ge=1), 
     page_size: int = Query(default=20, ge=1, le=100),
     status: Optional[str] = Query(default=None),
     db: AsyncSession = Depends(get_db),

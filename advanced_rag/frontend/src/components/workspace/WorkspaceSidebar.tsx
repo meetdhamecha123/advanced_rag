@@ -4,15 +4,15 @@
  * compact 40px top row, lucide icons, thin scrollbar.
  */
 
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import {
-  Box, Typography, IconButton, Checkbox,
-  CircularProgress, Collapse, alpha, Tooltip,
+  Box, Typography, IconButton, Checkbox, InputBase,
+  CircularProgress, alpha, Tooltip,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
   FileText, Files, MessageSquare, Plus, Trash2,
-  CheckSquare, Square,
+  CheckSquare, Square, Search, X,
 } from 'lucide-react';
 import {
   PictureAsPdf, Description, TextSnippet,
@@ -37,7 +37,7 @@ function getFileInfo(mimeType: string): { icon: typeof PictureAsPdf; color: stri
 }
 
 /* ── Documents Tab ─────────────────────────────────────────────────────────── */
-function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; onSelect: (doc: DocumentMetadata) => void }) {
+function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; onSelect: (doc: DocumentMetadata | null) => void }) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
   const { data } = useDocuments(1, 100, 'indexed');
@@ -46,6 +46,13 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
   const selectedDocIds = useWorkspaceStore((s) => s.selectedDocIds);
   const toggleDocSelection = useWorkspaceStore((s) => s.toggleDocSelection);
   const setSelectedDocIds = useWorkspaceStore((s) => s.setSelectedDocIds);
+
+  // File filter (name / original filename) — same UX as the old Viewer's "Filter files".
+  const [filter, setFilter] = useState('');
+  const q = filter.trim().toLowerCase();
+  const shown = q
+    ? docs.filter((d) => `${d.name} ${d.original_filename ?? ''}`.toLowerCase().includes(q))
+    : docs;
 
   const allSelected = docs.length > 0 && docs.every((d) => selectedDocIds.includes(d.id));
   const border = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
@@ -80,25 +87,49 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
         )}
       </Box>
 
+      {/* Filter files */}
+      {docs.length > 0 && (
+        <Box sx={{ px: 1, py: 0.5, borderBottom: `1px solid ${border}` }}>
+          <Box sx={{
+            display: 'flex', alignItems: 'center', gap: 0.5, px: 0.8, py: 0.3, borderRadius: '5px',
+            bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)',
+          }}>
+            <Search size={11} style={{ color: theme.palette.text.disabled, flexShrink: 0 }} />
+            <InputBase
+              placeholder="Filter files…"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              sx={{ fontSize: 11.5, flex: 1, color: 'text.primary', py: 0 }}
+            />
+            {filter && (
+              <IconButton size="small" onClick={() => setFilter('')} sx={{ p: 0.1, color: 'text.disabled', '&:hover': { color: 'text.primary' } }}>
+                <X size={10} />
+              </IconButton>
+            )}
+          </Box>
+        </Box>
+      )}
+
       {docs.length === 0 ? (
         <Box sx={{ px: 2, pt: 4, textAlign: 'center' }}>
           <Box sx={{
-            width: 40, height: 40, borderRadius: '12px', mx: 'auto', mb: 1.5,
+            width: 36, height: 36, borderRadius: '10px', mx: 'auto', mb: 1.25,
             bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             border: `1px dashed ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)'}`,
           }}>
-            <FileText size={18} style={{ color: theme.palette.text.disabled }} />
+            <FileText size={16} style={{ color: theme.palette.text.disabled }} />
           </Box>
-          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 11.5, mb: 0.5 }}>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 11, mb: 0.25 }}>
             No indexed documents
           </Typography>
-          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 10.5 }}>
+          <Typography variant="caption" color="text.disabled" sx={{ display: 'block', fontSize: 10 }}>
             Upload documents to get started
           </Typography>
         </Box>
       ) : (
         <Box sx={{ pt: 0.25 }}>
+
           {/* Selected count pill */}
           {selectedDocIds.length > 0 && (
             <Box sx={{
@@ -121,7 +152,13 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
             </Box>
           )}
 
-          {docs.map((doc) => {
+          {shown.length === 0 && q && (
+            <Typography sx={{ px: 1.5, py: 2, fontSize: 11.5, color: 'text.disabled', fontStyle: 'italic' }}>
+              No files match “{filter}”
+            </Typography>
+          )}
+
+          {shown.map((doc) => {
             const isActive = doc.id === activeDocId;
             const isChecked = selectedDocIds.includes(doc.id);
             const fileInfo = getFileInfo(doc.mime_type);
@@ -135,20 +172,20 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
                 tabIndex={0}
                 onKeyDown={(e) => { if (e.key === 'Enter') onSelect(doc); }}
                 sx={{
-                  display: 'flex', alignItems: 'center', gap: 0.5,
-                  px: 1.5, py: 0.8, cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', gap: 0.6,
+                  px: 1, py: 0.45, cursor: 'pointer', borderRadius: '4px', mx: 0.5, mb: 0.25,
                   borderLeft: `2px solid ${isActive ? fileInfo.color : 'transparent'}`,
                   bgcolor: isActive
-                    ? alpha(fileInfo.color, isDark ? 0.08 : 0.06)
+                    ? alpha(fileInfo.color, isDark ? 0.1 : 0.07)
                     : 'transparent',
-                  transition: 'all 0.12s ease',
+                  transition: 'all 0.1s ease',
                   outline: 'none',
                   '&:hover': {
                     bgcolor: isActive
-                      ? alpha(fileInfo.color, isDark ? 0.1 : 0.08)
-                      : isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.02)',
+                      ? alpha(fileInfo.color, isDark ? 0.14 : 0.09)
+                      : isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.03)',
                   },
-                  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: -2 },
+                  '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
                 }}
               >
                 {/* Checkbox */}
@@ -159,40 +196,32 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
                   onClick={(e) => e.stopPropagation()}
                   aria-label={`Select ${doc.name} for chat`}
                   sx={{
-                    p: 0.25, flexShrink: 0,
+                    p: 0.15, flexShrink: 0,
                     color: isDark ? 'rgba(255,255,255,0.2)' : 'rgba(0,0,0,0.2)',
                     '&.Mui-checked': { color: fileInfo.color },
-                    '& .MuiSvgIcon-root': { fontSize: 15 },
+                    '& .MuiSvgIcon-root': { fontSize: 13 },
                   }}
                 />
 
-                {/* File icon + name (click to open) */}
+                {/* Inline File Icon + Name */}
                 <Box
                   onClick={() => onSelect(doc)}
-                  sx={{ display: 'flex', alignItems: 'center', gap: 0.75, flex: 1, minWidth: 0 }}
+                  sx={{ display: 'flex', alignItems: 'center', gap: 0.6, flex: 1, minWidth: 0 }}
                 >
-                  <Box sx={{
-                    width: 26, height: 26, borderRadius: '6px', flexShrink: 0,
-                    bgcolor: alpha(fileInfo.color, isDark ? 0.18 : 0.12),
-                    border: `1px solid ${alpha(fileInfo.color, 0.2)}`,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  }}>
-                    <FileIcon sx={{ fontSize: 14, color: fileInfo.color }} />
-                  </Box>
+                  <FileIcon sx={{ fontSize: 14, color: fileInfo.color, flexShrink: 0 }} />
 
                   <Box sx={{ flex: 1, minWidth: 0 }}>
                     <Typography noWrap sx={{
-                      fontSize: 12.5, fontWeight: isActive ? 600 : 450,
-                      color: isActive ? 'text.primary' : 'text.secondary', lineHeight: 1.3,
+                      fontSize: 11.5, fontWeight: isActive ? 600 : 450,
+                      color: isActive ? 'text.primary' : 'text.secondary', lineHeight: 1.2,
                     }}>
                       {doc.name}
                     </Typography>
-                    <Typography noWrap sx={{ fontSize: 10, color: 'text.disabled' }}>
+                    <Typography noWrap sx={{ fontSize: 9.5, color: 'text.disabled' }}>
                       {fileInfo.label} · {formatFileSize(doc.file_size)}
                       {doc.page_count ? ` · ${doc.page_count}p` : ''}
                     </Typography>
                   </Box>
-
                 </Box>
               </Box>
             );
@@ -200,6 +229,18 @@ function DocumentsList({ activeDocId, onSelect }: { activeDocId: string | null; 
         </Box>
       )}
     </Box>
+  );
+}
+
+/* ── Chats section label (module-level so it isn't recreated each render) ─────── */
+function SectionLabel({ label }: { label: string }) {
+  return (
+    <Typography sx={{
+      px: 1.5, pt: 1, pb: 0.5, fontSize: 10, fontWeight: 700,
+      color: 'text.disabled', textTransform: 'uppercase', letterSpacing: 0.7, display: 'block',
+    }}>
+      {label}
+    </Typography>
   );
 }
 
@@ -234,15 +275,6 @@ function ChatsList({ activeChatId, onSelect }: { activeChatId: string | null; on
       document_ids: docIds,
     }, { onSuccess: (session) => onSelect(session.id) });
   };
-
-  const SectionLabel = ({ label }: { label: string }) => (
-    <Typography sx={{
-      px: 1.5, pt: 1, pb: 0.5, fontSize: 10, fontWeight: 700,
-      color: 'text.disabled', textTransform: 'uppercase', letterSpacing: 0.7, display: 'block',
-    }}>
-      {label}
-    </Typography>
-  );
 
   return (
     <Box sx={{ py: 0.5 }}>
@@ -384,6 +416,15 @@ export default function WorkspaceSidebar() {
   const setSidebarTab = useWorkspaceStore((s) => s.setSidebarTab);
   const activeDocument = useWorkspaceStore((s) => s.activeDocument);
   const openDocument = useWorkspaceStore((s) => s.openDocument);
+  const setActiveDocument = useWorkspaceStore((s) => s.setActiveDocument);
+
+  const handleDocSelect = useCallback((doc: DocumentMetadata | null) => {
+    if (doc) {
+      openDocument(doc);
+    } else {
+      setActiveDocument(null); // "All Documents" mode
+    }
+  }, [openDocument, setActiveDocument]);
 
   const activeChatId = useUIStore((s) => s.activeChatId);
   const setActiveChatId = useUIStore((s) => s.setActiveChatId);
@@ -462,7 +503,7 @@ export default function WorkspaceSidebar() {
         }}
       >
         {sidebarTab === 'documents' ? (
-          <DocumentsList activeDocId={activeDocument?.id ?? null} onSelect={openDocument} />
+          <DocumentsList activeDocId={activeDocument?.id ?? null} onSelect={handleDocSelect} />
         ) : (
           <ChatsList activeChatId={activeChatId} onSelect={setActiveChatId} />
         )}

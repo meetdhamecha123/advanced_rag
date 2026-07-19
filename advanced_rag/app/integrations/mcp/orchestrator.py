@@ -123,8 +123,11 @@ class MCPOrchestrator:
             step.classification = self._classifier.classify(step.provider, step.action, tool)
             result.steps.append(step)
         from app.config.settings import get_settings
+        from app.config.runtime_config import effective
         from app.integrations.oauth.token_store import TokenStore
         settings = get_settings()
+        # Runtime-tunable auto-confirm (Settings toggle) — overrides the .env default.
+        auto_confirm_global = effective(settings)["mcp_auto_confirm"]
         encryption_key = settings.oauth_encryption_key or settings.db_encryption_key
         token_store = TokenStore(encryption_key)
         oauth_map = {"gmail": "google", "drive": "google", "docs": "google", "sheets": "google", "slack": "slack"}
@@ -143,7 +146,7 @@ class MCPOrchestrator:
                 if not access_token:
                     step.status = "failed"; step.error = f"No OAuth token for {oauth_provider}"
                     result.status = "failed"; await self._execution_store.fail(execution_id, step.error, db); return result
-            if step.classification and step.classification.needs_confirmation and not settings.mcp_auto_confirm and not auto_confirm:
+            if step.classification and step.classification.needs_confirmation and not auto_confirm_global and not auto_confirm:
                 step.status = "waiting_confirmation"; result.status = "paused"
                 desc = self._build_description(step)
                 pending = await self._gate.create_pending(f"{execution_id}-{step.step_id}", step.provider, step.action, step.params, desc, step.classification.safety.value)

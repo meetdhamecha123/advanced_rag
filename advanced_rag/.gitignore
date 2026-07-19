@@ -2,3 +2,8 @@ storage/metadata.db-shm
 storage/metadata.db-wal
 storage/db_connections/uploads/
 __pycache__/
+test_claude.py
+.env
+.env.bak.1784385522
+/storage
+market_analysis_conversation.txt

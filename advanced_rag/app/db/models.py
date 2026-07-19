@@ -288,3 +288,66 @@ class MCPAuditLog(Base):
         Index("ix_audit_execution", "execution_id"),
         Index("ix_audit_created", "created_at"),
     )
+
+
+class AgentSession(Base):
+    """
+    A persistent agent chat session.
+
+    Replaces the browser localStorage approach so the same history is visible
+    across every browser / Chrome profile that hits this backend.
+    """
+
+    __tablename__ = "agent_sessions"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    title: Mapped[str] = mapped_column(String(512), default="New chat")
+    user_id: Mapped[str] = mapped_column(String(100), nullable=True, default="")
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_agent_sessions_created", "created_at"),
+        Index("ix_agent_sessions_user", "user_id"),
+    )
+
+    def __repr__(self) -> str:
+        return f"<AgentSession id={self.id} title={self.title}>"
+
+
+class AgentMessage(Base):
+    """
+    A single message within an agent chat session.
+
+    Stores user queries and assistant responses.  Rich frontend-specific data
+    (timelines, dashboard panels, options, achieved flag, error text) is
+    serialized into ``extras_json`` so the backend stays schema-light while the
+    frontend can round-trip all the data it needs.
+    """
+
+    __tablename__ = "agent_messages"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    session_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)  # "user" | "assistant"
+    content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # JSON blob: { timeline, dashboard, options, achieved, error }
+    extras_json: Mapped[str] = mapped_column(Text, nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+    __table_args__ = (
+        Index("ix_agent_messages_session", "session_id"),
+        Index("ix_agent_messages_created", "created_at"),
+    )

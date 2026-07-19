@@ -3,6 +3,23 @@ import { persist } from 'zustand/middleware';
 
 export type PanelId = 'chat' | 'documents' | 'viewer' | null;
 
+// ── Read the persisted theme mode synchronously so the very first render
+//    uses the correct palette.  Zustand's persist middleware hydrates
+//    ASYNCHRONOUSLY, which would flash the wrong theme on page load.
+const STORAGE_KEY = 'rag-ui-store';
+
+function getInitialMode(): 'dark' | 'light' {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const mode = parsed?.state?.mode;
+      if (mode === 'light' || mode === 'dark') return mode;
+    }
+  } catch { /* ignore */ }
+  return 'dark';  // default
+}
+
 interface UIStore {
   mode: 'dark' | 'light';
   activePanelId: PanelId;         // which side-panel is open (null = collapsed)
@@ -26,7 +43,7 @@ interface UIStore {
 export const useUIStore = create<UIStore>()(
   persist(
     (set, get) => ({
-      mode: 'dark',
+      mode: getInitialMode(),
       activePanelId: null,
       activeChatId: null,
       selectedDocIds: [],
@@ -60,8 +77,9 @@ export const useUIStore = create<UIStore>()(
       setActiveChatId: (id) => set({ activeChatId: id }),
     }),
     {
-      name: 'rag-ui-store',
+      name: STORAGE_KEY,
       partialize: (state) => ({ mode: state.mode }),
     }
   )
 );
+

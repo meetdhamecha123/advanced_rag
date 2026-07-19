@@ -120,7 +120,15 @@ async def run_agent_stream(request: AgentRunRequest):
             try:
                 # Deep research mode → the multi-round web planner (its own service),
                 # which streams the SAME event shape as the agentic loop.
-                if request.deep_research:
+                # BUT anything that must DELIVER a result — "send it / the above to Slack",
+                # "… and email it", "… as a PDF to #social" — has to go to the AGENT (it has
+                # reuse + delivery + the verifier); the research planner can't send/upload
+                # anything and would just re-research. So a reuse OR delivery intent overrides
+                # the deep-research toggle. (The agent still gathers deeply on its own.)
+                from app.orchestration.plan import wants_reuse as _wants_reuse, extract_delivery
+                _dlv = extract_delivery(request.prompt)
+                _needs_agent = _wants_reuse(request.prompt) or _dlv.is_share or _dlv.wants_pdf
+                if request.deep_research and not _needs_agent:
                     from app.services.deep_research import DeepResearchService
                     async for event in DeepResearchService().run_stream(
                         prompt=request.prompt,
@@ -141,6 +149,7 @@ async def run_agent_stream(request: AgentRunRequest):
                         top_k=request.top_k,
                         history=request.history,
                         session_id=request.session_id,
+                        deep_research=request.deep_research,
                     ):
                         await queue.put(("event", event))
             except Exception as e:

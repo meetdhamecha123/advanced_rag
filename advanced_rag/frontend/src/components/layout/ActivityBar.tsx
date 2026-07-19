@@ -10,9 +10,7 @@ import { Box, Tooltip, alpha } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
   GridViewRounded as DashboardIcon,
-  ChatBubbleOutlineRounded as ChatIcon,
   DescriptionOutlined as DocsIcon,
-  FolderOpenRounded as ViewerIcon,
   SettingsOutlined as SettingsIcon,
   AutoAwesome as LogoIcon,
   WorkspacesRounded as WorkspaceIcon,
@@ -41,9 +39,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'workspace',    path: '/',              label: 'Workspace',        icon: WorkspaceIcon,    panelId: null },
   { id: 'dashboard',    path: '/dashboard',     label: 'Dashboard',        icon: DashboardIcon,    panelId: null },
-  { id: 'chat',         path: '/chat',          label: 'Chat',             icon: ChatIcon,         panelId: 'chat' },
   { id: 'documents',    path: '/documents',     label: 'Documents',        icon: DocsIcon,         panelId: null },
-  { id: 'viewer',       path: '/viewer',        label: 'Viewer',           icon: ViewerIcon,       panelId: null },
   { id: 'monitoring',   path: '/monitoring',    label: 'Monitoring',       icon: MonitorIcon,      panelId: null },
   { id: 'database',     path: '/database',      label: 'Database',         icon: DatabaseIcon,     panelId: null },
   { id: 'integrations', path: '/integrations',  label: 'Integrations',     icon: IntegrationsIcon, panelId: null },

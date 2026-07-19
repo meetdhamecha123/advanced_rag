@@ -36,7 +36,7 @@ class SlackWriteTool(MCPProvider):
     @property
     def required_scopes(self): return ["chat:write", "reactions:write", "files:write"]
     def get_action_safety(self, action):
-        return {"send_message": ActionSafety.WRITE_DESTRUCTIVE, "broadcast_message": ActionSafety.WRITE_DESTRUCTIVE, "reply_to_thread": ActionSafety.WRITE_DESTRUCTIVE, "add_reaction": ActionSafety.WRITE_SAFE, "upload_file": ActionSafety.WRITE_DESTRUCTIVE, "send_drive_file": ActionSafety.WRITE_DESTRUCTIVE, "update_message": ActionSafety.WRITE_DESTRUCTIVE, "delete_message": ActionSafety.IRREVERSIBLE}.get(action, ActionSafety.WRITE_DESTRUCTIVE)
+        return {"send_message": ActionSafety.WRITE_DESTRUCTIVE, "broadcast_message": ActionSafety.WRITE_DESTRUCTIVE, "reply_to_thread": ActionSafety.WRITE_DESTRUCTIVE, "add_reaction": ActionSafety.WRITE_SAFE, "upload_file": ActionSafety.WRITE_DESTRUCTIVE, "upload_pdf": ActionSafety.WRITE_DESTRUCTIVE, "send_drive_file": ActionSafety.WRITE_DESTRUCTIVE, "update_message": ActionSafety.WRITE_DESTRUCTIVE, "delete_message": ActionSafety.IRREVERSIBLE}.get(action, ActionSafety.WRITE_DESTRUCTIVE)
     def list_actions(self):
         return [
             {"action": "send_message", "description": "Send a message to ONE channel (by name or ID)", "safety": "write", "params": {"channel": "str", "text": "str"}},
@@ -44,6 +44,7 @@ class SlackWriteTool(MCPProvider):
             {"action": "reply_to_thread", "description": "Reply to thread", "safety": "write", "params": {"channel": "str", "thread_ts": "str", "text": "str"}},
             {"action": "add_reaction", "description": "Add emoji reaction", "safety": "write_safe", "params": {"channel": "str", "timestamp": "str", "emoji": "str"}},
             {"action": "upload_file", "description": "Upload TEXT content as a file to a channel", "safety": "write", "params": {"channels": "str", "content": "str", "filename": "str"}},
+            {"action": "upload_pdf", "description": "Render Markdown 'content' as a polished PDF (headings, bold, bullets, real tables) and upload it to a channel. Use for 'send/share the result as a PDF / document'.", "safety": "write", "params": {"channel": "str", "content": "str", "filename": "str", "title": "str (optional)"}},
             {"action": "send_drive_file", "description": "Send/upload a Google DRIVE file to a Slack channel (by file name or id). Use this for 'send <drive file> to <channel>'.", "safety": "write", "params": {"channel": "str", "drive_file_name": "str", "drive_file_id": "str (optional)"}},
             {"action": "update_message", "description": "Edit message", "safety": "write", "params": {"channel": "str", "ts": "str", "text": "str"}},
             {"action": "delete_message", "description": "Delete message", "safety": "irreversible", "params": {"channel": "str", "ts": "str"}},
@@ -56,12 +57,28 @@ class SlackWriteTool(MCPProvider):
             elif action == "reply_to_thread": data = await c.send_message(params["channel"], params["text"], params["thread_ts"])
             elif action == "add_reaction": data = await c.add_reaction(params["channel"], params["timestamp"], params["emoji"])
             elif action == "upload_file": data = await c.upload_file(params["channels"], params["content"], params["filename"])
+            elif action == "upload_pdf": data = await self._upload_pdf(params, access_token)
             elif action == "send_drive_file": data = await self._send_drive_file(params, access_token)
             elif action == "update_message": data = await c.update_message(params["channel"], params["ts"], params["text"])
             elif action == "delete_message": data = await c.delete_message(params["channel"], params["ts"])
             else: return MCPToolResult(success=False, error=f"Unknown: {action}", provider="slack", action=action)
             return MCPToolResult(success=True, data=data, provider="slack", action=action)
         except Exception as e: return MCPToolResult(success=False, error=str(e), provider="slack", action=action)
+
+    async def _upload_pdf(self, params, access_token):
+        """Render Markdown 'content' → PDF bytes and upload to the channel as a real .pdf."""
+        import asyncio
+        from app.integrations.providers.slack.pdf_report import md_to_pdf
+        content = params.get("content") or params.get("text") or ""
+        title = params.get("title") or "Report"
+        filename = params.get("filename") or "report.pdf"
+        if not filename.lower().endswith(".pdf"):
+            filename += ".pdf"
+        # md_to_pdf is CPU-bound → run off the event loop.
+        pdf_bytes = await asyncio.to_thread(md_to_pdf, content, title)
+        c = SlackClient(access_token)
+        res = await c.upload_file_bytes(params["channel"], pdf_bytes, filename, title)
+        return {**res, "bytes": len(pdf_bytes)}
 
     async def _send_drive_file(self, params, slack_token):
         """Composite: pull a Google Drive file and upload it to a Slack channel.

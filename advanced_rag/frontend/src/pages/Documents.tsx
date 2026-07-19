@@ -63,15 +63,28 @@ type TrackedDoc = {
   name: string;
   status: DocumentStatus;
   done: boolean;
+  pct: number;                 // live ingestion % (0–100)
+  completed: number | null;
+  total: number | null;
 };
 
-const STEP_LABELS: Record<DocumentStatus, string> = {
-  pending:    '⏳ Queued — waiting to start',
-  processing: '⚙️  Vectorizing — chunking & embedding…',
-  indexed:    '✅ Done — fully indexed and ready',
-  failed:     '❌ Failed — click retry to try again',
-  deleting:   '🗑️  Deleting…',
-};
+// Live ingestion percentage from the per-batch chunk counts the pipeline writes to the DB.
+// processing with no chunk counts yet = the read/chunk phase → 0 (bar shows indeterminate).
+function ingestPct(status: DocumentStatus, completed: number | null, total: number | null): number {
+  if (status === 'indexed' || status === 'failed') return 100;
+  if (status === 'pending') return 0;
+  if (total && total > 0 && completed != null) return Math.min(99, Math.round((completed / total) * 100));
+  return 0;
+}
+
+// A human stage label that reflects WHERE in the pipeline the doc is.
+function stageLabel(status: DocumentStatus, pct: number): string {
+  if (status === 'pending') return '⏳ Queued — waiting to start';
+  if (status === 'indexed') return '✅ Indexed — ready to query';
+  if (status === 'failed') return '❌ Failed — click retry to try again';
+  if (status === 'deleting') return '🗑️  Deleting…';
+  return pct > 0 ? `⚙️  Embedding & indexing — ${pct}%` : '📄 Reading & chunking…';
+}
 
 function UploadProgressTracker({
   tracked,
@@ -132,6 +145,9 @@ function UploadProgressTracker({
           const isFailed = doc.status === 'failed';
           const barColor = isFailed ? '#EF4444' : doc.status === 'indexed' ? '#22C55E' : '#3B82F6';
 
+          // Indeterminate only during the read/chunk phase (processing, no chunk counts yet);
+          // once embedding starts we show the real % from chunks_completed / total_chunks.
+          const indeterminate = doc.status === 'pending' || (doc.status === 'processing' && doc.pct === 0);
           return (
             <Box key={doc.id} sx={{
               px: 1.5, py: 1.15,
@@ -147,6 +163,11 @@ function UploadProgressTracker({
                 <Typography noWrap sx={{ fontSize: 11.5, color: 'rgba(255,255,255,0.85)', flex: 1, fontWeight: 500 }}>
                   {doc.name}
                 </Typography>
+                {isActive && (
+                  <Typography sx={{ fontSize: 11, fontWeight: 800, color: '#60A5FA', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                    {doc.pct}%
+                  </Typography>
+                )}
                 {doc.done && (
                   <IconButton size="small" onClick={() => onRemove(doc.id)} sx={{ p: 0.2, color: 'rgba(255,255,255,0.3)', '&:hover': { color: 'rgba(255,255,255,0.7)' } }}>
                     <Close sx={{ fontSize: 11 }} />
@@ -155,18 +176,25 @@ function UploadProgressTracker({
               </Box>
 
               <LinearProgress
-                variant={isActive ? 'indeterminate' : 'determinate'}
-                value={isActive ? undefined : doc.status === 'indexed' ? 100 : 0}
+                variant={indeterminate ? 'indeterminate' : 'determinate'}
+                value={indeterminate ? undefined : doc.pct}
                 sx={{
-                  height: 3, borderRadius: 2, mb: 0.5,
+                  height: 4, borderRadius: 2, mb: 0.5,
                   bgcolor: 'rgba(255,255,255,0.08)',
-                  '& .MuiLinearProgress-bar': { borderRadius: 2, bgcolor: barColor },
+                  '& .MuiLinearProgress-bar': { borderRadius: 2, bgcolor: barColor, transition: 'transform .35s linear' },
                 }}
               />
 
-              <Typography sx={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
-                {STEP_LABELS[doc.status]}
-              </Typography>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 1 }}>
+                <Typography noWrap sx={{ fontSize: 10, color: 'rgba(255,255,255,0.4)' }}>
+                  {stageLabel(doc.status, doc.pct)}
+                </Typography>
+                {isActive && doc.total ? (
+                  <Typography sx={{ fontSize: 10, color: 'rgba(255,255,255,0.35)', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                    {doc.completed ?? 0}/{doc.total} chunks
+                  </Typography>
+                ) : null}
+              </Box>
             </Box>
           );
         })}
@@ -191,17 +219,21 @@ function useDocumentProgress(ids: string[]): TrackedDoc[] {
         for (const id of ids) {
           try {
             const doc = await documentsApi.get(id);
+            const status = doc.status as DocumentStatus;
             results.push({
               id: doc.id,
               name: doc.name,
-              status: doc.status as DocumentStatus,
-              done: doc.status === 'indexed' || doc.status === 'failed',
+              status,
+              done: status === 'indexed' || status === 'failed',
+              pct: ingestPct(status, doc.chunks_completed, doc.total_chunks),
+              completed: doc.chunks_completed,
+              total: doc.total_chunks,
             });
           } catch { /* ignore */ }
         }
         if (!cancelled) setDocs(results);
         if (results.every((d) => d.done)) break;
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 1500));
       }
     };
 
@@ -221,6 +253,7 @@ export default function Documents() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [trackingIds, setTrackingIds] = useState<string[]>([]);
   const [showTracker, setShowTracker] = useState(false);
+  const [uploadPct, setUploadPct] = useState(0);   // live file-transfer % (browser → server)
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
@@ -237,7 +270,7 @@ export default function Documents() {
       const hasProcessing = docs.some(
         (d) => d.status === 'processing' || d.status === 'pending',
       );
-      return hasProcessing ? 3000 : false;
+      return hasProcessing ? 1500 : false;
     },
   });
 
@@ -249,7 +282,8 @@ export default function Documents() {
   };
 
   const uploadMutation = useMutation({
-    mutationFn: (file: File) => documentsApi.upload(file),
+    mutationFn: (file: File) => documentsApi.upload(file, undefined, setUploadPct),
+    onMutate: () => setUploadPct(0),
     onSuccess: (res) => {
       enqueueSnackbar(`Uploaded: ${res.name} — indexing started`, { variant: 'info' });
       queryClient.invalidateQueries({ queryKey: ['documents'] });
@@ -258,10 +292,12 @@ export default function Documents() {
     onError: (err: Error) => {
       enqueueSnackbar(`Upload failed: ${err.message}`, { variant: 'error' });
     },
+    onSettled: () => setUploadPct(0),
   });
 
   const batchUploadMutation = useMutation({
-    mutationFn: (files: File[]) => documentsApi.batchUpload(files),
+    mutationFn: (files: File[]) => documentsApi.batchUpload(files, setUploadPct),
+    onMutate: () => setUploadPct(0),
     onSuccess: (results) => {
       enqueueSnackbar(`Uploaded ${results.length} files — indexing started`, { variant: 'info' });
       queryClient.invalidateQueries({ queryKey: ['documents'] });
@@ -270,6 +306,7 @@ export default function Documents() {
     onError: (err: Error) => {
       enqueueSnackbar(`Batch upload failed: ${err.message}`, { variant: 'error' });
     },
+    onSettled: () => setUploadPct(0),
   });
 
   const deleteMutation = useMutation({
@@ -371,9 +408,13 @@ export default function Documents() {
           </Typography>
           {isUploading && (
             <Box sx={{ width: '60%', mt: 1 }}>
-              <LinearProgress sx={{ borderRadius: 2, height: 4 }} />
-              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', textAlign: 'center', fontSize: 10.5 }}>
-                Uploading… indexing will start automatically
+              <LinearProgress
+                variant={uploadPct > 0 && uploadPct < 100 ? 'determinate' : 'indeterminate'}
+                value={uploadPct}
+                sx={{ borderRadius: 2, height: 6, '& .MuiLinearProgress-bar': { transition: 'transform .2s linear' } }}
+              />
+              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5, display: 'block', textAlign: 'center', fontSize: 10.5, fontWeight: 600 }}>
+                {uploadPct >= 100 ? 'Upload complete — starting indexing…' : `Uploading… ${uploadPct}%`}
               </Typography>
             </Box>
           )}
@@ -451,14 +492,26 @@ export default function Documents() {
                       <TableCell sx={{ py: 1.5 }}>
                         <Box>
                           <Chip label={doc.status} size="small" color={STATUS_COLOR_MAP[doc.status]} sx={{ fontWeight: 700, fontSize: '0.68rem', height: 22 }} />
-                          {isProcessing && (
-                            <Box sx={{ mt: 0.75 }}>
-                              <LinearProgress variant="indeterminate" sx={{ borderRadius: 2, height: 3 }} />
-                              <Typography sx={{ fontSize: 9.5, color: 'text.disabled', mt: 0.3 }}>
-                                {doc.status === 'pending' ? 'Queued for processing…' : 'Chunking & embedding…'}
-                              </Typography>
-                            </Box>
-                          )}
+                          {isProcessing && (() => {
+                            const pct = ingestPct(doc.status, doc.chunks_completed, doc.total_chunks);
+                            const indet = doc.status === 'pending' || (doc.status === 'processing' && pct === 0);
+                            return (
+                              <Box sx={{ mt: 0.75, minWidth: 130 }}>
+                                <LinearProgress
+                                  variant={indet ? 'indeterminate' : 'determinate'}
+                                  value={indet ? undefined : pct}
+                                  sx={{ borderRadius: 2, height: 4, '& .MuiLinearProgress-bar': { transition: 'transform .35s linear' } }}
+                                />
+                                <Typography sx={{ fontSize: 9.5, color: 'text.disabled', mt: 0.3, fontVariantNumeric: 'tabular-nums' }}>
+                                  {doc.status === 'pending'
+                                    ? 'Queued for processing…'
+                                    : pct > 0
+                                    ? `Embedding — ${pct}% (${doc.chunks_completed}/${doc.total_chunks})`
+                                    : 'Reading & chunking…'}
+                                </Typography>
+                              </Box>
+                            );
+                          })()}
                         </Box>
                       </TableCell>
                       <TableCell align="right" sx={{ py: 1.5, color: theme.palette.text.secondary, fontSize: '0.85rem' }}>{doc.page_count ?? '—'}</TableCell>
@@ -467,9 +520,9 @@ export default function Documents() {
                         <Typography variant="body2" color="text.secondary">{formatDate(doc.created_at)}</Typography>
                       </TableCell>
                       <TableCell align="center" sx={{ py: 1.5 }} onClick={(e) => e.stopPropagation()}>
-                        <Tooltip title={doc.status !== 'indexed' ? 'Not indexed yet' : 'Open in Viewer'}>
+                        <Tooltip title={doc.status !== 'indexed' ? 'Not indexed yet' : 'Open document'}>
                           <span>
-                            <IconButton size="small" disabled={doc.status !== 'indexed'} onClick={() => navigate('/viewer')} sx={{ color: theme.palette.text.secondary, '&:hover': { color: theme.palette.primary.main } }}>
+                            <IconButton size="small" disabled={doc.status !== 'indexed'} onClick={() => navigate(`/documents/${doc.id}`)} sx={{ color: theme.palette.text.secondary, '&:hover': { color: theme.palette.primary.main } }}>
                               <FolderOpen fontSize="small" />
                             </IconButton>
                           </span>

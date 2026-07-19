@@ -202,6 +202,67 @@ export const databaseApi = {
     }
   },
 
+  /** Whole-database dashboard: LLM plans analytics, streams verified panels via SSE. */
+  streamDashboard: async (
+    connectionId: string,
+    goal: string,
+    onEvent: (event: { type: string; [k: string]: unknown }) => void,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const res = await fetch(`${API_BASE}/db/dashboard/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connection_id: connectionId, goal }),
+      signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('No response body');
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          try { onEvent(JSON.parse(line.slice(6))); } catch { /* keep-alive / malformed */ }
+        }
+      }
+    }
+  },
+
+  /** List Slack channels for the send-to-Slack picker. */
+  listSlackChannels: async (): Promise<{ channels: { id: string; name: string }[] }> => {
+    const res = await fetch(`${API_BASE}/integrations/slack/channels`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
+  /** Upload a client-generated PDF to a Slack channel (mandatory-confirm flow). */
+  sendPdfToSlack: async (
+    pdf: Blob, channel: string, message: string, filename = 'dashboard.pdf',
+  ): Promise<{ ok: boolean; channel: string; filename: string; bytes: number }> => {
+    const form = new FormData();
+    form.append('file', pdf, filename);
+    form.append('channel', channel);
+    form.append('message', message);
+    const res = await fetch(`${API_BASE}/integrations/slack/send-pdf`, { method: 'POST', body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
   /** Non-streaming NL-to-SQL query. */
   nlQuery: (question: string, connectionIds: string[]) =>
     apiFetch<{

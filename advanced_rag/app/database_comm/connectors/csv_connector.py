@@ -4,6 +4,7 @@ import duckdb
 from loguru import logger
 from app.database_comm.connectors.base_connector import (
     BaseConnector, ConnectorType, SchemaInfo, TableInfo, ColumnInfo, QueryResult,
+    derive_sample_values, sample_settings,
 )
 
 
@@ -79,10 +80,26 @@ class CSVConnector(BaseConnector):
 
     async def get_schema(self) -> SchemaInfo:
         if not self._conn: raise RuntimeError("Not connected")
+        want_samples, sample_n = sample_settings()
+
         def _inspect():
             cols = self._conn.execute(f"DESCRIBE {self._table_name}").fetchall()
             columns = [ColumnInfo(name=c[0], data_type=c[1]) for c in cols]
             count = self._conn.execute(f"SELECT COUNT(*) FROM {self._table_name}").fetchone()[0]
+            # Per-column example values — one cheap LIMIT scan, distinct examples in memory.
+            if want_samples and columns:
+                try:
+                    r = self._conn.execute(f"SELECT * FROM {self._table_name} LIMIT 20")
+                    order = [d[0] for d in r.description]
+                    sample_rows = r.fetchall()
+                    if sample_rows:
+                        samples = derive_sample_values(order, sample_rows, per_col=sample_n)
+                        by_name = {c.name: c for c in columns}
+                        for cname, vals in samples.items():
+                            if cname in by_name:
+                                by_name[cname].sample_values = vals
+                except Exception as e:
+                    logger.debug(f"CSV sample-value fetch failed: {e}")
             return SchemaInfo(
                 tables=[TableInfo(name=self._table_name, columns=columns, row_count=count)],
                 database_name=self._file_path,

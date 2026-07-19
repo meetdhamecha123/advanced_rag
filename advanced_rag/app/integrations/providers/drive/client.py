@@ -122,6 +122,47 @@ class DriveClient:
             files = await self.search_files(name, max_results=5)
         return files[0] if files else None
 
+    async def resolve_folder_id(self, folder_name):
+        """Best-match a folder NAME → its Drive id (so 'save to Finance folder' works). '' if none."""
+        if not folder_name:
+            return ""
+        safe = folder_name.replace("'", "\\'")
+        q = (f"mimeType = 'application/vnd.google-apps.folder' and name contains '{safe}' "
+             "and trashed = false")
+        files = await self._list_paginated(q, 5)
+        return files[0]["id"] if files else ""
+
+    async def upload_file_bytes(self, content_bytes, filename,
+                                mime_type="application/octet-stream", parent_id=""):
+        """Upload NEW file bytes to Drive via a multipart/related request (metadata + media).
+
+        Requires the drive / drive.file WRITE scope. Returns the created file's metadata
+        (id, name, mimeType, size, webViewLink) so the caller can link to it.
+        """
+        import json
+        import uuid
+        meta = {"name": filename}
+        if parent_id:
+            meta["parents"] = [parent_id]
+        boundary = f"----driveboundary{uuid.uuid4().hex}"
+        body = (
+            f"--{boundary}\r\n"
+            "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+            f"{json.dumps(meta)}\r\n"
+            f"--{boundary}\r\n"
+            f"Content-Type: {mime_type}\r\n\r\n"
+        ).encode("utf-8") + content_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        headers = {**self._headers, "Content-Type": f"multipart/related; boundary={boundary}"}
+        async with httpx.AsyncClient(timeout=120.0) as c:
+            resp = await c.post(
+                "https://www.googleapis.com/upload/drive/v3/files",
+                headers=headers,
+                params={"uploadType": "multipart", "fields": "id,name,mimeType,size,webViewLink"},
+                content=body,
+            )
+            resp.raise_for_status()
+            return resp.json()
+
     async def create_folder(self, name, parent_id=""):
         meta = {"name": name, "mimeType": "application/vnd.google-apps.folder"}
         if parent_id: meta["parents"] = [parent_id]

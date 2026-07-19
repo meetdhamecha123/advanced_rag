@@ -65,11 +65,21 @@ class GmailClient:
         `attachments` is a list of dicts shaped like DriveClient.download_file_bytes():
             {"filename": str, "mime_type": str, "content_base64": <base64 str>}
         """
-        msg = MIMEMultipart()
+        msg = MIMEMultipart("mixed")
         msg["to"] = to; msg["subject"] = subject
         if cc: msg["cc"] = cc
         if bcc: msg["bcc"] = bcc
-        msg.attach(MIMEText(body, "plain"))
+        # Body as multipart/alternative: plain-text fallback + a BEAUTIFUL HTML rendering
+        # of the Markdown (headings, bold, links, bulleted lists, real bordered tables) —
+        # so the email doesn't arrive as literal "**bold**" and "| pipes |".
+        try:
+            from app.utils.md_html import md_to_html
+            alt = MIMEMultipart("alternative")
+            alt.attach(MIMEText(body, "plain", "utf-8"))
+            alt.attach(MIMEText(md_to_html(body, subject), "html", "utf-8"))
+            msg.attach(alt)
+        except Exception:
+            msg.attach(MIMEText(body, "plain", "utf-8"))
         for att in (attachments or []):
             raw_b64 = att.get("content_base64") or att.get("data")
             if not raw_b64:

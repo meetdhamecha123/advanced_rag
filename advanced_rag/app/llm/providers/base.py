@@ -19,6 +19,7 @@ class ProviderType(str, Enum):
     OPENROUTER = "openrouter"
     NVIDIA = "nvidia"
     BEDROCK = "bedrock"
+    ANTHROPIC = "anthropic"   # Claude via Anthropic's OpenAI-compatible endpoint
 
 
 @dataclass

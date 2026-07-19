@@ -59,7 +59,9 @@ export default function ConfidenceBadge({
   reason,
   compact = false,
 }: ConfidenceBadgeProps) {
-  const cfg = LEVEL_CONFIG[level];
+  // Backend sends level as uppercase ("HIGH"/"MEDIUM"/"LOW") — normalize.
+  const normalizedLevel = (level?.toLowerCase() ?? 'medium') as keyof typeof LEVEL_CONFIG;
+  const cfg = LEVEL_CONFIG[normalizedLevel] ?? LEVEL_CONFIG.medium;
   const { Icon } = cfg;
   const pct = Math.round(score * 100);
 

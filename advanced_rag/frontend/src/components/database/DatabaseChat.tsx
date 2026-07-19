@@ -17,11 +17,13 @@ import {
 } from 'lucide-react';
 import { useTheme } from '@mui/material/styles';
 import type { Theme } from '@mui/material/styles';
-import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData, type ChartSpec, type ChartType, type LocateData } from '@/stores/useDatabaseStore';
+import { useDatabaseStore, type ChatMessage, type ThinkingStep, type IntentData, type SafetyAnalysisData, type ChartSpec, type ChartType, type LocateData, type TrustReport } from '@/stores/useDatabaseStore';
 import { databaseApi, type HistoryItem } from '@/api/database';
 import { useSnackbar } from 'notistack';
-import ChartView from './ChartView';
-// Heavy (echarts + echarts-gl) — only loaded when the user opens the Chart Studio.
+import TrustVerdict from './TrustVerdict';
+// Heavy (echarts + echarts-gl) — lazy-loaded. MiniDashboard is the default auto view;
+// ChartStudio is the manual "Customize / 3D" builder opened on demand.
+const MiniDashboard = lazy(() => import('./MiniDashboard'));
 const ChartStudio = lazy(() => import('./ChartStudio'));
 
 // ── Inline Markdown ──────────────────────────────────────────────────────────
@@ -437,44 +439,20 @@ function ResultView({ results, chart }: { results: ChatMessage['results']; chart
     </Box>
   );
 
-  const altTypes: ChartType[] = (chart.options ?? [])
-    .filter((o) => o !== 'none' && o !== 'table');
-  const typeOptions = altTypes.includes(chart.type) ? altTypes : [chart.type, ...altTypes];
-
   return (
     <Box sx={{ my: 1.25 }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.75, flexWrap: 'wrap' }}>
-        <ToggleBtn active={mode === 'chart'} onClick={() => setMode('chart')} icon={<BarChart3 size={12} />} label="Chart" theme={theme} />
+        <ToggleBtn active={mode === 'chart'} onClick={() => setMode('chart')} icon={<BarChart3 size={12} />} label="Dashboard" theme={theme} />
         <ToggleBtn active={mode === 'table'} onClick={() => setMode('table')} icon={<Table2 size={12} />} label="Table" theme={theme} />
         <ToggleBtn active={false} onClick={() => setStudioOpen(true)} icon={<Sparkles size={12} />} label="Studio" theme={theme} />
         <CsvBtn results={results} theme={theme} />
-        {mode === 'chart' && typeOptions.length > 1 && (
-          <Box sx={{ display: 'flex', gap: 0.4, ml: 0.75, flexWrap: 'wrap' }}>
-            {typeOptions.map((o) => (
-              <Box
-                key={o}
-                role="button"
-                tabIndex={0}
-                onClick={() => setActiveType(o)}
-                onKeyDown={(e) => { if (e.key === 'Enter') setActiveType(o); }}
-                sx={{
-                  px: 0.7, height: 20, display: 'flex', alignItems: 'center',
-                  borderRadius: '5px', cursor: 'pointer', userSelect: 'none', outline: 'none',
-                  fontSize: 9.5, fontWeight: 600, textTransform: 'capitalize',
-                  color: activeType === o ? 'primary.main' : 'text.disabled',
-                  bgcolor: activeType === o ? alpha(theme.palette.primary.main, 0.08) : 'transparent',
-                  border: `1px solid ${activeType === o ? alpha(theme.palette.primary.main, 0.25) : (theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)')}`,
-                  '&:hover': { color: 'text.secondary', borderColor: alpha(theme.palette.primary.main, 0.3) },
-                }}
-              >
-                {o}
-              </Box>
-            ))}
-          </Box>
-        )}
       </Box>
       {mode === 'chart'
-        ? <ChartView spec={chart} columns={results.columns} rows={results.rows} typeOverride={activeType} />
+        ? (
+          <Suspense fallback={<Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}><CircularProgress size={22} /></Box>}>
+            <MiniDashboard columns={results.columns} rows={results.rows} chart={chart} />
+          </Suspense>
+        )
         : <ResultTable results={results} />}
       {studioDialog}
     </Box>
@@ -811,6 +789,7 @@ function Bubble({ msg }: { msg: ChatMessage }) {
         )}
         {msg.locate && <LocateView locate={msg.locate} />}
         {msg.results && <ResultView results={msg.results} chart={msg.chart} />}
+        {msg.trust && <TrustVerdict report={msg.trust} />}
         {msg.content && <MD text={msg.content} />}
         {msg.loading && <TypingDots />}
         {msg.error && (
@@ -922,6 +901,7 @@ export default function DatabaseChat() {
             break;
           case 'sql': updateLastMessage({ sql: event.data as string }); break;
           case 'results': updateLastMessage({ results: event.data as ChatMessage['results'] }); break;
+          case 'trust': updateLastMessage({ trust: event.data as TrustReport }); break;
           case 'chart': updateLastMessage({ chart: event.data as ChartSpec }); break;
           case 'locate': updateLastMessage({ locate: event.data as LocateData }); break;
           case 'safety_analysis':

@@ -4,6 +4,7 @@ import duckdb
 from loguru import logger
 from app.database_comm.connectors.base_connector import (
     BaseConnector, ConnectorType, SchemaInfo, TableInfo, ColumnInfo, QueryResult, WriteResult,
+    derive_sample_values, sample_settings,
 )
 
 
@@ -143,6 +144,7 @@ class MySQLConnector(BaseConnector):
         alias = self._alias
 
         target = (self._database or "").lower()
+        want_samples, sample_n = sample_settings()
 
         def _inspect():
             # SHOW ALL TABLES → (database, schema, table, col_names[], col_types[], temporary)
@@ -212,6 +214,22 @@ class MySQLConnector(BaseConnector):
                     ).fetchone()[0]
                 except Exception:
                     count = None
+                # Per-column example values — one cheap LIMIT scan through the DuckDB attach.
+                if want_samples and columns:
+                    try:
+                        r = self._conn.execute(
+                            f'SELECT * FROM {alias}."{schema_name}"."{table_name}" LIMIT 20'
+                        )
+                        sample_rows = r.fetchall()
+                        if sample_rows:
+                            order = [d[0] for d in r.description]
+                            samples = derive_sample_values(order, sample_rows, per_col=sample_n)
+                            by_name = {c.name: c for c in columns}
+                            for cname, vals in samples.items():
+                                if cname in by_name:
+                                    by_name[cname].sample_values = vals
+                    except Exception as e:
+                        logger.debug(f"MySQL sample-value fetch failed for {table_name}: {e}")
                 tables.append(TableInfo(
                     name=table_name, columns=columns,
                     row_count=count, schema_name=schema_name,

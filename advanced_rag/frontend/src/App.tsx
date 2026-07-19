@@ -19,9 +19,7 @@ const Workspace     = lazy(routeLoaders['/']);
 const Dashboard     = lazy(routeLoaders['/dashboard']);
 const Documents     = lazy(routeLoaders['/documents']);
 const DocumentDetail = lazy(routeLoaders['/documents/:id']);
-const Chat          = lazy(routeLoaders['/chat']);
 const Settings      = lazy(routeLoaders['/settings']);
-const Viewer        = lazy(routeLoaders['/viewer']);
 const Monitoring    = lazy(routeLoaders['/monitoring']);
 const Database      = lazy(routeLoaders['/database']);
 const Integrations  = lazy(routeLoaders['/integrations']);
@@ -107,26 +105,10 @@ export default function App() {
                     }
                   />
                   <Route
-                    path="chat"
-                    element={
-                      <Suspense fallback={<PageLoader />}>
-                        <Chat />
-                      </Suspense>
-                    }
-                  />
-                  <Route
                     path="settings"
                     element={
                       <Suspense fallback={<PageLoader />}>
                         <Settings />
-                      </Suspense>
-                    }
-                  />
-                  <Route
-                    path="viewer"
-                    element={
-                      <Suspense fallback={<PageLoader />}>
-                        <Viewer />
                       </Suspense>
                     }
                   />

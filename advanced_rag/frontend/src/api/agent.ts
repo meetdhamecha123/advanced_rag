@@ -84,7 +84,10 @@ export const runAgent = async (req: AgentRunRequest) => {
 // ── Autonomous agentic loop (SSE streaming "thinking process") ───────────────
 
 export type AgentStreamPhase =
-  | 'start' | 'reason' | 'retrieve' | 'act' | 'finish' | 'give_up' | 'synthesize';
+  | 'start' | 'reason' | 'retrieve' | 'act' | 'finish' | 'give_up' | 'synthesize'
+  // Orchestration trace: the deterministic execution plan, and the verifier's verdict
+  // that every delivery constraint actually ran (agentic_loop `_plan_directive`/`_verify_delivery`).
+  | 'plan' | 'verify';
 
 export interface ThinkingEvent {
   phase: AgentStreamPhase;

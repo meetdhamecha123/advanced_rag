@@ -8,7 +8,7 @@
  *  - Message thread with timing badges
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
   Box, Typography, Chip, IconButton, Tooltip,
   alpha, Popover,
@@ -121,6 +121,32 @@ export default function WorkspaceChat() {
     if (activeDocument) return [activeDocument.id];
     return undefined;
   }, [selectedDocIds, activeDocument]);
+
+  // ── CRITICAL FIX: Reset chat session when document context changes ──
+  // Without this, activeChatId persists from a previous document,
+  // so queries go to a stale session scoped to wrong document_ids.
+  // This is the root cause of "I couldn't find relevant information"
+  // when asking about a selected document.
+  const docContextKey = useMemo(() => {
+    if (selectedDocIds.length > 0) return `sel:${selectedDocIds.sort().join(',')}`;
+    if (activeDocument) return `doc:${activeDocument.id}`;
+    return 'all';
+  }, [selectedDocIds, activeDocument]);
+
+  const prevDocContextRef = useRef(docContextKey);
+
+  useEffect(() => {
+    if (prevDocContextRef.current !== docContextKey) {
+      prevDocContextRef.current = docContextKey;
+      // Reset to fresh chat for the new document context
+      setActiveChatId(null);
+      setLiveThinkingSteps([]);
+      setLiveAnswer('');
+      setPendingQuery(null);
+      setLastResponse({});
+      setLatestCitations([]);
+    }
+  }, [docContextKey, setActiveChatId, setLatestCitations]);
 
   // ── Track the pending query for optimistic display ──────────────────
   const [pendingQuery, setPendingQuery] = useState<string | null>(null);
@@ -289,6 +315,9 @@ export default function WorkspaceChat() {
     <Box
       sx={{
         height: '100%',
+        width: '100%',
+        flex: 1,
+        minWidth: 0,
         display: 'flex',
         flexDirection: 'column',
         bgcolor: isDark ? '#161B22' : '#F6F8FA',
@@ -349,59 +378,75 @@ export default function WorkspaceChat() {
         )}
       </Box>
 
-      {/* ── Quick Actions ───────────────────────────────────────────────── */}
-      {(activeDocument || selectedDocIds.length > 0) && messages.length === 0 && !pendingQuery && (
-        <Box sx={{ px: 1.5, py: 0.85, display: 'flex', gap: 0.4, flexWrap: 'wrap', borderBottom: `1px solid ${border}` }}>
-          {QUICK_ACTIONS.map((action) => (
-            <Box
-              key={action.label}
-              role="button" tabIndex={0}
-              onClick={() => handleSend(action.prompt)}
-              onKeyDown={(e) => { if (e.key === 'Enter') handleSend(action.prompt); }}
-              sx={{
-                display: 'flex', alignItems: 'center', gap: 0.4,
-                px: 0.9, py: 0.4, borderRadius: '6px', cursor: 'pointer',
-                fontSize: 11, fontWeight: 600,
-                bgcolor: alpha(theme.palette.primary.main, isDark ? 0.08 : 0.06),
-                color: theme.palette.primary.main,
-                border: `1px solid ${alpha(theme.palette.primary.main, 0.15)}`,
-                transition: 'all 0.12s',
-                outline: 'none',
-                '&:hover': { bgcolor: alpha(theme.palette.primary.main, isDark ? 0.14 : 0.1) },
-                '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}` },
-              }}
-            >
-              <action.icon sx={{ fontSize: 11 }} />
-              <Typography variant="caption" fontWeight={600} sx={{ fontSize: 11 }}>{action.label}</Typography>
-            </Box>
-          ))}
-        </Box>
-      )}
+
 
       {/* ── Messages ────────────────────────────────────────────────────── */}
       <Box
         sx={{
-          flex: 1, overflowY: 'auto', px: 1.5, py: 1,
-          display: 'flex', flexDirection: 'column', gap: 1.5,
-          '&::-webkit-scrollbar': { width: 4 },
+          flex: 1, overflowY: 'auto', px: 2, py: 2,
+          display: 'flex', flexDirection: 'column',
+          alignItems: 'center',
+          '&::-webkit-scrollbar': { width: 5 },
           '&::-webkit-scrollbar-track': { background: 'transparent' },
           '&::-webkit-scrollbar-thumb': { bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)', borderRadius: 2 },
           '&::-webkit-scrollbar-thumb:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.18)' },
         }}
       >
+        <Box sx={{ width: '100%', maxWidth: 900, display: 'flex', flexDirection: 'column', gap: 1.5, my: 'auto' }}>
         {messages.length === 0 && !isSending && !pendingQuery ? (
-          <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 1.5, opacity: 0.6 }}>
-            <AutoAwesomeRounded sx={{ fontSize: 32, color: theme.palette.primary.main }} />
-            <Typography sx={{ fontSize: '0.8rem', fontWeight: 600, textAlign: 'center' }}>
-              {activeDocument || selectedDocIds.length > 0
-                ? `Ask about your documents`
-                : 'Select a document to start'}
-            </Typography>
-            <Typography sx={{ fontSize: '0.68rem', color: 'text.disabled', textAlign: 'center' }}>
-              {activeDocument || selectedDocIds.length > 0
-                ? 'Use quick actions or type a question'
-                : 'Open a document from the sidebar'}
-            </Typography>
+          <Box sx={{ py: 3, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 1.5 }}>
+            <Box sx={{
+              width: 42, height: 42, borderRadius: '12px',
+              bgcolor: alpha(theme.palette.primary.main, isDark ? 0.12 : 0.08),
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              border: `1px solid ${alpha(theme.palette.primary.main, 0.18)}`,
+            }}>
+              <AutoAwesomeRounded sx={{ fontSize: 20, color: theme.palette.primary.main }} />
+            </Box>
+            <Box sx={{ textAlign: 'center' }}>
+              <Typography sx={{ fontSize: '0.98rem', fontWeight: 650, color: 'text.primary', mb: 0.25 }}>
+                {activeDocument
+                  ? `Ask about ${activeDocument.name}`
+                  : selectedDocIds.length > 0
+                    ? `Ask about ${selectedDocIds.length} selected document${selectedDocIds.length !== 1 ? 's' : ''}`
+                    : 'Ask anything about your documents'}
+              </Typography>
+              <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary', maxWidth: 440, mx: 'auto', lineHeight: 1.5 }}>
+                {activeDocument || selectedDocIds.length > 0
+                  ? 'Use quick actions or type a question below to analyze details.'
+                  : 'Multi-agent RAG reasoning engine. Ask a question or choose a prompt.'}
+              </Typography>
+            </Box>
+
+            {/* Quick Action Cards in Empty State */}
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, justifyContent: 'center', maxWidth: 540, mt: 0.5 }}>
+              {QUICK_ACTIONS.map((action) => (
+                <Box
+                  key={action.label}
+                  role="button" tabIndex={0}
+                  onClick={() => handleSend(action.prompt)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleSend(action.prompt); }}
+                  sx={{
+                    display: 'flex', alignItems: 'center', gap: 0.75,
+                    px: 1.35, py: 0.65, borderRadius: '8px', cursor: 'pointer',
+                    bgcolor: isDark ? 'rgba(255,255,255,0.035)' : '#FFFFFF',
+                    border: `1px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)'}`,
+                    boxShadow: isDark ? 'none' : '0 1px 4px rgba(0,0,0,0.02)',
+                    transition: 'all 0.12s ease',
+                    outline: 'none',
+                    '&:hover': {
+                      borderColor: alpha(theme.palette.primary.main, 0.4),
+                      bgcolor: alpha(theme.palette.primary.main, isDark ? 0.08 : 0.04),
+                    },
+                  }}
+                >
+                  <action.icon sx={{ fontSize: 13, color: theme.palette.primary.main }} />
+                  <Typography variant="body2" fontWeight={600} sx={{ fontSize: 11.5, color: 'text.primary' }}>
+                    {action.label}
+                  </Typography>
+                </Box>
+              ))}
+            </Box>
           </Box>
         ) : (
           messages.map((msg) => (
@@ -499,6 +544,7 @@ export default function WorkspaceChat() {
         )}
 
         <div ref={messagesEndRef} />
+        </Box>
       </Box>
 
       {/* ── Debug Panel ────────────────────────────────────────────────── */}
@@ -515,20 +561,22 @@ export default function WorkspaceChat() {
       />
 
       {/* ── Input ───────────────────────────────────────────────────────── */}
-      <Box sx={{ px: 1.5, pt: 1, pb: 1.25, flexShrink: 0, borderTop: `1px solid ${border}` }}>
-        <Box
-          sx={{
-            display: 'flex', alignItems: 'flex-end', gap: 0.75,
-            px: 1.25, py: 0.85, borderRadius: '12px',
-            bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
-            border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)'}`,
-            transition: 'border-color 0.15s, box-shadow 0.15s',
-            '&:focus-within': {
-              borderColor: alpha(theme.palette.primary.main, 0.5),
-              boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.07)}`,
-            },
-          }}
-        >
+      <Box sx={{ px: 2, pt: 1.25, pb: 1.5, flexShrink: 0, borderTop: `1px solid ${border}`, display: 'flex', justifyContent: 'center' }}>
+        <Box sx={{ width: '100%', maxWidth: 900 }}>
+          <Box
+            sx={{
+              display: 'flex', alignItems: 'flex-end', gap: 0.75,
+              px: 1.5, py: 1, borderRadius: '12px',
+              bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+              border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)'}`,
+              transition: 'border-color 0.15s, box-shadow 0.15s',
+              boxShadow: isDark ? 'none' : '0 2px 10px rgba(0,0,0,0.03)',
+              '&:focus-within': {
+                borderColor: alpha(theme.palette.primary.main, 0.5),
+                boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.08)}`,
+              },
+            }}
+          >
           <Box
             component="textarea"
             ref={textareaRef}
@@ -563,10 +611,11 @@ export default function WorkspaceChat() {
           >
             <Send sx={{ fontSize: 14 }} />
           </IconButton>
+          </Box>
+          <Typography variant="caption" color="text.disabled" sx={{ fontSize: 10, mt: 0.5, display: 'block', textAlign: 'center' }}>
+            Enter to send · Shift+Enter for new line
+          </Typography>
         </Box>
-        <Typography variant="caption" color="text.disabled" sx={{ fontSize: 10, mt: 0.5, display: 'block', textAlign: 'center' }}>
-          Enter to send · Shift+Enter for new line
-        </Typography>
       </Box>
     </Box>
   );

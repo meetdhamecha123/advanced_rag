@@ -152,6 +152,7 @@ class DBAgentState:
     validation_error: str = ""
     results: Optional[dict] = None
     answer: str = ""
+    trust_report: Optional[dict] = None   # verify-before-answer verdict (read path)
     thinking_steps: list[dict] = field(default_factory=list)
     error: Optional[str] = None
     retry_count: int = 0
@@ -218,7 +219,10 @@ def _build_schema_text(schemas: list[dict]) -> str:
                 fk = f" -> {c['foreign_key']}" if c.get("foreign_key") else ""
                 nn = " NOT NULL" if c.get("nullable") is False else ""
                 default = f" DEFAULT {c['default_value']}" if c.get("default_value") else ""
-                cols.append(f"  {c['name']} {c['data_type']}{pk}{nn}{default}{fk}")
+                # Real example values teach the model value formats / enums / join keys.
+                ex_vals = c.get("sample_values") or []
+                ex = f"   e.g. {', '.join(str(v) for v in ex_vals)}" if ex_vals else ""
+                cols.append(f"  {c['name']} {c['data_type']}{pk}{nn}{default}{fk}{ex}")
             row_count = f"  -- {table.get('row_count', '?')} rows" if table.get('row_count') is not None else ""
             qualified = table['name'] if no_prefix else f"{alias}.{table['name']}"
             col_block = "\n".join(cols)
@@ -615,7 +619,8 @@ async def analyze_schema(state: DBAgentState, conn_manager: ConnectionManager) -
                              "is_primary_key": c.is_primary_key,
                              "nullable": c.nullable,
                              "default_value": c.default_value,
-                             "foreign_key": c.foreign_key}
+                             "foreign_key": c.foreign_key,
+                             "sample_values": getattr(c, "sample_values", []) or []}
                             for c in t.columns
                         ]
                     }
@@ -1512,6 +1517,14 @@ class DBAgent:
                 if not await _need_more_steps(state):
                     break
 
+        # Trust layer: verify the read before synthesizing (non-streaming path).
+        if not is_write and state.results:
+            try:
+                from app.database_comm.trust import build_trust_report
+                state.trust_report = await build_trust_report(state, self.conn_manager)
+            except Exception as e:
+                logger.debug(f"trust report skipped: {e}")
+
         # Format results / synthesize
         state = await format_results(state)
         _save_turn(state)
@@ -1916,6 +1929,22 @@ class DBAgent:
                     break
                 if not await _need_more_steps(state):
                     break
+
+        # ── Trust layer: verify the read BEFORE we synthesize the answer ──
+        # Runs independent verification queries (reconciliation / orphan-row /
+        # completeness) and streams a verdict the UI shows as the answer's headline.
+        if not is_write and state.results:
+            yield {"type": "thinking", "data": {
+                "agent": "trust", "step": "Verifying the answer before you act on it…", "icon": "🛡️"}}
+            try:
+                from app.database_comm.trust import build_trust_report
+                report = await build_trust_report(state, self.conn_manager)
+            except Exception as e:
+                logger.debug(f"trust report skipped: {e}")
+                report = None
+            if report:
+                state.trust_report = report
+                yield {"type": "trust", "data": report}
 
         # Synthesize the final answer
         prev_steps = len(state.thinking_steps)

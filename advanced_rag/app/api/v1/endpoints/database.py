@@ -369,6 +369,65 @@ async def nl_query_stream(request: NLQueryRequest):
     )
 
 
+class DashboardRequest(BaseModel):
+    connection_id: str
+    goal: Optional[str] = None
+    # None → the panel count is derived DYNAMICALLY from the goal (see _panels_for_goal).
+    max_panels: Optional[int] = None
+
+
+@router.post("/dashboard/stream")
+async def dashboard_stream(request: DashboardRequest):
+    """Whole-database dashboard: an LLM plans ~6 analytics from the schema, each answered
+    by the NL→SQL DB agent (same trust + chart-critic guarantees). Streams the plan and
+    each verified panel via SSE (mirrors the nl-query stream + keep-alive heartbeat)."""
+    if not _conn_manager.get_connection(request.connection_id):
+        raise HTTPException(status_code=404, detail=f"Connection not found: {request.connection_id}")
+
+    from app.database_comm.dashboard_builder import build_dashboard
+
+    async def event_stream():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def producer():
+            try:
+                async for ev in build_dashboard(
+                    _conn_manager, request.connection_id,
+                    request.goal or "", request.max_panels,
+                ):
+                    await queue.put(("event", ev))
+            except Exception as e:
+                logger.error(f"Dashboard stream error: {e}")
+                await queue.put(("error", str(e)))
+            finally:
+                await queue.put(("done", None))
+
+        task = asyncio.create_task(producer())
+        try:
+            while True:
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=_SSE_HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "done":
+                    break
+                if kind == "error":
+                    yield f"data: {json.dumps({'type': 'error', 'error': payload}, default=_json_default)}\n\n"
+                    continue
+                yield f"data: {json.dumps(payload, default=_json_default)}\n\n"
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
 @router.post("/nl-query")
 async def nl_query(request: NLQueryRequest):
     """Non-streaming NL-to-SQL query. Returns full result at once."""
@@ -392,6 +451,7 @@ async def nl_query(request: NLQueryRequest):
         "answer": state.answer,
         "sql": state.generated_sql,
         "results": state.results,
+        "trust_report": state.trust_report,
         "thinking_steps": state.thinking_steps,
         "execution_time_ms": state.execution_time_ms,
         "intent": {

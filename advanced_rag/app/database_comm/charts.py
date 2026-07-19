@@ -133,6 +133,50 @@ def _looks_like_id(name: str) -> bool:
             or (len(n) >= 3 and n.endswith("id")))
 
 
+# Time-period tokens. A column named Year / YearMonth / Month / Quarter … is an ORDERED
+# TIME DIMENSION, not a measure — even when its values are integers (2012, 201207). Without
+# this it gets summed ("Total Year 24.2k") and charted as scatter/histogram nonsense.
+_PERIOD_TOKENS = ("yearmonth", "year", "month", "quarter", "qtr", "week", "period", "fiscal")
+
+
+def _looks_like_period(name: str) -> bool:
+    n = (name or "").strip().lower()
+    if any(tok in n for tok in _PERIOD_TOKENS):
+        return True
+    return n == "date" or n.endswith("date") or n.endswith("_date")
+
+
+# Boolean / flag columns (is_highest, has_paid, active flag, 0/1, true/false) are NOT a
+# meaningful chart dimension: grouping a measure by a true/false flag yields a useless 2-bar
+# chart (one value ≈100%). Detect them by NAME or a strictly-boolean value set and keep them
+# off the axes — they still appear in the data table.
+_BOOL_VALUES = {"true", "false", "0", "1", "yes", "no", "t", "f"}
+
+
+def _looks_like_flag_name(name: str) -> bool:
+    n = (name or "").strip().lower()
+    return (
+        n.startswith(("is_", "has_", "was_", "are_", "had_", "does_", "did_",
+                      "can_", "should_", "will_"))
+        or n.endswith("_flag") or n.startswith("flag_") or n == "flag"
+        or n == "is_highest" or n.endswith("_bool") or n.endswith("_yn")
+    )
+
+
+def _is_flag_col(rows: list[dict], col: str) -> bool:
+    if _looks_like_flag_name(col):
+        return True
+    seen: set[str] = set()
+    for r in rows:
+        v = r.get(col)
+        if v is None or str(v) == "":
+            continue
+        seen.add(str(v).strip().lower())
+        if len(seen) > 2:
+            return False
+    return 1 <= len(seen) <= 2 and all(v in _BOOL_VALUES for v in seen)
+
+
 def _classify_columns(rows: list[dict], columns: list[str]) -> dict[str, str]:
     """Map each column to 'numeric' | 'temporal' | 'categorical' | 'empty'."""
     types: dict[str, str] = {}
@@ -141,6 +185,9 @@ def _classify_columns(rows: list[dict], columns: list[str]) -> dict[str, str]:
         vals = [r.get(col) for r in sample if r.get(col) is not None]
         if not vals:
             types[col] = "empty"
+        elif _looks_like_period(col):
+            # Year/Month/Quarter/… → an ordered time axis (line chart), never a measure.
+            types[col] = "temporal"
         elif all(_is_number(v) for v in vals):
             # Demote identifier-like numeric columns (by NAME) to categorical so they're
             # never charted as a measure. The name check catches id / _id / CustomerId;
@@ -416,6 +463,15 @@ def _critique(
                 warnings.append("A single-number KPI can't represent many rows — showing the table.")
                 t = "table"
 
+        # 5b) A SINGLE row can't be a bar/line/pie (one point is not a trend or comparison,
+        #     and a NULL date-bucket extraction collapses to exactly this). Show a KPI instead.
+        if t in ("bar", "line", "area", "pie", "doughnut") and n_rows == 1:
+            if ys:
+                warnings.append("Only one row — a scorecard reads better than a one-point chart.")
+                t = "kpi"
+            else:
+                t = "table"
+
         # 6) A lone numeric row reads best as a KPI scorecard, not a one-bar chart.
         if t == "bar" and n_rows == 1 and ys and not cats and not times:
             t = "kpi"
@@ -462,6 +518,11 @@ def recommend_chart(question: str, sql: str, operation: str, rows: list[dict]) -
         nums = [c for c in columns if types.get(c) == "numeric"]
         times = [c for c in columns if types.get(c) == "temporal"]
         cats = [c for c in columns if types.get(c) == "categorical"]
+        # Drop boolean/flag columns from the CHART dimensions (a measure grouped by a
+        # true/false flag is the classic useless 2-bar chart). They stay in the table.
+        flags = [c for c in cats if _is_flag_col(rows, c)]
+        if flags:
+            cats = [c for c in cats if c not in flags]
         n_rows = len(rows)
 
         title = _title_from_question(question)

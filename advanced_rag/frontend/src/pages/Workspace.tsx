@@ -314,7 +314,9 @@ export default function Workspace() {
 
       <DragHandle onDragStart={handleSidebarDragStart} onDrag={handleSidebarDrag} onDragEnd={handleDragEnd} />
 
-      {/* ═══ CENTER: Document Viewer with Tabs ═══ */}
+      {activeDocument ? (
+        <>
+      {/* ═══ CENTER: Document Viewer with Tabs (only while a doc is open) ═══ */}
       <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
         {/* ── Tab Bar (VS Code style) ──────────────────────────────────── */}
         {openTabs.length > 0 && (
@@ -393,8 +395,6 @@ export default function Workspace() {
           </Box>
         )}
 
-        {activeDocument ? (
-          <>
             {/* Viewer toolbar */}
             <Box
               sx={{
@@ -470,35 +470,23 @@ export default function Workspace() {
                 </Box>
               )}
             </Box>
-          </>
-        ) : (
-          /* Empty state */
-          <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center', gap: 1.5 }}>
-            <Box sx={{
-              width: 56, height: 56, borderRadius: '16px',
-              bgcolor: alpha(theme.palette.primary.main, isDark ? 0.06 : 0.05),
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              border: `1px solid ${alpha(theme.palette.primary.main, 0.1)}`,
-              fontSize: 26,
-            }}>
-              📄
-            </Box>
-            <Box sx={{ textAlign: 'center', maxWidth: 240 }}>
-              <Typography sx={{ fontWeight: 600, fontSize: 13, mb: 0.5 }}>Select a document</Typography>
-              <Typography sx={{ fontSize: 11.5, color: 'text.disabled', lineHeight: 1.5 }}>Choose a document from the sidebar to view and ask questions</Typography>
-            </Box>
-          </Box>
-        )}
       </Box>
 
-      {/* ═══ RIGHT: AI Chat ═══ */}
-      {chatPanelOpen && (
-        <>
-          <DragHandle onDragStart={handleChatDragStart} onDrag={handleChatDrag} onDragEnd={handleDragEnd} />
-          <Box sx={{ width: chatPanelWidth, flexShrink: 0, minWidth: 280 }}>
-            <WorkspaceChat />
-          </Box>
+          {/* ═══ RIGHT: AI Chat — a side panel while a document is open ═══ */}
+          {chatPanelOpen && (
+            <>
+              <DragHandle onDragStart={handleChatDragStart} onDrag={handleChatDrag} onDragEnd={handleDragEnd} />
+              <Box sx={{ width: chatPanelWidth, flexShrink: 0, minWidth: 280 }}>
+                <WorkspaceChat />
+              </Box>
+            </>
+          )}
         </>
+      ) : (
+        /* ═══ No document open → the chat session fills the whole workspace ═══ */
+        <Box sx={{ flex: 1, minWidth: 0, width: '100%', height: '100%', display: 'flex' }}>
+          <WorkspaceChat />
+        </Box>
       )}
     </Box>
   );

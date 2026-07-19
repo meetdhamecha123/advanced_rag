@@ -9,23 +9,10 @@ import { useTheme } from '@mui/material/styles';
 import { Description, ExpandMore, ExpandLess, OpenInNewRounded } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import type { Citation } from '@/types/query';
-import { useDocViewerStore } from '@/stores/useDocViewerStore';
 
 interface CitationCardProps {
   citation: Citation;
   index: number;
-}
-
-// Best-effort MIME from filename so the viewer picks inline (PDF/image) vs text.
-const _EXT_MIME: Record<string, string> = {
-  pdf: 'application/pdf',
-  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
-  gif: 'image/gif', webp: 'image/webp', tiff: 'image/tiff', bmp: 'image/bmp',
-  txt: 'text/plain', csv: 'text/csv',
-};
-function inferMime(name: string): string {
-  const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  return _EXT_MIME[ext] ?? 'application/octet-stream';
 }
 
 function scoreColor(score: number, primaryMain: string, warningMain: string, errorMain: string) {
@@ -39,16 +26,10 @@ export default function CitationCard({ citation, index }: CitationCardProps) {
   const [expanded, setExpanded] = useState(false);
   const isDark = theme.palette.mode === 'dark';
   const navigate = useNavigate();
-  const requestJump = useDocViewerStore((s) => s.requestJump);
 
   const viewSource = (e: React.MouseEvent) => {
     e.stopPropagation();
-    requestJump(
-      { id: citation.document_id, name: citation.document_name, mimeType: inferMime(citation.document_name) },
-      citation.page_number ?? null,
-      citation.text_snippet ?? '',
-    );
-    navigate('/viewer');
+    navigate(`/documents/${citation.document_id}`);
   };
 
   const color = scoreColor(

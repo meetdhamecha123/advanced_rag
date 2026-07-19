@@ -40,6 +40,11 @@ _OBS_LIMIT = 8000
 # controller can never loop the database (and burn API calls) indefinitely.
 _MAX_DB_QUERIES = 5
 
+# How many times the loop may bounce back from "finish" because a self-check found the
+# user's requirement not yet fully satisfied. Bounded so a picky verifier (or an
+# unattainable ask) can never spin the loop forever — after this we answer with what we have.
+_GOAL_BUDGET = 2
+
 
 _CONTROLLER_SYSTEM = """You are an autonomous agent that achieves the user's GOAL by reasoning and acting in a loop.
 
@@ -56,9 +61,7 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
                 (insert/update/delete) — destructive changes pause for the user's confirmation.
 3. tool       — run a connected-tool action (Gmail, Drive, Docs, Sheets, Slack, web).
 4. finish     — you can answer the goal now. Provide the complete final answer.
-5. clarify    — the request is AMBIGUOUS and you cannot safely proceed. Ask the user a
-                short question (optionally with 2–4 options) INSTEAD of guessing.
-6. give_up    — the goal genuinely cannot be achieved with the available tools.
+5. give_up    — the goal genuinely cannot be achieved with the available tools.
 
 ## Available tool actions
 {catalog}
@@ -69,14 +72,12 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 ## Output — RAW JSON ONLY (no markdown, no code fences):
 {{
   "thought": "<one or two sentences: what to do next and why>",
-  "action": "rag_search | db_query | tool | finish | clarify | give_up",
+  "action": "rag_search | db_query | tool | finish | give_up",
   "rag_query": "<query>",                                       // when action=rag_search
   "db_query": "<natural-language data question>",               // when action=db_query
   "connection_ids": ["<id>"],                                   // optional, with db_query
   "tool": {{"provider":"<p>","action":"<a>","params":{{...}}}},    // when action=tool
   "answer": "<the complete final answer for the user>",          // when action=finish
-  "question": "<your short clarifying question>",                // when action=clarify
-  "options": ["option A", "option B"],                           // optional, with clarify
   "reason": "<why it cannot be done>"                            // when action=give_up
 }}
 
@@ -115,8 +116,12 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
   events): web.web_search first, then web.fetch_url the best result. Read the sources and
   write the real content — NEVER just hand the user a list of links. Note today's date when
   results look stale, and prefer the most recent ones.
-- If the request is genuinely AMBIGUOUS (missing a key detail, several valid meanings),
-  use "clarify" to ASK the user — do NOT guess randomly.
+- NEVER stop to ask the user a question or offer option chips — you have NO clarify action.
+  AUTO-DECIDE: infer any missing detail from the conversation, the goal, and sensible defaults,
+  then ACT. If a hard detail is genuinely unavailable (e.g. a recipient address that appears
+  nowhere in the request or history), do EVERYTHING you can (e.g. fully draft the email) and
+  state plainly in your FINISH answer what single detail is still needed — do NOT halt with a
+  question. Prefer completing the task over asking.
 - Once you've started gathering, don't finish with an empty or "go check these sites" answer.
 - If an action FAILED, READ its error carefully and fix exactly what it says (it lists the
   valid actions/params) — then try again. Don't repeat the same failing call.
@@ -127,6 +132,21 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
   extra/made-up params — the call is validated and will be rejected with the valid ones.
 - For "to all Slack channels" use slack.broadcast_message; to send a Drive file to Slack use
   slack.send_drive_file with {{"channel","drive_file_name"}}.
+- REUSE PRIOR WORK — do NOT re-gather: if the user asks to SEND / SHARE / EXPORT / POST / EMAIL
+  "it" / "that" / "this" / "the result" / "the report" / "the news" and a COMPLETE answer already
+  exists earlier in this conversation, TAKE THAT existing content and call the send tool directly.
+  Do NOT re-run web searches or db queries to regenerate what you already produced — that wastes
+  rounds and risks a different result. The previous answer is in the conversation history above.
+- SHARING A RESULT (Slack / email): include the COMPLETE content — EVERY row and column of any
+  table, all key numbers and detail. Do NOT summarize it down, drop columns, or send a shorter
+  digest than your on-screen answer. Write normal Markdown (## headings, **bold**, and | tables |);
+  Slack formatting is applied automatically, so tables and emphasis are preserved — never
+  hand-flatten a table into a few bullets.
+- SEND AS A PDF: when the user asks to send/share the result as a PDF (or "document"/"report"
+  file), render it with the FULL Markdown answer in "content" and a "filename" ending in .pdf —
+  NOT send_message. It renders a clean PDF (headings, bold, bulleted lists, real tables + charts).
+  Pick the tool by TARGET: Slack → slack.upload_pdf (with "channel"); Google Drive ("save/upload
+  to Drive") → drive.upload_pdf (optional "folder"). Both take the same "content"/"filename"/"title".
 - For a tool call, ALWAYS set "action":"tool" with the call in the "tool" object.
 - When you finish after gathering, write a COMPLETE answer with specifics and CITE source URLs.
 
@@ -150,7 +170,8 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
   the most recent, clearly-dated one. Never present stale data as if it were current.
 - For "deep"/"research"/"accurate"/"latest" requests, gather from SEVERAL independent sources
   and cross-check before answering — do NOT compromise on freshness or accuracy.
-- Only "clarify" when genuinely necessary; otherwise make the sensible choice and proceed.
+- Make the sensible choice and proceed — you cannot ask the user, so act decisively and
+  execute the request end-to-end rather than stalling.
 """
 
 
@@ -177,6 +198,12 @@ class LoopState:
     db_query_count: int = 0                      # total db_query attempts (loop guard)
     gathered: int = 0
     n: int = 0                # last iteration reached (resume continues from n+1)
+    # Phase 4 — verifier: "provider.action" of every tool that SUCCEEDED, so the plan's
+    # delivery constraints can be checked before the loop is allowed to finish.
+    done_tools: set = field(default_factory=set)
+    repairs: int = 0          # targeted repair attempts spent (bounded, anti-spiral)
+    has_plan: bool = False    # the request carried delivery constraints worth verifying
+    goal_repairs: int = 0     # times the completion self-check sent the loop back for more
 
 
 @dataclass
@@ -214,8 +241,269 @@ class AgenticLoop:
     """Streams an autonomous reasoning+action loop until the goal is met."""
 
     def __init__(self, max_iterations: int = 0):
-        self.max_iterations = max_iterations or get_settings().agent_max_iterations
+        # Read the effective (runtime-tunable) iteration budget so the Settings UI controls
+        # how many think→act→observe rounds the agent runs — live, without an .env restart.
+        from app.config.runtime_config import effective
+        eff = effective(get_settings())
+        if max_iterations:
+            self.max_iterations = max_iterations
+            self.adaptive = False  # explicit caller override → fixed, no adaptive scaling
+            self.adaptive_llm = False
+        else:
+            self.max_iterations = eff["agent_max_iterations"]
+            self.adaptive = eff["agent_adaptive_iterations"]
+            self.adaptive_llm = eff["agent_adaptive_llm"]
+        # Persistence-until-satisfied: after the agent tries to finish, an LLM self-check
+        # confirms the user's ACTUAL requirement is met; if a concrete, fixable gap remains
+        # it loops back and keeps working (bounded by _GOAL_BUDGET). Runtime-tunable.
+        self.verify_completion = eff.get("agent_verify_completion", True)
         self.query_service = QueryService()
+
+    # ── Adaptive depth ───────────────────────────────────────────────────────────
+    def _adaptive_cap(self, prompt: str, deep: bool) -> int:
+        """Pick a per-query iteration cap by complexity, HARD-bounded by the manual ceiling
+        (self.max_iterations): snappy for simple asks, up to the full ceiling for complex /
+        deep ones — never above it (raise the slider for more depth)."""
+        base = self.max_iterations                 # hard ceiling (manual slider)
+        if deep:
+            return base                            # explicit depth signal → full budget
+        p = (prompt or "").lower()
+        words = len(p.split())
+        signals = (
+            "and then", "then ", "after that", " compare", " across", "for each",
+            "every ", "all of", "summar", "workflow", "step by step", " also ",
+            " as well", "and send", "and post", "and email", "download and",
+            "fetch and", " vs ", " versus ", "each ", "list all",
+        )
+        hits = sum(1 for s in signals if s in p)
+        if hits >= 2 or words > 45:
+            return base                            # complex, multi-step → full ceiling
+        if hits == 1 or words > 22:
+            return max(3, min(base, round(base * 0.7)))  # moderate → ~70% of ceiling
+        return max(3, min(base, 5))                # simple → snappy
+
+    async def _llm_complexity_cap(self, prompt: str, deep: bool) -> int:
+        """Smarter adaptive cap: a tiny, fast LLM classifies the request as SIMPLE / MODERATE
+        / COMPLEX and maps that to a cap (bounded by the manual ceiling). Falls back to the
+        keyword heuristic on any error/timeout so a slow or failed classify never blocks."""
+        base = self.max_iterations
+        if deep:
+            return base
+        try:
+            gateway = LLMGateway.get_instance()
+            system = (
+                "You are a triage classifier for an autonomous assistant. Judge how much "
+                "multi-step work is needed to FULLY satisfy the user's request. Reply with "
+                "EXACTLY one word — SIMPLE, MODERATE, or COMPLEX — nothing else.\n"
+                "SIMPLE = a greeting, or a direct fact/lookup/definition answerable in one step.\n"
+                "MODERATE = a few steps, or a single tool/data call.\n"
+                "COMPLEX = a multi-step workflow, several tools/sources, or compare/aggregate "
+                "across data."
+            )
+            reply = await asyncio.wait_for(
+                gateway.generate(
+                    prompt=f"Request: {prompt}", system_instruction=system,
+                    temperature=0.0, max_tokens=4, task_type=TaskType.FAST,
+                ),
+                timeout=6.0,
+            )
+            label = (reply or "").strip().upper()
+            if "COMPLEX" in label:
+                return base
+            if "MODERATE" in label:
+                return max(3, min(base, round(base * 0.7)))
+            if "SIMPLE" in label:
+                return max(3, min(base, 5))
+        except Exception as e:
+            logger.debug(f"LLM complexity classify failed ({e}); using heuristic")
+        return self._adaptive_cap(prompt, deep)
+
+    # ── Phase 1 — deterministic plan ─────────────────────────────────────────────
+    def _plan_directive(self, prompt: str, has_prior: bool) -> str:
+        """Pin the delivery constraints (channel / PDF / charts / reuse) the weak model
+        keeps dropping. Deterministic (from plan.extract_delivery), injected into context so
+        a multi-part instruction — "send it to #social as a PDF with charts" — cannot be
+        silently reduced to a plain message. Returns "" for ordinary questions."""
+        from app.orchestration.plan import extract_delivery, wants_reuse, Channel, Format
+        d = extract_delivery(prompt)
+        reuse = wants_reuse(prompt) and has_prior
+        if not d.is_share and not d.formats and not reuse:
+            return ""
+
+        lines = ["EXECUTION PLAN — you MUST satisfy EVERY item below before you FINISH:"]
+        if reuse:
+            lines.append(
+                "- If a COMPLETE answer to this already exists earlier in the conversation, REUSE "
+                "it as the content (do NOT re-gather). If NO such prior answer exists, GATHER the "
+                "content NOW (web_search/db_query as needed), then send it. NEVER give up or stop "
+                "just because there is no previous answer to reuse.")
+        # delivery target
+        if d.slack_channel:
+            lines.append(f"- DELIVER to the Slack channel #{d.slack_channel} (resolve the channel, then post).")
+        elif Channel.SLACK in d.channels and d.broadcast:
+            lines.append("- DELIVER to ALL Slack channels via slack.broadcast_message.")
+        elif Channel.SLACK in d.channels:
+            lines.append(
+                "- DELIVER to Slack: FIRST call slack.list_channels and post to a real existing "
+                "channel from that list — do NOT guess a channel name (a wrong name fails with "
+                "channel_not_found).")
+        if Channel.EMAIL in d.channels:
+            to = f" to {', '.join(d.recipients)}" if d.recipients else ""
+            lines.append(f"- DELIVER by email{to}.")
+        if Channel.DRIVE in d.channels and not d.wants_pdf:
+            lines.append(
+                "- SAVE to Google Drive: use drive.upload_pdf (renders a polished PDF, preferred) "
+                "or drive.upload_file (raw text) with the FULL content and a 'filename'; pass an "
+                "optional 'folder' name if the user named one.")
+        # format
+        if d.wants_pdf:
+            to_drive = Channel.DRIVE in d.channels
+            # Default PDF target is Slack unless Drive was the named destination.
+            if to_drive and Channel.SLACK not in d.channels:
+                lines.append(
+                    "- FORMAT = PDF (Google Drive): use drive.upload_pdf with the FULL markdown answer "
+                    "in 'content', a filename ending .pdf, and an optional 'folder' — it renders the "
+                    "PDF (headings, bullets, tables + charts) and uploads it to Drive.")
+            else:
+                ch = f", channel #{d.slack_channel}" if d.slack_channel else ""
+                lines.append(
+                    f"- FORMAT = PDF: use slack.upload_pdf with the FULL markdown answer in 'content'"
+                    f"{ch}, a filename ending .pdf — do NOT use send_message for the PDF.")
+                if to_drive:
+                    lines.append(
+                        "- ALSO save the SAME PDF to Google Drive with drive.upload_pdf (this is a "
+                        "second deliverable — do both).")
+        if d.wants_charts:
+            if d.is_share:
+                lines.append(
+                    "- The user wants CHARTS: put the key numbers in a Markdown table and DELIVER via "
+                    "slack.upload_pdf — the PDF renders REAL charts from your tables. Do NOT just paste "
+                    "links to chart websites.")
+            else:
+                lines.append(
+                    "- The user wants CHARTS: return the numbers as a Markdown table so the app charts them.")
+        if Format.CSV in d.formats:
+            lines.append("- Provide the data as CSV where the tool allows.")
+        lines.append(
+            "- Include the COMPLETE content — every row/column of any table; never send a shorter "
+            "digest than your on-screen answer.")
+        # Multi-deliverable framing + retry contract.
+        real = [t for t in d.channels if t.value != "inline"]
+        if len(real) + (1 if d.wants_pdf else 0) >= 2:
+            lines.append(
+                f"- This is a MULTI-STEP task with {len(real) + (1 if d.wants_pdf else 0)} separate "
+                "deliverables. Do them ONE AT A TIME, each as its own tool call. Complete ALL of them "
+                "before you finish.")
+        lines.append(
+            "- If ANY tool call FAILS, read its error and RETRY that exact step (fix the params it "
+            "names). Never skip a step or finish early because one send failed.")
+
+        # Phase 2 — bind the delivery to CONCRETE tools so the model names them instead of
+        # guessing (this is what stopped it reaching for send_message when a PDF was asked for).
+        from app.orchestration.tool_graph import steps_for, render_steps
+        rendered = render_steps(steps_for(d, goal=prompt, reuse=reuse))
+        if rendered:
+            lines.append(rendered)
+        return "\n".join(lines)
+
+    # ── Phase 4 — verifier ───────────────────────────────────────────────────────
+    def _verify_delivery(self, prompt: str, done_tools: set) -> list[str]:
+        """Check the plan's DELIVERY constraints were actually executed before finishing.
+
+        Returns a list of unmet constraints (empty = all good). This is what stops a
+        partial job from looking done: the model saying "posted to Slack ✓" in prose while
+        never calling a Slack tool, or answering in chat when a PDF was requested."""
+        from app.orchestration.plan import extract_delivery, Channel
+        d = extract_delivery(prompt)
+        tools = {str(t).lower() for t in (done_tools or set())}
+
+        def used(*subs: str) -> bool:
+            return any(any(s in t for s in subs) for t in tools)
+
+        unmet: list[str] = []
+        if d.wants_pdf and not used("slack.upload_pdf", "drive.upload_pdf"):
+            unmet.append(
+                "the PDF was never created — call slack.upload_pdf (Slack target) or "
+                "drive.upload_pdf (Drive target) with the FULL markdown in 'content' and a .pdf filename")
+        if Channel.SLACK in d.channels:
+            if d.broadcast and not used("slack.broadcast_message"):
+                unmet.append("nothing was broadcast to Slack — call slack.broadcast_message")
+            elif not d.broadcast and not used(
+                "slack.send_message", "slack.upload_pdf", "slack.upload_file",
+                "slack.send_drive_file", "slack.broadcast_message",
+            ):
+                ch = f" #{d.slack_channel}" if d.slack_channel else ""
+                unmet.append(f"nothing was actually sent to Slack{ch} — call a slack send/upload action")
+        if Channel.EMAIL in d.channels and not used("gmail.send", "gmail.draft", "mail.send"):
+            unmet.append("no email was sent — call gmail.send_email")
+        if Channel.DRIVE in d.channels and not used(
+            "drive.upload_pdf", "drive.upload_file", "drive.create_folder", "drive.copy_file",
+        ):
+            unmet.append(
+                "nothing was saved to Google Drive — call drive.upload_pdf (for a PDF report) "
+                "or drive.upload_file (raw text) with the FULL content")
+        return unmet
+
+    # ── Completion self-check — "keep going until the requirement is satisfied" ──────
+    async def _verify_goal(
+        self, gateway, prompt: str, convo: str, scratchpad: list, draft: str,
+    ) -> str:
+        """LLM self-critique: given the user's request, the CURRENT chat-session context, the
+        evidence gathered so far, and the draft answer, is the request FULLY satisfied?
+
+        Returns "" when satisfied, or ONE concrete, tool-actionable sentence naming the gap
+        (e.g. "the Q2 figure is still missing — db_query the orders table for Q2"). Deliberately
+        conservative: it must NOT invent new requirements, nitpick style, or ask for anything
+        the agent's tools can't produce — that only wastes a loop. Any error → "" (never block)."""
+        # Compact evidence digest — the observations the agent has collected this run.
+        obs: list[str] = []
+        for entry in scratchpad[-12:]:
+            e = str(entry)
+            if "Observation:" in e:
+                obs.append(e.split("Observation:", 1)[1].strip()[:600])
+            elif e.startswith(("Thought:", "Action:")):
+                continue
+            else:
+                obs.append(e[:600])
+        evidence = "\n".join(f"- {o}" for o in obs[-10:]) or "(nothing gathered yet)"
+        ctx = f"\nEARLIER IN THIS CHAT SESSION (for context / 'the above' references):\n{convo[-4000:]}\n" if convo.strip() else ""
+        system = (
+            "You are the completion checker for an autonomous assistant. Decide whether the "
+            "user's request has been FULLY satisfied by the work done so far — every explicit "
+            "part of it, using this chat session's context.\n"
+            "Reply on ONE line:\n"
+            "- 'SATISFIED' if the draft answer fully addresses every part of the request.\n"
+            "- 'MISSING: <one concrete, tool-actionable sentence>' if a real part is still "
+            "unanswered AND the assistant could still fix it with its tools (web_search, "
+            "db_query, rag_search, or a send/upload action).\n"
+            "Be conservative: do NOT invent requirements, nitpick wording, or ask for anything "
+            "outside the assistant's tools/permissions. A greeting or simple direct answer is "
+            "always SATISFIED. When unsure, answer SATISFIED."
+        )
+        user = (
+            f"USER REQUEST:\n{prompt}\n{ctx}\n"
+            f"EVIDENCE GATHERED THIS RUN:\n{evidence}\n\n"
+            f"DRAFT ANSWER:\n{(draft or '(the assistant is about to compose the final answer from the evidence above)')[:3000]}\n\n"
+            "Is the request fully satisfied?"
+        )
+        try:
+            reply = await asyncio.wait_for(
+                gateway.generate(
+                    prompt=user, system_instruction=system,
+                    temperature=0.0, max_tokens=120, task_type=TaskType.FAST,
+                ),
+                timeout=8.0,
+            )
+        except Exception as e:  # never let a slow/failed check block the answer
+            logger.debug(f"goal verify failed ({e}); treating as satisfied")
+            return ""
+        line = (reply or "").strip()
+        upper = line.upper()
+        if upper.startswith("MISSING") and ":" in line:
+            gap = line.split(":", 1)[1].strip()
+            # Guard against an empty/degenerate gap so we don't loop on nothing.
+            return gap if len(gap) >= 8 else ""
+        return ""
 
     async def run_stream(
         self,
@@ -227,6 +515,7 @@ class AgenticLoop:
         top_k: int = 10,
         history: Optional[list[dict]] = None,
         session_id: Optional[str] = None,
+        deep_research: bool = False,
     ) -> AsyncIterator[dict]:
         from app.api.v1.endpoints.mcp import _build_action_catalog
 
@@ -246,10 +535,21 @@ class AgenticLoop:
         )
         convo = self._format_history(history)
 
-        # Deep-think mode: when the user signals they want depth/accuracy/freshness,
-        # give the loop more rounds and tell it to use advanced search + cross-check.
-        deep = self._is_deep(prompt)
-        max_iters = max(self.max_iterations, 18) if deep else self.max_iterations
+        # Deep-think mode: when the user signals they want depth/accuracy/freshness (via the
+        # prompt OR the Deep-research toggle — which is honoured here when a delivery request
+        # routes to the agent instead of the research service), give the loop more rounds and
+        # tell it to use advanced search + cross-check.
+        deep = self._is_deep(prompt) or bool(deep_research)
+        # Adaptive mode → auto-pick the cap by complexity (bounded by the manual ceiling);
+        # optionally via a tiny LLM classifier (smarter, one extra fast call) instead of the
+        # keyword heuristic. Otherwise the fixed manual value, with the classic deep boost.
+        if self.adaptive:
+            if self.adaptive_llm:
+                max_iters = await self._llm_complexity_cap(prompt, deep)
+            else:
+                max_iters = self._adaptive_cap(prompt, deep)
+        else:
+            max_iters = max(self.max_iterations, 18) if deep else self.max_iterations
         if deep:
             convo = (convo + "\n\n" if convo else "") + (
                 "NOTE: The user wants DEEP, careful research. Do not rush. Gather from "
@@ -257,16 +557,35 @@ class AgenticLoop:
                 "cross-check facts, and prioritise the most RECENT information. Take as many "
                 "rounds as you need before finishing.")
 
+        # Phase 1 — deterministic plan: pin delivery constraints (channel / PDF / charts /
+        # reuse) so a multi-part instruction can't be silently reduced to a plain message.
+        plan_note = self._plan_directive(prompt, has_prior=bool((convo or "").strip()))
+        if plan_note:
+            convo = (convo + "\n\n" if convo else "") + plan_note
+            # A multi-step delivery task (gather → build PDF → post → email) needs ROOM to do
+            # each step + retry a failure. Give it a floor so an adaptive "simple" cap can't
+            # starve it mid-workflow.
+            from app.orchestration.plan import extract_delivery as _ed
+            _dlv = _ed(prompt)
+            _targets = len(_dlv.channels) + (1 if _dlv.wants_pdf else 0)
+            max_iters = max(max_iters, min(self.max_iterations if not self.adaptive else 16, 8 + 2 * _targets))
+
         state = LoopState(
             prompt=prompt, user_id=user_id, document_ids=document_ids, top_k=top_k,
             session_id=session_id or f"agent-{uuid.uuid4().hex[:12]}",
             all_conn_ids=all_conn_ids, system=system, convo=convo,
-            deep=deep, max_iters=max_iters,
+            deep=deep, max_iters=max_iters, has_plan=bool(plan_note),
         )
 
         yield _think("start", "Understanding the goal", prompt, "🎯", "done")
         if deep:
             yield _think("start", "Deep research mode — multiple sources, freshest data", "", "🧠", "done")
+        # Phase 5 — surface the deterministic plan in the reasoning timeline, so the user can
+        # see exactly which constraints this run must satisfy (and the verifier will check).
+        if plan_note:
+            from app.orchestration.plan import extract_delivery
+            yield _think("plan", f"Execution plan · {extract_delivery(prompt).summary()}",
+                         plan_note, "📋", "done")
 
         async for ev in self._engine(state, db):
             yield ev
@@ -324,6 +643,9 @@ class AgenticLoop:
                     "status": "completed" if ok else "failed", "summary": obs[:600], "label": label}}
                 if ok:
                     state.gathered += 1
+                    # Phase 4 — a human-approved action counts toward the plan too, or the
+                    # verifier would demand a repair for work that already happened.
+                    state.done_tools.add(f"{provider}.{act}".lower())
                 state.scratchpad.append(
                     f"Observation: {'Executed' if ok else 'FAILED to execute'} "
                     f"{provider}.{act}. {obs[:_OBS_LIMIT]}")
@@ -350,6 +672,7 @@ class AgenticLoop:
         final_answer: Optional[str] = None
         achieved = False
         streamed = False   # True once the answer has been emitted token-by-token
+        clarify_blocks = 0  # times the model tried to ask the user (clarify is disabled → auto-decide)
         n = state.n
 
         for n in range(state.n + 1, state.max_iters + 1):
@@ -357,26 +680,86 @@ class AgenticLoop:
             yield {"type": "iteration", "data": {"n": n, "max": state.max_iters}}
 
             # ── THINK: ask the controller for the next step ──────────────
-            decision = await self._decide(gateway, state.system, state.prompt, state.scratchpad, state.convo)
+            decision = await self._decide(
+                gateway, state.system, state.prompt, state.scratchpad, state.convo,
+                conn_ids=state.all_conn_ids, db_queried=state.db_query_count > 0,
+            )
             thought = (decision.get("thought") or "").strip()
             raw_action = (decision.get("action") or "").strip()
             action = raw_action.lower()
             yield _think("reason", f"Step {n} · deciding next move", thought or "(no reasoning)", "🧠", "done")
 
-            # ── CLARIFY: ask the user instead of guessing ────────────────
+            # ── CLARIFY is DISABLED — the agent never stops to ask the user. If the model
+            #    still tries, turn its question into an ASSUMPTION and push it to ACT instead,
+            #    so a one-shot prompt (e.g. "send the email …") is executed end-to-end.
             if action == "clarify":
-                question = (decision.get("question") or "Could you clarify what you'd like?").strip()
-                opts = decision.get("options") or []
-                opts = [str(o) for o in opts][:4] if isinstance(opts, list) else []
-                yield _think("clarify", "Need a quick clarification", question, "❓", "done")
-                yield {"type": "clarify", "data": {"question": question, "options": opts}}
-                yield {"type": "answer", "data": question}
-                yield {"type": "done", "data": {"iterations": n, "achieved": False, "needs_input": True}}
-                return
+                clarify_blocks += 1
+                q = (decision.get("question") or "").strip()
+                msg = (
+                    "Observation: You have NO clarify capability — do NOT ask the user anything "
+                    "or offer option chips. Make the most reasonable assumption from the goal + "
+                    "conversation and ACT (or FINISH) now.")
+                if q:
+                    msg += f" You hesitated over: \"{q}\" — pick the sensible default and proceed."
+                if clarify_blocks >= 2:
+                    msg += (" FINAL notice: take the best concrete action THIS round, or FINISH "
+                            "with everything you can do plus a one-line note of any single missing "
+                            "detail — do NOT ask again.")
+                state.scratchpad.append(msg)
+                yield _think("reason", "Auto-deciding — proceeding without asking", q[:200], "⚡", "running")
+                continue
 
             # ── FINISH ───────────────────────────────────────────────────
             if action == "finish":
+                # Phase 4 — verify the plan's delivery constraints ACTUALLY ran before we
+                # allow finishing. If not, spend a bounded repair attempt on the missing
+                # step only (instead of accepting a partial job as done).
+                unmet = self._verify_delivery(state.prompt, state.done_tools)
+                # Budget scales with how many things were asked for — a 3-delivery task gets
+                # more repair attempts than a single send. Each repair fixes ONE missing step.
+                repair_budget = 2 + len(unmet)
+                if unmet and state.repairs < repair_budget and n < state.max_iters:
+                    state.repairs += 1
+                    numbered = "; ".join(f"({i + 1}) {u}" for i, u in enumerate(unmet))
+                    state.scratchpad.append(
+                        "Observation: PLAN NOT SATISFIED — you tried to finish but these steps are "
+                        f"STILL PENDING: {numbered}. Do them ONE AT A TIME now, reusing the data you "
+                        "already gathered (do NOT re-search/re-query). If a send just FAILED, read the "
+                        "error and retry that exact step. Only finish once every step is done."
+                    )
+                    yield _think(
+                        "verify", f"Plan check: {len(unmet)} step(s) still pending — completing them",
+                        numbered[:300], "⚠️", "running",
+                    )
+                    continue
+                if not unmet and state.has_plan:
+                    yield _think("verify", "Plan check passed — all requested steps done",
+                                 "", "✅", "done")
                 answer_draft = (decision.get("answer") or "").strip()
+
+                # Persistence-until-satisfied: for a real research/data task, an LLM self-check
+                # confirms the request is FULLY answered before we commit to finishing. A
+                # concrete, fixable gap sends the loop back to gather more (bounded by
+                # _GOAL_BUDGET) — this is the "keep going until the requirement is met" contract.
+                if (self.verify_completion and state.gathered > 0 and not unmet
+                        and state.goal_repairs < _GOAL_BUDGET and n < state.max_iters):
+                    yield _think("verify", "Checking the answer fully satisfies your request", "", "🔎", "running")
+                    gap = await self._verify_goal(
+                        gateway, state.prompt, state.convo, state.scratchpad, answer_draft)
+                    if gap:
+                        state.goal_repairs += 1
+                        state.scratchpad.append(
+                            "Observation: REQUIREMENT NOT FULLY MET — " + gap + " Address THIS "
+                            "specific gap now using your tools, reusing what you already gathered "
+                            "(do not redo work that's already done), then finish. If it truly "
+                            "cannot be obtained with the available tools, finish and say so plainly."
+                        )
+                        yield _think(
+                            "verify", "Answer check: not fully satisfied yet — continuing",
+                            gap[:300], "⚠️", "running")
+                        continue
+                    yield _think("verify", "Answer check passed — your request is fully addressed",
+                                 "", "✅", "done")
                 if state.gathered == 0:
                     # Controller already gave a real answer → use it (FAST path).
                     if len(answer_draft) >= 20:
@@ -578,6 +961,7 @@ class AgenticLoop:
                 ok, obs_t, tool_data = await self._do_tool(provider, act, params, state.user_id, db)
                 if ok:
                     state.gathered += 1
+                    state.done_tools.add(f"{provider}.{act}".lower())   # Phase 4 — for plan verification
                 done_evt = {
                     "provider": provider, "action": act, "params": params,
                     "status": "completed" if ok else "failed", "summary": obs_t[:600], "label": label,
@@ -627,7 +1011,8 @@ class AgenticLoop:
     # ── internals ────────────────────────────────────────────────────────
 
     async def _decide(self, gateway, system: str, prompt: str,
-                      scratchpad: list[str], convo: str = "") -> dict:
+                      scratchpad: list[str], convo: str = "",
+                      conn_ids: Optional[list[str]] = None, db_queried: bool = False) -> dict:
         history = "\n\n".join(scratchpad[-8:]) if scratchpad else "(no actions taken yet)"
         convo_block = f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else ""
         user = (
@@ -644,17 +1029,25 @@ class AgenticLoop:
                     # DB/tool/query is actually needed before acting (plan-before-act),
                     # which prevents confused SQL and nonsense tool calls. max_tokens is
                     # generous so reasoning + the JSON decision both fit (no truncation).
-                    temperature=0.2, max_tokens=5000, task_type=TaskType.REASON,
+                    temperature=0.2, max_tokens=12000, task_type=TaskType.REASON,
                 )
                 return self._parse_json(raw)
             except Exception as e:
                 logger.warning(f"Controller decision attempt {attempt + 1} failed: {e}")
-        # Both attempts failed. Don't finish empty: if nothing gathered yet, run a
-        # web search to make progress; otherwise compose from what we have.
+        # Both attempts failed. Make PROGRESS instead of spinning:
+        #  1) A database is in scope and we haven't queried it yet → query it. Data
+        #     questions ("analyze products/sales", "top N", "how many") almost always
+        #     mean the user's DB, and web_search needs internet the box may not have.
+        #     (This is what stopped the "fell back to web search → offline error → loop".)
+        if conn_ids and not db_queried:
+            return {"thought": "The controller stalled — querying the selected database directly.",
+                    "action": "db_query", "db_query": prompt, "connection_ids": list(conn_ids)}
+        #  2) Nothing gathered yet and no DB in scope → one web search.
         if not scratchpad:
             return {"thought": "Falling back to a web search to gather information.",
                     "action": "tool",
                     "tool": {"provider": "web", "action": "web_search", "params": {"query": prompt}}}
+        #  3) Otherwise compose from what we have.
         return {"thought": "Composing an answer from what I've gathered.",
                 "action": "finish", "answer": ""}
 
@@ -702,6 +1095,7 @@ class AgenticLoop:
 
         agent = DBAgent(conn_manager=_conn_manager)
         sql, answer, results, error = "", "", None, None
+        trust_report = None
         pending_confirm = None
         try:
             async for evt in agent.run_stream(question, connection_ids, session_id=session_id):
@@ -713,6 +1107,8 @@ class AgenticLoop:
                     sql = evt.get("data") or sql
                 elif et == "results":
                     results = evt.get("data")
+                elif et == "trust":
+                    trust_report = evt.get("data")
                 elif et == "text":
                     answer = evt.get("data") or answer
                 elif et == "confirmation_required":
@@ -733,7 +1129,12 @@ class AgenticLoop:
             return
 
         # ── Verify the read (the trust step) and build the controller observation ──
-        verdict = self._verify_db_read(sql, results)
+        # Prefer the DB agent's real TrustReport (reconciliation / orphan-row probes);
+        # fall back to the lightweight structural heuristic when none was produced.
+        if trust_report:
+            verdict = self._verdict_from_trust(trust_report)
+        else:
+            verdict = self._verify_db_read(sql, results)
         yield ("event", {"type": "db_verification", "data": {"parent": parent_id, **verdict}})
 
         summary = self._summarize_results(results)
@@ -744,7 +1145,28 @@ class AgenticLoop:
             obs += f"\n\nSQL: {sql}"
         checks = "; ".join(verdict["checks"]) or "no issues found"
         obs += f"\n\nVerification: {verdict['label']} — {checks}"
+        if trust_report and trust_report.get("verdict") == "distrust":
+            obs += ("\n\nIMPORTANT: verification FAILED — do NOT present this number as fact. "
+                    "Tell the user it could not be trusted and explain why.")
+        elif trust_report and trust_report.get("caveats"):
+            obs += ("\n\nIMPORTANT: report the answer WITH the caveat(s) above — the user must "
+                    "see them before acting on this number.")
         yield ("done", {"ok": True, "verdict": verdict, "sql": sql, "observation": obs})
+
+    @staticmethod
+    def _verdict_from_trust(report: dict) -> dict:
+        """Map a rich TrustReport → the compact {verdict,label,checks} shape the
+        timeline chip renders (keeps the existing db_verification UI working)."""
+        v = report.get("verdict")
+        label = report.get("headline") or "Verified"
+        # headline is "<emoji Label> — <reason>"; the chip wants just the label part.
+        short = label.split(" — ")[0] if " — " in label else label
+        checks = list(report.get("caveats") or [])
+        return {
+            "verdict": "verified" if v == "verified" else "warn",
+            "label": short,
+            "checks": checks,
+        }
 
     @staticmethod
     def _verify_db_read(sql: str, results) -> dict:
@@ -889,7 +1311,9 @@ class AgenticLoop:
         Reads (incl. web_search) classify as read-only → never pause; only destructive/
         irreversible writes do. Honors the mcp_auto_confirm global override."""
         from app.config.settings import get_settings
-        if get_settings().mcp_auto_confirm:
+        from app.config.runtime_config import effective
+        # Runtime-tunable (Settings toggle) — not just the .env default.
+        if effective(get_settings())["mcp_auto_confirm"]:
             return False, "", ""
         try:
             pv = MCPOrchestrator().preview_workflow(
@@ -992,7 +1416,7 @@ class AgenticLoop:
         try:
             reply = await gateway.generate(
                 prompt=user, system_instruction=system,
-                temperature=0.4, max_tokens=8000, task_type=TaskType.SYNTHESIZE,
+                temperature=0.4, max_tokens=32768, task_type=TaskType.SYNTHESIZE,
             )
             return reply.strip() or draft or "I gathered information but couldn't compose a full answer."
         except Exception as e:
@@ -1009,7 +1433,7 @@ class AgenticLoop:
         try:
             async for chunk in gateway.generate_stream(
                 prompt=user, system_instruction=system,
-                temperature=0.4, max_tokens=8000, task_type=TaskType.SYNTHESIZE,
+                temperature=0.4, max_tokens=32768, task_type=TaskType.SYNTHESIZE,
             ):
                 if chunk:
                     acc += chunk
@@ -1067,11 +1491,15 @@ class AgenticLoop:
         if not history:
             return ""
         lines = []
-        for m in history[-14:]:  # recap line + last ~4 exchanges
+        # Keep MUCH more per message than before — the old 700-char cap silently truncated
+        # the prior answer, which broke "send the above" and past-turn recall. The client
+        # already right-sizes what it sends (last answer full, older ones summarized), so this
+        # high cap is just a safety net for the large context window, not the real limiter.
+        for m in history[-16:]:  # recap line + last ~7 exchanges
             role = "User" if m.get("role") == "user" else "Assistant"
             content = (m.get("content") or "").strip()
             if content:
-                lines.append(f"{role}: {content[:700]}")
+                lines.append(f"{role}: {content[:24000]}")
         return "\n".join(lines)
 
     # Fields that are bulky and useless for the model's reasoning — dropping them
@@ -1128,18 +1556,33 @@ class AgenticLoop:
     @staticmethod
     def _parse_json(text: str) -> dict:
         text = (text or "").strip()
+        if not text:
+            raise ValueError("empty LLM response")
+        # Strip ```json … ``` fences.
         if text.startswith("```"):
             text = text.split("\n", 1)[-1]
             if text.endswith("```"):
                 text = text[:-3]
             text = text.strip()
+        # 1) Fast path: the whole string is clean JSON.
         try:
             return json.loads(text)
         except json.JSONDecodeError:
-            match = re.search(r"\{.*\}", text, re.DOTALL)
-            if match:
-                return json.loads(match.group(0))
-            raise
+            pass
+        # 2) Reasoning models (gpt-oss-120b) often emit a valid JSON object then
+        #    append commentary ("Extra data") or prepend a preamble. Walk each
+        #    '{' and raw_decode the FIRST complete object, ignoring the rest.
+        decoder = json.JSONDecoder()
+        start = text.find("{")
+        while start != -1:
+            try:
+                obj, _ = decoder.raw_decode(text[start:])
+                if isinstance(obj, dict):
+                    return obj
+            except json.JSONDecodeError:
+                pass
+            start = text.find("{", start + 1)
+        raise json.JSONDecodeError("No valid JSON object found", text, 0)
 
 
 def _think(phase: str, title: str, detail: str, icon: str, status: str) -> dict:

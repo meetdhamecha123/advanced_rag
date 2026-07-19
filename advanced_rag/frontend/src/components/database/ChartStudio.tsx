@@ -59,7 +59,7 @@ function looksId(name: string): boolean {
   return n === 'id' || n.endsWith('_id') || (n.length >= 3 && n.endsWith('id'));
 }
 
-function inferCols(rows: Row[]): { nums: string[]; cats: string[]; all: string[] } {
+function inferCols(rows: Row[]): { nums: string[]; cats: string[]; all: string[]; realCats: string[] } {
   const all = Object.keys(rows[0] || {});
   const nums: string[] = [];
   const cats: string[] = [];
@@ -69,7 +69,15 @@ function inferCols(rows: Row[]): { nums: string[]; cats: string[]; all: string[]
     if (numeric && !looksId(c)) nums.push(c);
     else cats.push(c);
   });
-  return { nums, cats, all };
+  // Real (non-ID) categories, ranked by LOW cardinality first — a good default X is a
+  // column whose values repeat (groups rows), not a unique-per-row identifier. Charting
+  // a unique ID with COUNT gives the degenerate "every bar = 1" result.
+  const realCats = cats
+    .filter((c) => !looksId(c))
+    .map((c) => ({ c, d: new Set(rows.slice(0, 200).map((r) => String(r[c]))).size }))
+    .sort((a, b) => a.d - b.d)
+    .map((x) => x.c);
+  return { nums, cats, all, realCats };
 }
 
 // Aggregate a single measure by one category → sorted (desc) label/value pairs.
@@ -106,9 +114,12 @@ interface BuildArgs {
 
 // Smart, DISTINCT defaults per chart type so switching type never leaves every axis
 // pointing at the same column (which produced the degenerate 3D charts).
-function defaultsFor(type: StudioType, nums: string[], cats: string[], all: string[]): { x: string; y: string; z: string } {
-  const c0 = cats[0] ?? all[0] ?? '';
-  const c1 = cats.find((c) => c !== c0) ?? '';
+function defaultsFor(type: StudioType, nums: string[], cats: string[], all: string[], realCats: string[]): { x: string; y: string; z: string } {
+  // Prefer a real (non-ID) low-cardinality category as the default X so a bar/pie groups
+  // rows meaningfully instead of charting a unique identifier (→ every bar = 1).
+  const pref = realCats.length ? realCats : cats;
+  const c0 = pref[0] ?? cats[0] ?? all[0] ?? '';
+  const c1 = pref.find((c) => c !== c0) ?? cats.find((c) => c !== c0) ?? '';
   const n0 = nums[0] ?? '';
   const n1 = nums.find((n) => n !== n0) ?? '';
   const n2 = nums.find((n) => n !== n0 && n !== n1) ?? '';
@@ -294,10 +305,10 @@ export default function ChartStudio({ columns, rows, height = 420 }: {
     () => rows.map((r) => Object.fromEntries(columns.map((c, i) => [c, r[i]]))),
     [columns, rows],
   );
-  const { nums, cats, all } = useMemo(() => inferCols(dictRows), [dictRows]);
+  const { nums, cats, all, realCats } = useMemo(() => inferCols(dictRows), [dictRows]);
 
   const [type, setType] = useState<StudioType>('bar');
-  const [x, setX] = useState<string>(cats[0] || all[0] || '');
+  const [x, setX] = useState<string>(realCats[0] || cats[0] || all[0] || '');
   const [y, setY] = useState<string>(nums[0] || cats[1] || all[1] || all[0] || '');
   const [z, setZ] = useState<string>(nums[1] || nums[0] || all[0] || '');
   const [agg, setAgg] = useState<Agg>(nums.length ? 'sum' : 'count');
@@ -341,7 +352,7 @@ export default function ChartStudio({ columns, rows, height = 420 }: {
           setType(v);
           // Reset X/Y/Z to DISTINCT sensible fields for the new type (fixes the
           // "every axis is the same column" degenerate 3D charts).
-          const d = defaultsFor(v, nums, cats, all);
+          const d = defaultsFor(v, nums, cats, all, realCats);
           setX(d.x); setY(d.y); setZ(d.z);
           if (v === 'scatter' || v === 'scatter3d') setAgg('none');
           else if (agg === 'none') setAgg(nums.length ? 'sum' : 'count');

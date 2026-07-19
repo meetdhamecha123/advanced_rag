@@ -8,13 +8,11 @@
 import { Box } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import { useUIStore } from '@/stores/useUIStore';
-import ChatPanel from '@/components/panels/ChatPanel';
 
 const SIDE_PANEL_WIDTH = 240;
 
-const PANEL_CONTENT: Record<string, React.ComponentType> = {
-  chat: ChatPanel,
-};
+// No contextual side panels remain after the Chat section was removed.
+const PANEL_CONTENT: Record<string, React.ComponentType> = {};
 
 export { SIDE_PANEL_WIDTH };
 
