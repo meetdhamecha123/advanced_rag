@@ -1523,6 +1523,60 @@ export default function Agent() {
             },
           }}
         >
+          {/* Active Tool Pills — interactive badges with instant remove buttons */}
+          {(deepResearch || webSearch || dashboardMode) && (
+            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, mb: 0.5, px: 0.25 }}>
+              {deepResearch && (
+                <Chip
+                  size="small"
+                  icon={<TravelExploreRounded sx={{ fontSize: '14px !important' }} />}
+                  label="Deep Research"
+                  onDelete={() => setDeepResearch(false)}
+                  sx={{
+                    fontWeight: 600, fontSize: '0.74rem', height: 22,
+                    bgcolor: alpha(theme.palette.primary.main, 0.12),
+                    color: 'primary.main',
+                    borderColor: alpha(theme.palette.primary.main, 0.3),
+                    '& .MuiChip-deleteIcon': { color: 'primary.main', '&:hover': { color: 'primary.dark' } },
+                  }}
+                  variant="outlined"
+                />
+              )}
+              {webSearch && (
+                <Chip
+                  size="small"
+                  icon={<PublicRounded sx={{ fontSize: '14px !important' }} />}
+                  label="Live Web Search"
+                  onDelete={() => setWebSearch(false)}
+                  sx={{
+                    fontWeight: 600, fontSize: '0.74rem', height: 22,
+                    bgcolor: alpha(theme.palette.info.main, 0.12),
+                    color: 'info.main',
+                    borderColor: alpha(theme.palette.info.main, 0.3),
+                    '& .MuiChip-deleteIcon': { color: 'info.main', '&:hover': { color: 'info.dark' } },
+                  }}
+                  variant="outlined"
+                />
+              )}
+              {dashboardMode && (
+                <Chip
+                  size="small"
+                  icon={<AutoGraphRounded sx={{ fontSize: '14px !important' }} />}
+                  label="Full Dashboard"
+                  onDelete={() => setDashboardMode(false)}
+                  sx={{
+                    fontWeight: 600, fontSize: '0.74rem', height: 22,
+                    bgcolor: alpha(theme.palette.secondary.main, 0.12),
+                    color: 'secondary.main',
+                    borderColor: alpha(theme.palette.secondary.main, 0.3),
+                    '& .MuiChip-deleteIcon': { color: 'secondary.main', '&:hover': { color: 'secondary.dark' } },
+                  }}
+                  variant="outlined"
+                />
+              )}
+            </Box>
+          )}
+
           <TextField
             fullWidth
             multiline
@@ -1561,137 +1615,107 @@ export default function Agent() {
             }}
           />
 
-          {/* Direct Interactive Control Row — No dropdown menus or popups */}
-          <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 0.75,
-              mt: 0.5,
-              pt: 0.5,
-              borderTop: `1px solid ${alpha(theme.palette.divider, 0.5)}`,
-            }}
-          >
-            {/* Direct Tool Toggles */}
-            <Tooltip title="Multi-round web research with citations">
-              <Button
-                size="small"
-                onClick={() => setDeepResearch((v) => !v)}
-                disabled={isSending}
-                startIcon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
-                sx={{
-                  textTransform: 'none',
-                  fontWeight: 600,
-                  fontSize: 12,
-                  height: 28,
-                  px: 1,
-                  borderRadius: 2,
-                  color: deepResearch ? 'primary.main' : 'text.secondary',
-                  bgcolor: deepResearch
-                    ? alpha(theme.palette.primary.main, 0.12)
-                    : alpha(theme.palette.text.primary, 0.03),
-                  border: `1px solid ${
-                    deepResearch
-                      ? alpha(theme.palette.primary.main, 0.4)
-                      : alpha(theme.palette.divider, 0.6)
-                  }`,
-                  transition: 'all 0.18s ease-in-out',
-                  '&:hover': {
-                    bgcolor: deepResearch
-                      ? alpha(theme.palette.primary.main, 0.2)
-                      : alpha(theme.palette.text.primary, 0.08),
-                  },
-                }}
-              >
-                Deep research
-              </Button>
-            </Tooltip>
-
-            <Tooltip title="Live web search lookup">
-              <Button
-                size="small"
-                onClick={() => setWebSearch((v) => !v)}
-                disabled={isSending}
-                startIcon={<PublicRounded sx={{ fontSize: 16 }} />}
-                sx={{
-                  textTransform: 'none',
-                  fontWeight: 600,
-                  fontSize: 12,
-                  height: 28,
-                  px: 1,
-                  borderRadius: 2,
-                  color: webSearch ? 'info.main' : 'text.secondary',
-                  bgcolor: webSearch
-                    ? alpha(theme.palette.info.main, 0.12)
-                    : alpha(theme.palette.text.primary, 0.03),
-                  border: `1px solid ${
-                    webSearch
-                      ? alpha(theme.palette.info.main, 0.4)
-                      : alpha(theme.palette.divider, 0.6)
-                  }`,
-                  transition: 'all 0.18s ease-in-out',
-                  '&:hover': {
-                    bgcolor: webSearch
-                      ? alpha(theme.palette.info.main, 0.2)
-                      : alpha(theme.palette.text.primary, 0.08),
-                  },
-                }}
-              >
-                Web search
-              </Button>
-            </Tooltip>
-
-            <Tooltip title={selectedConnIds.length === 0 ? "Select a database connection to enable dashboard" : "Build multi-panel analytics dashboard"}>
+          {/* Control row — left: tools menu · right: model picker + send button */}
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mt: 0.5, pt: 0.5, borderTop: `1px solid ${alpha(theme.palette.divider, 0.5)}` }}>
+            {/* Tools "+" menu button */}
+            <Tooltip title="Toggle Agent Tools (Deep research, Web search, Dashboard)">
               <span>
-                <Button
+                <IconButton
                   size="small"
-                  onClick={() => setDashboardMode((v) => !v)}
-                  disabled={isSending || selectedConnIds.length === 0}
-                  startIcon={<AutoGraphRounded sx={{ fontSize: 16 }} />}
+                  onClick={(e) => setToolAnchor(e.currentTarget)}
+                  disabled={isSending}
                   sx={{
-                    textTransform: 'none',
-                    fontWeight: 600,
-                    fontSize: 12,
-                    height: 28,
+                    height: 30,
                     px: 1,
                     borderRadius: 2,
-                    color: dashboardMode ? 'secondary.main' : 'text.secondary',
-                    bgcolor: dashboardMode
-                      ? alpha(theme.palette.secondary.main, 0.12)
+                    gap: 0.5,
+                    color: activeToolCount ? 'primary.main' : 'text.secondary',
+                    bgcolor: activeToolCount
+                      ? alpha(theme.palette.primary.main, 0.12)
                       : alpha(theme.palette.text.primary, 0.03),
                     border: `1px solid ${
-                      dashboardMode
-                        ? alpha(theme.palette.secondary.main, 0.4)
+                      activeToolCount
+                        ? alpha(theme.palette.primary.main, 0.3)
                         : alpha(theme.palette.divider, 0.6)
                     }`,
-                    transition: 'all 0.18s ease-in-out',
                     '&:hover': {
-                      bgcolor: dashboardMode
-                        ? alpha(theme.palette.secondary.main, 0.2)
-                        : alpha(theme.palette.text.primary, 0.08),
+                      bgcolor: activeToolCount
+                        ? alpha(theme.palette.primary.main, 0.18)
+                        : alpha(theme.palette.text.primary, 0.07),
                     },
                   }}
                 >
-                  Dashboard
-                </Button>
+                  <AddRounded sx={{ fontSize: 16 }} />
+                  <Typography sx={{ fontSize: 12, fontWeight: 600 }}>
+                    Tools
+                  </Typography>
+                  {activeToolCount > 0 && (
+                    <Box
+                      sx={{
+                        width: 16, height: 16, borderRadius: '50%',
+                        bgcolor: 'primary.main', color: '#fff',
+                        fontSize: 10, fontWeight: 700,
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      }}
+                    >
+                      {activeToolCount}
+                    </Box>
+                  )}
+                </IconButton>
               </span>
             </Tooltip>
 
+            {/* Instant opening Menu (transitionDuration={0} removes slow animations) */}
+            <Menu
+              anchorEl={toolAnchor}
+              open={Boolean(toolAnchor)}
+              onClose={() => setToolAnchor(null)}
+              transitionDuration={0}
+              anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+              transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+              slotProps={{ paper: { sx: { mt: -0.5, borderRadius: 2, minWidth: 240, transition: 'none !important' } } }}
+            >
+              <MenuItem onClick={() => { setDeepResearch((v) => !v); setToolAnchor(null); }} sx={{ gap: 1.25, py: 0.85 }}>
+                <TravelExploreRounded sx={{ fontSize: 18, color: deepResearch ? 'primary.main' : 'text.secondary' }} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 500 }}>Deep research</Typography>
+                  <Typography variant="caption" color="text.secondary">Multi-round web research with citations</Typography>
+                </Box>
+                {deepResearch && <CheckRounded sx={{ fontSize: 18, color: 'primary.main' }} />}
+              </MenuItem>
+              <MenuItem onClick={() => { setWebSearch((v) => !v); setToolAnchor(null); }} sx={{ gap: 1.25, py: 0.85 }}>
+                <PublicRounded sx={{ fontSize: 18, color: webSearch ? 'primary.main' : 'text.secondary' }} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 500 }}>Web search</Typography>
+                  <Typography variant="caption" color="text.secondary">Prefer a live web lookup</Typography>
+                </Box>
+                {webSearch && <CheckRounded sx={{ fontSize: 18, color: 'primary.main' }} />}
+              </MenuItem>
+              <MenuItem
+                onClick={() => { setDashboardMode((v) => !v); setToolAnchor(null); }}
+                disabled={selectedConnIds.length === 0}
+                sx={{ gap: 1.25, py: 0.85 }}
+              >
+                <AutoGraphRounded sx={{ fontSize: 18, color: dashboardMode ? 'primary.main' : 'text.secondary' }} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 500 }}>Full dashboard</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {selectedConnIds.length === 0 ? 'Select a database first' : 'Build a multi-panel dashboard'}
+                  </Typography>
+                </Box>
+                {dashboardMode && <CheckRounded sx={{ fontSize: 18, color: 'primary.main' }} />}
+              </MenuItem>
+            </Menu>
+
             <Box sx={{ flex: 1 }} />
 
-            {/* Direct Model Cycle Button — 1-click toggle without dropdown */}
-            <Tooltip title="Click to switch AI Model (Auto → Haiku → Sonnet → Opus)">
+            {/* Model Dropdown — Instant opening Menu */}
+            <Tooltip title="AI Model selection — Auto or force specific model">
               <Button
                 size="small"
                 disableRipple
-                onClick={() => {
-                  const modes: ModelMode[] = ['auto', 'haiku', 'sonnet', 'opus'];
-                  const nextIdx = (modes.indexOf(modelMode) + 1) % modes.length;
-                  const nextMode = modes[nextIdx];
-                  setModelModeLocal(nextMode);
-                  if (activeId) setModelMode(activeId, nextMode);
-                }}
+                onClick={(e) => setModelAnchor(e.currentTarget)}
+                endIcon={<KeyboardArrowDownRounded sx={{ fontSize: 16 }} />}
                 disabled={isSending}
                 sx={{
                   textTransform: 'none',
@@ -1714,6 +1738,31 @@ export default function Agent() {
                 {modelLabel}
               </Button>
             </Tooltip>
+            <Menu
+              anchorEl={modelAnchor}
+              open={Boolean(modelAnchor)}
+              onClose={() => setModelAnchor(null)}
+              transitionDuration={0}
+              anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+              transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+              slotProps={{ paper: { sx: { mt: -0.5, borderRadius: 2, minWidth: 210, transition: 'none !important' } } }}
+            >
+              {MODEL_OPTS.map((o) => (
+                <MenuItem
+                  key={o.value}
+                  selected={modelMode === o.value}
+                  onClick={() => {
+                    setModelModeLocal(o.value);
+                    if (activeId) setModelMode(activeId, o.value);
+                    setModelAnchor(null);
+                  }}
+                  sx={{ py: 0.75, alignItems: 'flex-start', flexDirection: 'column', gap: 0 }}
+                >
+                  <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{o.label}</Typography>
+                  <Typography variant="caption" color="text.secondary">{o.hint}</Typography>
+                </MenuItem>
+              ))}
+            </Menu>
 
             {/* Send / Stop button */}
             {isSending ? (
