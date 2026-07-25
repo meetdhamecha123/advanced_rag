@@ -565,15 +565,18 @@ export default function WorkspaceChat() {
         <Box sx={{ width: '100%', maxWidth: 900 }}>
           <Box
             sx={{
-              display: 'flex', alignItems: 'flex-end', gap: 0.75,
-              px: 1.5, py: 1, borderRadius: '12px',
+              display: 'flex', alignItems: 'flex-end', gap: 1,
+              px: 2, py: 1.25, borderRadius: '16px',
               bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
-              border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)'}`,
-              transition: 'border-color 0.15s, box-shadow 0.15s',
-              boxShadow: isDark ? 'none' : '0 2px 10px rgba(0,0,0,0.03)',
+              border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+              transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+              boxShadow: isDark ? 'none' : '0 2px 12px rgba(0,0,0,0.03)',
+              '&:hover': {
+                borderColor: alpha(theme.palette.primary.main, 0.4),
+              },
               '&:focus-within': {
-                borderColor: alpha(theme.palette.primary.main, 0.5),
-                boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.08)}`,
+                borderColor: theme.palette.primary.main,
+                boxShadow: `0 0 0 4px ${alpha(theme.palette.primary.main, 0.14)}, 0 4px 20px ${alpha(theme.palette.primary.main, 0.08)}`,
               },
             }}
           >
@@ -590,9 +593,9 @@ export default function WorkspaceChat() {
             sx={{
               flex: 1, border: 'none', outline: 'none', resize: 'none',
               background: 'transparent', color: 'text.primary',
-              fontFamily: 'inherit', fontSize: 13, lineHeight: 1.55,
-              minHeight: 22, maxHeight: 150, overflowY: 'auto',
-              '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.32)' },
+              fontFamily: 'inherit', fontSize: '0.98rem', lineHeight: 1.55,
+              minHeight: 28, maxHeight: 160, overflowY: 'auto',
+              '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.4)', fontSize: '0.96rem' },
             }}
           />
           <IconButton
@@ -601,15 +604,16 @@ export default function WorkspaceChat() {
             disabled={!input.trim() || isSending}
             aria-label="Send message"
             sx={{
-              width: 30, height: 30, borderRadius: '50%', flexShrink: 0,
+              width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
               bgcolor: (!input.trim() || isSending) ? isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)' : theme.palette.primary.main,
               color: (!input.trim() || isSending) ? 'text.disabled' : '#fff',
-              transition: 'all 0.18s',
-              '&:hover': { bgcolor: (!input.trim() || isSending) ? undefined : theme.palette.primary.dark },
+              boxShadow: (!input.trim() || isSending) ? 'none' : `0 3px 12px ${alpha(theme.palette.primary.main, 0.4)}`,
+              transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
+              '&:hover': { bgcolor: (!input.trim() || isSending) ? undefined : theme.palette.primary.dark, transform: (!input.trim() || isSending) ? undefined : 'scale(1.08)' },
               '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
             }}
           >
-            <Send sx={{ fontSize: 14 }} />
+            <Send sx={{ fontSize: 16 }} />
           </IconButton>
           </Box>
           <Typography variant="caption" color="text.disabled" sx={{ fontSize: 10, mt: 0.5, display: 'block', textAlign: 'center' }}>

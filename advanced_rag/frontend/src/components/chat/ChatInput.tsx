@@ -51,7 +51,6 @@ export default function ChatInput({
         {/* Text input */}
         <TextField
           fullWidth
-          size="small"
           placeholder={
             isStreaming || isSending
               ? 'AI is responding…'
@@ -66,12 +65,31 @@ export default function ChatInput({
             }
           }}
           multiline
-          maxRows={4}
+          minRows={2}
+          maxRows={6}
           disabled={isStreaming || isSending}
           sx={{
             '& .MuiOutlinedInput-root': {
-              borderRadius: 2,
-              fontSize: '0.9rem',
+              borderRadius: 3,
+              fontSize: '1rem',
+              lineHeight: 1.5,
+              padding: '12px 16px',
+              bgcolor: isDark ? alpha(theme.palette.background.paper, 0.8) : '#ffffff',
+              transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+              '& fieldset': {
+                borderColor: isDark ? alpha('#fff', 0.12) : alpha('#000', 0.12),
+                borderWidth: '1.5px',
+              },
+              '&:hover fieldset': {
+                borderColor: alpha(theme.palette.primary.main, 0.45),
+              },
+              '&.Mui-focused fieldset': {
+                borderColor: theme.palette.primary.main,
+                borderWidth: '1.5px',
+              },
+              '&.Mui-focused': {
+                boxShadow: `0 0 0 4px ${alpha(theme.palette.primary.main, 0.14)}, 0 4px 20px ${alpha(theme.palette.primary.main, 0.08)}`,
+              },
             },
           }}
         />
@@ -82,14 +100,16 @@ export default function ChatInput({
             <IconButton
               onClick={onStop}
               sx={{
-                width: 44,
-                height: 44,
+                width: 46,
+                height: 46,
                 flexShrink: 0,
+                borderRadius: 3,
                 bgcolor: alpha(theme.palette.error.main, 0.12),
                 color: theme.palette.error.main,
-                border: `1px solid ${alpha(theme.palette.error.main, 0.3)}`,
+                border: `1.5px solid ${alpha(theme.palette.error.main, 0.3)}`,
                 '&:hover': {
                   bgcolor: alpha(theme.palette.error.main, 0.2),
+                  transform: 'scale(1.04)',
                 },
                 transition: 'all 0.2s',
               }}
@@ -104,21 +124,22 @@ export default function ChatInput({
                 onClick={onSend}
                 disabled={isDisabled}
                 sx={{
-                  width: 40,
-                  height: 40,
+                  width: 46,
+                  height: 46,
                   flexShrink: 0,
-                  borderRadius: '4px',
+                  borderRadius: 3,
                   background: theme.palette.primary.main,
                   color: '#fff',
                   '&:hover': {
                     background: theme.palette.primary.dark,
+                    transform: 'scale(1.05)',
                   },
                   '&.Mui-disabled': {
                     background: theme.palette.action.disabledBackground,
                     color: theme.palette.action.disabled,
                   },
                   boxShadow: `0 4px 14px ${alpha(theme.palette.primary.main, 0.4)}`,
-                  transition: 'all 0.2s',
+                  transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
                 }}
               >
                 <Send fontSize="small" />

@@ -45,6 +45,8 @@ class AgentRunRequest(BaseModel):
     dry_run: bool = False                    # preview actions without executing them
     history: list[dict] | None = None        # recent {role, content} turns for context
     deep_research: bool = False              # run the multi-round web research planner
+    web_search: bool = False                 # nudge the agent to prefer a live web lookup
+    model_mode: str = "auto"                 # Claude tier: 'opus' | 'haiku' | 'auto' (per-question)
 
 
 class AgentRunResponse(BaseModel):
@@ -150,6 +152,8 @@ async def run_agent_stream(request: AgentRunRequest):
                         history=request.history,
                         session_id=request.session_id,
                         deep_research=request.deep_research,
+                        web_search=request.web_search,
+                        model_mode=request.model_mode,
                     ):
                         await queue.put(("event", event))
             except Exception as e:

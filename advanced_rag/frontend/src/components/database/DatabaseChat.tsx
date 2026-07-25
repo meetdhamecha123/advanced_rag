@@ -1160,14 +1160,18 @@ export default function DatabaseChat() {
         borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'}`,
       }}>
         <Box sx={{
-          display: 'flex', alignItems: 'flex-end', gap: 0.75,
-          px: 1.25, py: 0.85, borderRadius: '12px',
-          bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#F3F4F6',
-          border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.09)'}`,
-          transition: 'border-color 0.15s, box-shadow 0.15s',
+          display: 'flex', alignItems: 'flex-end', gap: 1,
+          bgcolor: isDark ? 'rgba(255,255,255,0.05)' : '#FFFFFF',
+          border: `1.5px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
+          borderRadius: '16px',
+          px: 2, py: 1.25,
+          transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+          '&:hover': {
+            borderColor: alpha(theme.palette.primary.main, 0.4),
+          },
           '&:focus-within': {
-            borderColor: alpha(theme.palette.primary.main, 0.5),
-            boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, 0.07)}`,
+            borderColor: theme.palette.primary.main,
+            boxShadow: `0 0 0 4px ${alpha(theme.palette.primary.main, 0.14)}, 0 4px 20px ${alpha(theme.palette.primary.main, 0.08)}`,
           },
         }}>
           <Box
@@ -1184,9 +1188,9 @@ export default function DatabaseChat() {
             sx={{
               flex: 1, border: 'none', outline: 'none', resize: 'none',
               background: 'transparent', fontFamily: 'inherit',
-              fontSize: 13, lineHeight: 1.55, color: 'text.primary',
-              minHeight: 22, maxHeight: 150, overflowY: 'auto',
-              '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.32)' },
+              fontSize: '0.95rem', lineHeight: 1.55, color: 'text.primary',
+              minHeight: 28, maxHeight: 160, overflowY: 'auto',
+              '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.4)', fontSize: '0.95rem' },
               '&:disabled': { opacity: 0.45, cursor: 'not-allowed' },
             }}
           />
@@ -1197,17 +1201,18 @@ export default function DatabaseChat() {
             size="small"
             aria-label="Send message"
             sx={{
-              width: 30, height: 30, borderRadius: '50%', flexShrink: 0,
+              width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
               bgcolor: canSend ? theme.palette.primary.main : isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)',
               color: canSend ? '#fff' : 'text.disabled',
-              transition: 'all 0.18s',
-              '&:hover': { bgcolor: canSend ? theme.palette.primary.dark : undefined, transform: canSend ? 'scale(1.06)' : undefined },
+              boxShadow: canSend ? `0 3px 12px ${alpha(theme.palette.primary.main, 0.4)}` : 'none',
+              transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
+              '&:hover': { bgcolor: canSend ? theme.palette.primary.dark : undefined, transform: canSend ? 'scale(1.08)' : undefined },
               '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
             }}
           >
             {chatLoading
-              ? <CircularProgress size={13} sx={{ color: 'inherit' }} />
-              : <ArrowUp size={15} />
+              ? <CircularProgress size={14} sx={{ color: 'inherit' }} />
+              : <ArrowUp size={16} />
             }
           </IconButton>
         </Box>

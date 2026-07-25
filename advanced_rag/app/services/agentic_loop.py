@@ -258,6 +258,9 @@ class AgenticLoop:
         # it loops back and keeps working (bounded by _GOAL_BUDGET). Runtime-tunable.
         self.verify_completion = eff.get("agent_verify_completion", True)
         self.query_service = QueryService()
+        # Per-question model tier (Opus/Haiku/Auto). None → provider's configured
+        # default (Opus). Set once per question in run_stream, read by every LLM call.
+        self._model_override: Optional[str] = None
 
     # ── Adaptive depth ───────────────────────────────────────────────────────────
     def _adaptive_cap(self, prompt: str, deep: bool) -> int:
@@ -317,6 +320,37 @@ class AgenticLoop:
         except Exception as e:
             logger.debug(f"LLM complexity classify failed ({e}); using heuristic")
         return self._adaptive_cap(prompt, deep)
+
+    # ── Model tier (Opus / Haiku / Auto) ─────────────────────────────────────────
+    def _is_simple_question(self, prompt: str, deep: bool) -> bool:
+        """Auto-tier heuristic: True → route this question to the fast (Haiku) model.
+        Mirrors the _adaptive_cap signals so the model tier and iteration depth agree.
+        A deep-research ask is never 'simple'."""
+        if deep:
+            return False
+        p = (prompt or "").lower()
+        words = len(p.split())
+        signals = (
+            "and then", "then ", "after that", " compare", " across", "for each",
+            "every ", "all of", "summar", "workflow", "step by step", " also ",
+            " as well", "and send", "and post", "and email", "download and",
+            "fetch and", " vs ", " versus ", "each ", "list all",
+        )
+        hits = sum(1 for s in signals if s in p)
+        return hits == 0 and words <= 22
+
+    def _resolve_model(self, prompt: str, deep: bool, mode: str) -> Optional[str]:
+        """Pick the Claude model for THIS question (per-question tiering, Decision A):
+          'opus'  → always Opus       'haiku' → always Haiku
+          'auto'  → simple → Haiku, complex/deep → Opus
+        Returns the model id to force for every LLM call in this question's loop."""
+        s = get_settings()
+        mode = (mode or "auto").strip().lower()
+        if mode == "haiku":
+            return s.anthropic_model_fast
+        if mode == "opus":
+            return s.anthropic_model
+        return s.anthropic_model_fast if self._is_simple_question(prompt, deep) else s.anthropic_model
 
     # ── Phase 1 — deterministic plan ─────────────────────────────────────────────
     def _plan_directive(self, prompt: str, has_prior: bool) -> str:
@@ -491,6 +525,7 @@ class AgenticLoop:
                 gateway.generate(
                     prompt=user, system_instruction=system,
                     temperature=0.0, max_tokens=120, task_type=TaskType.FAST,
+                    model_override=self._model_override,
                 ),
                 timeout=8.0,
             )
@@ -516,6 +551,8 @@ class AgenticLoop:
         history: Optional[list[dict]] = None,
         session_id: Optional[str] = None,
         deep_research: bool = False,
+        web_search: bool = False,
+        model_mode: str = "auto",
     ) -> AsyncIterator[dict]:
         from app.api.v1.endpoints.mcp import _build_action_catalog
 
@@ -540,6 +577,9 @@ class AgenticLoop:
         # routes to the agent instead of the research service), give the loop more rounds and
         # tell it to use advanced search + cross-check.
         deep = self._is_deep(prompt) or bool(deep_research)
+        # Per-question model tier — resolved ONCE so the WHOLE loop for this question
+        # runs on a single model (Decision A). Every gateway call below passes this.
+        self._model_override = self._resolve_model(prompt, deep, model_mode)
         # Adaptive mode → auto-pick the cap by complexity (bounded by the manual ceiling);
         # optionally via a tiny LLM classifier (smarter, one extra fast call) instead of the
         # keyword heuristic. Otherwise the fixed manual value, with the classic deep boost.
@@ -556,6 +596,13 @@ class AgenticLoop:
                 "MULTIPLE independent sources, use web.web_search with search_depth='advanced', "
                 "cross-check facts, and prioritise the most RECENT information. Take as many "
                 "rounds as you need before finishing.")
+        elif web_search:
+            # Web-search toggle: a lighter nudge than deep research — prefer a live lookup
+            # over answering from memory, but without the multi-round planner.
+            convo = (convo + "\n\n" if convo else "") + (
+                "NOTE: The user turned ON Web search for this message. Prefer calling "
+                "web.web_search (then web.fetch_url on the best result) to answer with "
+                "current external information rather than from memory.")
 
         # Phase 1 — deterministic plan: pin delivery constraints (channel / PDF / charts /
         # reuse) so a multi-part instruction can't be silently reduced to a plain message.
@@ -578,6 +625,8 @@ class AgenticLoop:
         )
 
         yield _think("start", "Understanding the goal", prompt, "🎯", "done")
+        _tier = "Haiku · fast" if "haiku" in (self._model_override or "").lower() else "Opus · deep"
+        yield _think("model", f"Model · {_tier}", self._model_override or "", "🧬", "done")
         if deep:
             yield _think("start", "Deep research mode — multiple sources, freshest data", "", "🧠", "done")
         # Phase 5 — surface the deterministic plan in the reasoning timeline, so the user can
@@ -1030,6 +1079,7 @@ class AgenticLoop:
                     # which prevents confused SQL and nonsense tool calls. max_tokens is
                     # generous so reasoning + the JSON decision both fit (no truncation).
                     temperature=0.2, max_tokens=12000, task_type=TaskType.REASON,
+                    model_override=self._model_override,
                 )
                 return self._parse_json(raw)
             except Exception as e:
@@ -1365,6 +1415,7 @@ class AgenticLoop:
             reply = await gateway.generate(
                 prompt=f"{convo_block}GOAL: {prompt}", system_instruction=system,
                 temperature=0.3, max_tokens=800, task_type=TaskType.FAST,
+                model_override=self._model_override,
             )
             return (reply or "").strip()
         except Exception as e:
@@ -1417,6 +1468,7 @@ class AgenticLoop:
             reply = await gateway.generate(
                 prompt=user, system_instruction=system,
                 temperature=0.4, max_tokens=32768, task_type=TaskType.SYNTHESIZE,
+                model_override=self._model_override,
             )
             return reply.strip() or draft or "I gathered information but couldn't compose a full answer."
         except Exception as e:
@@ -1434,6 +1486,7 @@ class AgenticLoop:
             async for chunk in gateway.generate_stream(
                 prompt=user, system_instruction=system,
                 temperature=0.4, max_tokens=32768, task_type=TaskType.SYNTHESIZE,
+                model_override=self._model_override,
             ):
                 if chunk:
                     acc += chunk

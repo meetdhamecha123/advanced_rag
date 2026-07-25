@@ -530,6 +530,18 @@ def recommend_chart(question: str, sql: str, operation: str, rows: list[dict]) -
 
         spec = None
         explicit = _detect_explicit(question)
+        # Suppress the auto-chart unless the user actually asked for a visual — a named
+        # chart type, a generic "chart/graph/plot", or a proportion/breakdown word. A plain
+        # lookup ("show me X", "list the payments") returns a clean TABLE instead of an
+        # unrequested chart. The `options` are still attached, so the user can open Chart
+        # Studio and draw one on demand. (Fork 2: suppress-chart-only, keep row data intact.)
+        wants_visual = bool(explicit) or _wants_chart_only(question, explicit) or _wants_proportion(question)
+        if not wants_visual:
+            t = _spec("table", reason="lookup query — no visualisation requested")
+            t["title"] = title
+            t["options"] = options
+            t["hide_table"] = False
+            return t
         if explicit:
             spec = _build_explicit(explicit, cats, times, nums, n_rows)
         if spec is None:

@@ -4,6 +4,7 @@
  */
 
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 import type { SchemaResponse, QueryResultResponse } from '@/api/database';
 
 // ── Chat message types ──────────────────────────────────────────────────────
@@ -181,7 +182,9 @@ interface DatabaseStore {
   setConnectionDialogOpen: (v: boolean) => void;
 }
 
-export const useDatabaseStore = create<DatabaseStore>((set) => ({
+export const useDatabaseStore = create<DatabaseStore>()(
+  persist(
+    (set) => ({
   connections: [],
   setConnections: (conns) => set({ connections: conns }),
 
@@ -263,4 +266,17 @@ export const useDatabaseStore = create<DatabaseStore>((set) => ({
 
   connectionDialogOpen: false,
   setConnectionDialogOpen: (v) => set({ connectionDialogOpen: v }),
-}));
+    }),
+    {
+      // Remember the workspace across refreshes: which DBs are checked, the active
+      // connection, and the open table. Fetched data (tableData/schemas/chat) is NOT
+      // persisted — DataGrid re-fetches it when the active table rehydrates.
+      name: 'db-workspace',
+      partialize: (s) => ({
+        selectedConnectionIds: s.selectedConnectionIds,
+        activeConnectionId: s.activeConnectionId,
+        activeTable: s.activeTable,
+      }),
+    },
+  ),
+);

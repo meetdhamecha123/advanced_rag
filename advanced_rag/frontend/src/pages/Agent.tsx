@@ -12,14 +12,14 @@
 import { memo, lazy, Suspense, useCallback, useEffect, useRef, useState, type ElementType } from 'react';
 import {
   Box, Paper, Typography, TextField, IconButton, Chip, CircularProgress, Collapse,
-  Tooltip, Divider, Dialog, DialogTitle, DialogContent,
+  Tooltip, Divider, Dialog, DialogTitle, DialogContent, MenuItem, Menu, Button,
 } from '@mui/material';
 import { useTheme, alpha } from '@mui/material/styles';
 import {
-  SendRounded, StopRounded, BoltRounded, AutoAwesomeRounded,
+  SendRounded, StopRounded, BoltRounded, AutoAwesomeRounded, KeyboardArrowDownRounded,
   ExpandMoreRounded, ExpandLessRounded, CheckCircleRounded, ErrorRounded,
   RadioButtonUncheckedRounded, HistoryRounded, AddRounded,
-  DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded,
+  DeleteOutlineRounded, ChatBubbleOutlineRounded, AutoGraphRounded, CloseRounded, CheckRounded,
   ImageRounded, TableViewRounded, StorageRounded,
   TravelExploreRounded, CodeRounded, ChatRounded, ViewSidebarRounded, TableChartRounded,
   PsychologyRounded, FactCheckRounded, PublicRounded,
@@ -53,14 +53,9 @@ import {
 } from '@/api/agent';
 import {
   useAgentStore, type AgentMessage, type TimelineItem, type DashboardPanel,
-  type DbTimelineItem, type DbResultPreview,
+  type DbTimelineItem, type DbResultPreview, type ModelMode,
 } from '@/stores/useAgentStore';
 
-const EXAMPLES = [
-  'Send a friendly greeting to all my Slack channels',
-  'List every PDF in my Google Drive with name and size',
-  'Send Week 1 Lecture Material.pdf from Drive to the Slack social channel',
-];
 
 // ── Merge helpers — fold "running → done/failed" updates onto the same row ─────
 
@@ -989,6 +984,8 @@ export default function Agent() {
   const newSession = useAgentStore((s) => s.newSession);
   const setActive = useAgentStore((s) => s.setActive);
   const saveMessages = useAgentStore((s) => s.saveMessages);
+  const modelModeById = useAgentStore((s) => s.modelModeById);
+  const setModelMode = useAgentStore((s) => s.setModelMode);
 
   // The agent's DB scope = the checkboxes in the connections rail (shared store, like the
   // Database page). ConnectionList drives these; the agent queries only the checked DBs.
@@ -999,6 +996,25 @@ export default function Agent() {
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [deepResearch, setDeepResearch] = useState(false);
+  // Tool toggles surfaced in the "+" menu. Deep research + web search are request flags;
+  // dashboard is a mode that routes the next message to the full-dashboard builder.
+  const [webSearch, setWebSearch] = useState(false);
+  const [dashboardMode, setDashboardMode] = useState(false);
+  const [toolAnchor, setToolAnchor] = useState<null | HTMLElement>(null);
+  const activeToolCount = (deepResearch ? 1 : 0) + (webSearch ? 1 : 0) + (dashboardMode ? 1 : 0);
+  // Per-session Claude tier selector (Opus / Haiku / Auto). Local state drives the UI;
+  // it's synced to the store per session id so switching chats restores the choice.
+  const [modelMode, setModelModeLocal] = useState<ModelMode>('auto');
+  const [modelAnchor, setModelAnchor] = useState<null | HTMLElement>(null);
+  useEffect(() => {
+    setModelModeLocal((activeId && modelModeById[activeId]) || 'auto');
+  }, [activeId, modelModeById]);
+  const MODEL_OPTS: { value: ModelMode; label: string; hint: string }[] = [
+    { value: 'auto', label: '⚡ Auto', hint: 'Haiku for simple · Opus for complex' },
+    { value: 'opus', label: '🧠 Opus 4.8', hint: 'Deep reasoning, slower' },
+    { value: 'haiku', label: '🍃 Haiku 4.5', hint: 'Fast, lighter' },
+  ];
+  const modelLabel = MODEL_OPTS.find((o) => o.value === modelMode)?.label ?? '⚡ Auto';
   const [userId, setUserId] = useState('');
   const [confirmReq, setConfirmReq] = useState<ConfirmationRequiredEvent | null>(null);
   const [showLeft, setShowLeft] = useState(true);
@@ -1197,6 +1213,14 @@ export default function Agent() {
       const text = (override || input).trim();
       if (!text || isSending) return;
 
+      // "Full dashboard" tool mode (from the + menu): route this message straight to the
+      // multi-panel dashboard builder for the selected database, instead of a normal answer.
+      if (dashboardMode && selectedConnIds.length > 0) {
+        if (!override) setInput('');
+        openFullDashboard(false);
+        return;
+      }
+
       // Whole-database dashboard: if the user asks for charts / a dashboard / to analyze the
       // database (optionally "send to Slack as a PDF") AND a database is selected, render the
       // multi-panel FullDashboard (self-streams verified panels + has the chart→PDF→Slack
@@ -1244,6 +1268,8 @@ export default function Agent() {
       if (!override) setInput('');
       const sessionId = useAgentStore.getState().activeId || newSession();
       sessionIdRef.current = sessionId;
+      // Persist the tier for this (possibly just-created) session so it sticks on reopen.
+      setModelMode(sessionId, modelMode);
 
       // Memory: only the last 2 turns, answers summarized (see buildHistory) — so
       // Choice-Chip / follow-up context survives without a huge token/context bill.
@@ -1266,13 +1292,15 @@ export default function Agent() {
             connection_ids: selectedConnIds,
             session_id: sessionId, history: priorHistory,
             deep_research: deepResearch,
+            web_search: webSearch,
+            model_mode: modelMode,
           },
           handleEvent,
           signal,
         ),
       );
     },
-    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds, deepResearch, enqueueSnackbar],
+    [input, isSending, userId, newSession, runStreamInto, handleEvent, selectedConnIds, deepResearch, webSearch, dashboardMode, modelMode, setModelMode, enqueueSnackbar],
   );
 
   // One-click entry to the whole-database dashboard (no phrasing needed). Charts are
@@ -1328,7 +1356,13 @@ export default function Agent() {
   // full centre back.
   const activeConnectionId = useDatabaseStore((s) => s.activeConnectionId);
   const activeTable = useDatabaseStore((s) => s.activeTable);
-  const [dataTabs, setDataTabs] = useState<{ key: string; connId: string; table: string }[]>([]);
+  const [dataTabs, setDataTabs] = useState<{ key: string; connId: string; table: string }[]>(() => {
+    // Restore open table tabs across a refresh (frontend-only persistence).
+    try { return JSON.parse(localStorage.getItem('agent-data-tabs') || '[]'); } catch { return []; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('agent-data-tabs', JSON.stringify(dataTabs)); } catch { /* ignore quota */ }
+  }, [dataTabs]);
 
   useEffect(() => {
     if (!activeConnectionId || !activeTable) return;
@@ -1371,15 +1405,12 @@ export default function Agent() {
     <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       {/* Messages */}
       <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden', px: 1.5, pt: 1.5 }}>
+       <Box sx={{ maxWidth: 780, mx: 'auto', width: '100%' }}>
         {messages.length === 0 && (
-          <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 1, alignItems: 'flex-start' }}>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 0.25 }}>
-              Ask about the selected databases, or give the agent a goal:
+          <Box sx={{ mt: 2 }}>
+            <Typography variant="body2" color="text.secondary">
+              Ask about the selected databases, or give the agent a goal.
             </Typography>
-            {EXAMPLES.map((ex) => (
-              <Chip key={ex} label={ex} onClick={() => handleSend(ex)} variant="outlined"
-                sx={{ cursor: 'pointer', height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }} />
-            ))}
           </Box>
         )}
 
@@ -1461,64 +1492,288 @@ export default function Agent() {
           </Box>
         ))}
         <div ref={bottomRef} />
+       </Box>
       </Box>
 
-      {/* Composer */}
-      <Box sx={{ px: 1.5, pt: 1, pb: 1.25, borderTop: `1px solid ${theme.palette.divider}` }}>
-        <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 0.75, flexWrap: 'wrap' }}>
-          <Tooltip title="Deep research: decomposes your question, searches the web across Tavily + Exa, reads the top pages (Firecrawl), checks for gaps, and answers with citations. Thorough but slower.">
-            <Chip
-              size="small"
-              icon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
-              label="Deep research"
-              onClick={() => setDeepResearch((v) => !v)}
-              color={deepResearch ? 'primary' : 'default'}
-              variant={deepResearch ? 'filled' : 'outlined'}
-              disabled={isSending}
-              sx={{ height: 26 }}
-            />
-          </Tooltip>
-          <Tooltip title={selectedConnIds.length === 0
-            ? 'Check a database in the Connections rail first'
-            : 'Build a full multi-chart dashboard of the selected database, then export it as a premium PDF.'}>
-            <span>
-              <Chip
-                size="small"
-                icon={<AutoGraphRounded sx={{ fontSize: 16 }} />}
-                label="Full Dashboard"
-                onClick={() => openFullDashboard(false)}
-                variant="outlined"
-                disabled={isSending || selectedConnIds.length === 0}
-                sx={{ height: 26 }}
-              />
-            </span>
-          </Tooltip>
-          {deepResearch && (
-            <Typography variant="caption" color="text.secondary">
-              Multi-round web research with citations.
-            </Typography>
-          )}
-        </Box>
-        <Box sx={{ display: 'flex', gap: 1 }}>
+      {/* Composer — sleek, compact interactive rounded box */}
+      <Box sx={{ px: { xs: 1, sm: 1.5 }, pt: 0.75, pb: 1 }}>
+        <Box
+          sx={{
+            maxWidth: 780,
+            mx: 'auto',
+            border: `1.5px solid ${isDark ? alpha('#fff', 0.12) : alpha('#000', 0.12)}`,
+            borderRadius: 3.5,
+            bgcolor: isDark ? alpha(theme.palette.background.paper, 0.85) : '#ffffff',
+            backdropFilter: 'blur(10px)',
+            px: 1.5,
+            pt: 1,
+            pb: 0.75,
+            boxShadow: isDark
+              ? '0 2px 12px rgba(0, 0, 0, 0.3)'
+              : '0 2px 14px rgba(0, 0, 0, 0.04)',
+            transition: 'all 0.2s ease-in-out',
+            '&:hover': {
+              borderColor: alpha(theme.palette.primary.main, 0.4),
+            },
+            '&:focus-within': {
+              borderColor: theme.palette.primary.main,
+              boxShadow: isDark
+                ? `0 0 0 3px ${alpha(theme.palette.primary.main, 0.2)}, 0 4px 18px rgba(0, 0, 0, 0.4)`
+                : `0 0 0 3px ${alpha(theme.palette.primary.main, 0.12)}, 0 4px 16px ${alpha(theme.palette.primary.main, 0.08)}`,
+            },
+          }}
+        >
           <TextField
-            fullWidth size="small"
-            placeholder={deepResearch ? 'Ask a research question…' : 'Ask your data, or give the agent a goal…'}
+            fullWidth
+            multiline
+            minRows={2}
+            maxRows={8}
+            variant="standard"
+            placeholder={
+              deepResearch
+                ? 'Ask a research question…'
+                : 'Ask your data, or give the agent a goal…'
+            }
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void handleSend();
+              }
             }}
             disabled={isSending}
+            InputProps={{
+              disableUnderline: true,
+              sx: {
+                fontSize: '14.5px',
+                lineHeight: 1.5,
+                fontWeight: 400,
+                px: 0.5,
+                py: 0.5,
+                color: 'text.primary',
+                '& ::placeholder': {
+                  opacity: 0.6,
+                  fontSize: '14.5px',
+                  fontWeight: 400,
+                },
+              },
+            }}
           />
-          {isSending ? (
-            <Tooltip title="Stop">
-              <IconButton color="error" onClick={handleStop}><StopRounded /></IconButton>
+
+          {/* Direct Interactive Control Row — No dropdown menus or popups */}
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 0.75,
+              mt: 0.5,
+              pt: 0.5,
+              borderTop: `1px solid ${alpha(theme.palette.divider, 0.5)}`,
+            }}
+          >
+            {/* Direct Tool Toggles */}
+            <Tooltip title="Multi-round web research with citations">
+              <Button
+                size="small"
+                onClick={() => setDeepResearch((v) => !v)}
+                disabled={isSending}
+                startIcon={<TravelExploreRounded sx={{ fontSize: 16 }} />}
+                sx={{
+                  textTransform: 'none',
+                  fontWeight: 600,
+                  fontSize: 12,
+                  height: 28,
+                  px: 1,
+                  borderRadius: 2,
+                  color: deepResearch ? 'primary.main' : 'text.secondary',
+                  bgcolor: deepResearch
+                    ? alpha(theme.palette.primary.main, 0.12)
+                    : alpha(theme.palette.text.primary, 0.03),
+                  border: `1px solid ${
+                    deepResearch
+                      ? alpha(theme.palette.primary.main, 0.4)
+                      : alpha(theme.palette.divider, 0.6)
+                  }`,
+                  transition: 'all 0.18s ease-in-out',
+                  '&:hover': {
+                    bgcolor: deepResearch
+                      ? alpha(theme.palette.primary.main, 0.2)
+                      : alpha(theme.palette.text.primary, 0.08),
+                  },
+                }}
+              >
+                Deep research
+              </Button>
             </Tooltip>
-          ) : (
-            <IconButton color="primary" onClick={() => void handleSend()} disabled={!input.trim()}>
-              <SendRounded />
-            </IconButton>
-          )}
+
+            <Tooltip title="Live web search lookup">
+              <Button
+                size="small"
+                onClick={() => setWebSearch((v) => !v)}
+                disabled={isSending}
+                startIcon={<PublicRounded sx={{ fontSize: 16 }} />}
+                sx={{
+                  textTransform: 'none',
+                  fontWeight: 600,
+                  fontSize: 12,
+                  height: 28,
+                  px: 1,
+                  borderRadius: 2,
+                  color: webSearch ? 'info.main' : 'text.secondary',
+                  bgcolor: webSearch
+                    ? alpha(theme.palette.info.main, 0.12)
+                    : alpha(theme.palette.text.primary, 0.03),
+                  border: `1px solid ${
+                    webSearch
+                      ? alpha(theme.palette.info.main, 0.4)
+                      : alpha(theme.palette.divider, 0.6)
+                  }`,
+                  transition: 'all 0.18s ease-in-out',
+                  '&:hover': {
+                    bgcolor: webSearch
+                      ? alpha(theme.palette.info.main, 0.2)
+                      : alpha(theme.palette.text.primary, 0.08),
+                  },
+                }}
+              >
+                Web search
+              </Button>
+            </Tooltip>
+
+            <Tooltip title={selectedConnIds.length === 0 ? "Select a database connection to enable dashboard" : "Build multi-panel analytics dashboard"}>
+              <span>
+                <Button
+                  size="small"
+                  onClick={() => setDashboardMode((v) => !v)}
+                  disabled={isSending || selectedConnIds.length === 0}
+                  startIcon={<AutoGraphRounded sx={{ fontSize: 16 }} />}
+                  sx={{
+                    textTransform: 'none',
+                    fontWeight: 600,
+                    fontSize: 12,
+                    height: 28,
+                    px: 1,
+                    borderRadius: 2,
+                    color: dashboardMode ? 'secondary.main' : 'text.secondary',
+                    bgcolor: dashboardMode
+                      ? alpha(theme.palette.secondary.main, 0.12)
+                      : alpha(theme.palette.text.primary, 0.03),
+                    border: `1px solid ${
+                      dashboardMode
+                        ? alpha(theme.palette.secondary.main, 0.4)
+                        : alpha(theme.palette.divider, 0.6)
+                    }`,
+                    transition: 'all 0.18s ease-in-out',
+                    '&:hover': {
+                      bgcolor: dashboardMode
+                        ? alpha(theme.palette.secondary.main, 0.2)
+                        : alpha(theme.palette.text.primary, 0.08),
+                    },
+                  }}
+                >
+                  Dashboard
+                </Button>
+              </span>
+            </Tooltip>
+
+            <Box sx={{ flex: 1 }} />
+
+            {/* Direct Model Cycle Button — 1-click toggle without dropdown */}
+            <Tooltip title="Click to switch AI Model (Auto → Haiku → Sonnet → Opus)">
+              <Button
+                size="small"
+                disableRipple
+                onClick={() => {
+                  const modes: ModelMode[] = ['auto', 'haiku', 'sonnet', 'opus'];
+                  const nextIdx = (modes.indexOf(modelMode) + 1) % modes.length;
+                  const nextMode = modes[nextIdx];
+                  setModelModeLocal(nextMode);
+                  if (activeId) setModelMode(activeId, nextMode);
+                }}
+                disabled={isSending}
+                sx={{
+                  textTransform: 'none',
+                  fontWeight: 600,
+                  fontSize: 12,
+                  color: 'text.secondary',
+                  bgcolor: alpha(theme.palette.text.primary, 0.03),
+                  border: `1px solid ${alpha(theme.palette.divider, 0.7)}`,
+                  px: 1.25,
+                  height: 28,
+                  borderRadius: 2,
+                  transition: 'all 0.18s ease-in-out',
+                  '&:hover': {
+                    bgcolor: alpha(theme.palette.text.primary, 0.08),
+                    color: 'text.primary',
+                    borderColor: alpha(theme.palette.primary.main, 0.4),
+                  },
+                }}
+              >
+                {modelLabel}
+              </Button>
+            </Tooltip>
+
+            {/* Send / Stop button */}
+            {isSending ? (
+              <Tooltip title="Stop agent execution">
+                <IconButton
+                  size="small"
+                  color="error"
+                  onClick={handleStop}
+                  sx={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: 2.5,
+                    bgcolor: alpha(theme.palette.error.main, 0.12),
+                    border: `1px solid ${alpha(theme.palette.error.main, 0.3)}`,
+                    '&:hover': { bgcolor: alpha(theme.palette.error.main, 0.22) },
+                  }}
+                >
+                  <StopRounded sx={{ fontSize: 18 }} />
+                </IconButton>
+              </Tooltip>
+            ) : (
+              <Tooltip title={input.trim() ? "Send prompt (Enter)" : "Type a prompt to send"}>
+                <span>
+                  <IconButton
+                    size="small"
+                    onClick={() => void handleSend()}
+                    disabled={!input.trim()}
+                    sx={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 2.5,
+                      bgcolor: input.trim()
+                        ? theme.palette.primary.main
+                        : isDark
+                        ? alpha('#fff', 0.06)
+                        : alpha('#000', 0.06),
+                      color: input.trim() ? '#ffffff' : theme.palette.text.disabled,
+                      boxShadow: input.trim()
+                        ? `0 3px 12px ${alpha(theme.palette.primary.main, 0.4)}`
+                        : 'none',
+                      transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                      '&:hover': {
+                        bgcolor: input.trim() ? theme.palette.primary.dark : undefined,
+                        transform: input.trim() ? 'scale(1.08)' : undefined,
+                        boxShadow: input.trim()
+                          ? `0 4px 16px ${alpha(theme.palette.primary.main, 0.5)}`
+                          : 'none',
+                      },
+                      '&.Mui-disabled': {
+                        bgcolor: isDark ? alpha('#fff', 0.05) : alpha('#000', 0.05),
+                        color: theme.palette.text.disabled,
+                      },
+                    }}
+                  >
+                    <SendRounded sx={{ fontSize: 18, transform: 'rotate(-30deg)', ml: 0.25 }} />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
+          </Box>
         </Box>
       </Box>
     </Box>

@@ -129,6 +129,9 @@ class Settings(BaseSettings):
     # doesn't refresh compose env_file, so a NEW var like this one is read straight from .env).
     llm_use_claude: bool = Field(default=False, description="True → route EVERY call to Claude (anthropic), ignoring LLM_PROVIDER_PRIORITY")
     anthropic_model: str = Field(default="claude-opus-4-8", description="Claude model id used for every call when anthropic is the active provider")
+    # Fast/cheap tier for the Opus/Haiku/Auto selector. In 'auto' mode a simple
+    # question routes the WHOLE agent loop to this model; complex ones use anthropic_model.
+    anthropic_model_fast: str = Field(default="claude-haiku-4-5", description="Fast Claude model (Haiku) used for simple questions under the Auto/Haiku selector")
     anthropic_base_url: str = Field(default="https://api.anthropic.com/v1/", description="Anthropic's OpenAI-compatible base URL")
     anthropic_timeout_seconds: int = Field(default=300, description="HTTP timeout for Claude calls (Opus can be slow on large outputs)")
 

@@ -230,6 +230,7 @@ class LLMGateway:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         task_type: Optional[TaskType] = None,
+        model_override: Optional[str] = None,
     ) -> str:
         """
         Generate a response using the next available LLM key/provider.
@@ -278,7 +279,7 @@ class LLMGateway:
                     provider.generate(
                         api_key=key_state.key,
                         prompt=prompt,
-                        model=pref.model,
+                        model=(model_override or pref.model),
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
@@ -341,7 +342,7 @@ class LLMGateway:
                     provider.generate(
                         api_key=api_key,
                         prompt=prompt,
-                        model=model,
+                        model=(model_override or model),
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
@@ -409,6 +410,7 @@ class LLMGateway:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         task_type: Optional[TaskType] = None,
+        model_override: Optional[str] = None,
     ) -> "LLMResponse":
         """
         Like generate(), but returns the full LLMResponse with provider/model metadata.
@@ -445,7 +447,7 @@ class LLMGateway:
 
                 response = await asyncio.wait_for(
                     provider.generate(
-                        api_key=key_state.key, prompt=prompt, model=pref.model,
+                        api_key=key_state.key, prompt=prompt, model=(model_override or pref.model),
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
                         **self._reasoning_kwargs(pref.provider, task_type),
@@ -482,7 +484,7 @@ class LLMGateway:
 
                 response = await asyncio.wait_for(
                     provider.generate(
-                        api_key=api_key, prompt=prompt, model=model,
+                        api_key=api_key, prompt=prompt, model=(model_override or model),
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
                         **self._reasoning_kwargs(provider_type, task_type),
@@ -523,6 +525,7 @@ class LLMGateway:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         task_type: Optional[TaskType] = None,
+        model_override: Optional[str] = None,
     ) -> AsyncIterator[str]:
         """
         Stream a response using the next available LLM key/provider.
@@ -572,7 +575,7 @@ class LLMGateway:
                 async for chunk in provider.generate_stream(
                     api_key=key_state.key,
                     prompt=prompt,
-                    model=pref.model,
+                    model=(model_override or pref.model),
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,
@@ -638,7 +641,7 @@ class LLMGateway:
                 async for chunk in provider.generate_stream(
                     api_key=api_key,
                     prompt=prompt,
-                    model=model,
+                    model=(model_override or model),
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,

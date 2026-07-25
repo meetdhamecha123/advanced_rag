@@ -144,10 +144,16 @@ function hydrateMessages(
   });
 }
 
+// Claude tier the user picked for a chat session. 'auto' lets the backend pick
+// Haiku (fast) for simple questions and Opus (deep) for complex ones per question.
+export type ModelMode = 'opus' | 'haiku' | 'auto';
+
 interface AgentStore {
   sessions: ChatSession[];
   activeId: string | null;
   loaded: boolean;           // true once the initial fetch from backend is done
+  // Per-session model tier selection (in-memory UI preference; defaults to 'auto').
+  modelModeById: Record<string, ModelMode>;
 
   // Sync actions (update in-memory state immediately)
   newSession: (title?: string) => string;      // create + activate, returns id
@@ -155,6 +161,7 @@ interface AgentStore {
   saveMessages: (id: string, messages: AgentMessage[]) => void;
   renameSession: (id: string, title: string) => void;
   deleteSession: (id: string) => void;
+  setModelMode: (id: string, mode: ModelMode) => void;
   clearAll: () => void;
 
   // Async actions (backend sync)
@@ -170,6 +177,7 @@ export const useAgentStore = create<AgentStore>()(
     sessions: [],
     activeId: null,
     loaded: false,
+    modelModeById: {},
 
     // ── Fetch sessions from backend ────────────────────────────────────
     fetchSessions: async () => {
@@ -243,6 +251,10 @@ export const useAgentStore = create<AgentStore>()(
     },
 
     setActive: (id) => set({ activeId: id }),
+
+    // ── Per-session model tier (Opus / Haiku / Auto) ───────────────────
+    setModelMode: (id, mode) =>
+      set((s) => ({ modelModeById: { ...s.modelModeById, [id]: mode } })),
 
     // ── Save messages (called at end of each turn) ─────────────────────
     saveMessages: (id, messages) => {
