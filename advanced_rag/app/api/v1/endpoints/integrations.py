@@ -400,5 +400,54 @@ async def slack_send_pdf(
         logger.error(f"Slack send-pdf failed: {e}")
         raise HTTPException(status_code=502, detail=f"Slack upload failed: {e}")
 
-    logger.info(f"📤 Slack: uploaded {file.filename} ({len(data)} bytes) to {channel}")
-    return {"ok": True, "channel": channel, "filename": file.filename, "bytes": len(data), "result": result}
+async def _google_token(db: AsyncSession) -> str:
+    """Resolve a valid Google access token for Gmail, or 401 if not connected."""
+    token = await _get_token_store().get_valid_access_token_any_user("google", db)
+    if not token:
+        raise HTTPException(
+            status_code=401,
+            detail="Google/Gmail is not connected. Connect Google under Integrations first.",
+        )
+    return token
+
+
+@router.post("/gmail/send-pdf")
+async def gmail_send_pdf(
+    file: UploadFile = File(..., description="The PDF to email"),
+    to: str = Form(..., description="Recipient email address"),
+    subject: str = Form("Dashboard Report", description="Email subject"),
+    body: str = Form("", description="Email body text"),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Send a (client-generated) PDF via Gmail attachment."""
+    import base64
+    from app.integrations.providers.gmail.client import GmailClient
+    token = await _google_token(db)
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty file.")
+    if not (file.filename or "").lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf uploads are supported.")
+
+    client = GmailClient(token)
+    try:
+        pdf_b64 = base64.b64encode(data).decode("ascii")
+        attachments = [{
+            "filename": file.filename,
+            "mime_type": "application/pdf",
+            "content_base64": pdf_b64,
+        }]
+        result = await client.send_email(
+            to=to,
+            subject=subject,
+            body=body or f"Please find attached the PDF report: {file.filename}",
+            attachments=attachments,
+        )
+    except Exception as e:
+        logger.error(f"Gmail send-pdf failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Gmail send failed: {e}")
+
+    logger.info(f"📧 Gmail: sent {file.filename} ({len(data)} bytes) to {to}")
+    return {"ok": True, "to": to, "filename": file.filename, "bytes": len(data), "result": result}
+

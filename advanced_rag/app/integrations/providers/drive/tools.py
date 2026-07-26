@@ -39,7 +39,7 @@ class DriveWriteTool(MCPProvider):
             {"action": "share_file", "description": "Share a file", "safety": "write", "params": {"file_id": "str", "email": "str", "role": "str"}},
             {"action": "delete_file", "description": "Delete file permanently", "safety": "irreversible", "params": {"file_id": "str"}},
             {"action": "copy_file", "description": "Copy a file", "safety": "write_safe", "params": {"file_id": "str", "new_name": "str"}},
-            {"action": "upload_pdf", "description": "Render Markdown 'content' as a polished PDF (headings, bullets, real tables + charts) and UPLOAD it to Google Drive. Use for 'save/upload the result/report to Drive [in the <folder> folder]'.", "safety": "write", "params": {"content": "str", "filename": "str", "title": "str (optional)", "folder": "str (optional folder name)"}},
+            {"action": "upload_pdf", "description": "Render Markdown 'content' as a THEMED executive PDF (navy cover, numbered sections, a COLORED CHART auto-drawn from every markdown table, styled tables) and UPLOAD it to Google Drive. For a data/analysis report ALWAYS build 'content' as a rich report, NOT prose-only: (1) a short '## Executive Summary' of the findings; (2) the ACTUAL data as GitHub-flavored markdown tables (| Col | Col |\\n|---|---|\\n| val | val |) — EACH table becomes a colored chart + styled table; (3) 1-2 lines of analysis under each. Content with no markdown tables produces a plain PDF with NO charts.", "safety": "write", "params": {"content": "str (rich markdown: summary + data tables + analysis)", "filename": "str", "title": "str (optional)", "folder": "str (optional folder name)"}},
             {"action": "upload_file", "description": "Upload text 'content' as a new file to Google Drive. Use for saving raw text/CSV/notes to Drive.", "safety": "write", "params": {"content": "str", "filename": "str", "folder": "str (optional folder name)"}},
         ]
     async def execute(self, action, params, access_token):
@@ -58,7 +58,7 @@ class DriveWriteTool(MCPProvider):
     async def _upload_pdf(self, params, access_token):
         """Render Markdown 'content' → PDF bytes and upload it to Drive as a real .pdf."""
         import asyncio
-        from app.integrations.providers.slack.pdf_report import md_to_pdf
+        from app.utils.pdf_generator import md_to_pdf
         content = params.get("content") or params.get("text") or ""
         title = params.get("title") or "Report"
         filename = params.get("filename") or "report.pdf"

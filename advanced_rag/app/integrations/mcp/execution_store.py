@@ -45,31 +45,7 @@ class ExecutionStore:
         result = await db.execute(stmt)
         return [{"execution_id": e.execution_id, "prompt": e.prompt, "status": e.status, "created_at": e.created_at.isoformat() if e.created_at else "", "completed_at": e.completed_at.isoformat() if e.completed_at else ""} for e in result.scalars().all()]
 
-    async def get_failures(self, limit=50, db=None):
-        """Recent FAILED executions with their tool/action/params + real error, for a
-        failure-pattern view ('which tool, which action, which error keeps failing')."""
-        from app.db.models import MCPExecution
-        stmt = select(MCPExecution).where(MCPExecution.status == "failed").order_by(
-            MCPExecution.created_at.desc()).limit(limit)
-        result = await db.execute(stmt)
-        out = []
-        for e in result.scalars().all():
-            try:
-                plan = json.loads(e.workflow_plan) if e.workflow_plan else []
-            except Exception:
-                plan = []
-            try:
-                err = (json.loads(e.result) or {}).get("error") if e.result else None
-            except Exception:
-                err = e.result
-            first = plan[0] if plan else {}
-            out.append({
-                "execution_id": e.execution_id,
-                "provider": first.get("provider"), "action": first.get("action"),
-                "params": first.get("params"), "error": err, "prompt": e.prompt,
-                "created_at": e.created_at.isoformat() if e.created_at else "",
-            })
-        return out
+
 
     async def log_action(self, execution_id, user_id, provider, action, confirmed, result_status, db):
         from app.db.models import MCPAuditLog

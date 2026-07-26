@@ -25,6 +25,10 @@ router = APIRouter(prefix="/agent/sessions", tags=["Agent Sessions"])
 # ── Pydantic Schemas ──────────────────────────────────────────────────────────
 
 class AgentSessionCreate(BaseModel):
+    # Optional client-generated id: the frontend creates the session id up front and
+    # the backend ADOPTS it, so there's no temp-id→backend-id swap (which used to
+    # orphan messages + per-session state when a send raced the create).
+    id: Optional[str] = Field(default=None, max_length=36)
     title: str = Field(default="New chat", max_length=512)
     user_id: str = Field(default="", max_length=100)
 
@@ -91,9 +95,32 @@ async def create_session(
     request: AgentSessionCreate,
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a new agent chat session."""
+    """Create a new agent chat session (idempotent when a client id is supplied)."""
+    # Adopt the client-provided id when present; otherwise mint one.
+    session_id = request.id or str(uuid.uuid4())
+
+    # Idempotent: if this id already exists (e.g. save_messages upserted it first,
+    # or a duplicate create fired), return the existing row instead of erroring.
+    existing = (
+        await db.execute(select(AgentSession).where(AgentSession.id == session_id))
+    ).scalar_one_or_none()
+    if existing:
+        count = (
+            await db.execute(
+                select(func.count()).select_from(AgentMessage).where(AgentMessage.session_id == session_id)
+            )
+        ).scalar() or 0
+        return AgentSessionResponse(
+            id=existing.id,
+            title=existing.title,
+            user_id=existing.user_id or "",
+            created_at=existing.created_at,
+            updated_at=existing.updated_at,
+            message_count=count,
+        )
+
     session = AgentSession(
-        id=str(uuid.uuid4()),
+        id=session_id,
         title=request.title,
         user_id=request.user_id,
     )
@@ -286,7 +313,17 @@ async def save_messages(
     )
     session = result.scalar_one_or_none()
     if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
+        # Upsert: the session row may not exist yet (client created it optimistically
+        # and its create() call is still in flight or was lost). Create it here so a
+        # completed turn's messages are NEVER dropped on a 404 race. Title comes from
+        # the first user message so the history entry is meaningful.
+        first_user = next((m for m in request.messages if m.role == "user"), None)
+        session = AgentSession(
+            id=session_id,
+            title=(first_user.content[:60] if first_user and first_user.content else "New chat"),
+        )
+        db.add(session)
+        await db.flush()
 
     # Delete existing messages
     await db.execute(

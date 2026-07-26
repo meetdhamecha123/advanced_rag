@@ -142,11 +142,8 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
   digest than your on-screen answer. Write normal Markdown (## headings, **bold**, and | tables |);
   Slack formatting is applied automatically, so tables and emphasis are preserved — never
   hand-flatten a table into a few bullets.
-- SEND AS A PDF: when the user asks to send/share the result as a PDF (or "document"/"report"
-  file), render it with the FULL Markdown answer in "content" and a "filename" ending in .pdf —
-  NOT send_message. It renders a clean PDF (headings, bold, bulleted lists, real tables + charts).
-  Pick the tool by TARGET: Slack → slack.upload_pdf (with "channel"); Google Drive ("save/upload
-  to Drive") → drive.upload_pdf (optional "folder"). Both take the same "content"/"filename"/"title".
+- SEND AS A PDF (Email / Slack / Drive): when the user asks to send/share a PDF report (or document/report file), render it with the FULL Markdown text (headings, bold, bulleted lists, real tables + data) in "content" or "body" (and set attach_pdf=True for gmail.send_email). Do NOT pass a 2-line cover letter as the PDF content — pass the FULL report text from the conversation history so the PDF attachment contains the complete data and tables!
+  Pick the tool by TARGET: Gmail → gmail.send_email (with attach_pdf=True and full report in "content"); Slack → slack.upload_pdf (with "channel"); Google Drive → drive.upload_pdf (optional "folder"). All take the full report "content"/"filename"/"title".
 - For a tool call, ALWAYS set "action":"tool" with the call in the "tool" object.
 - When you finish after gathering, write a COMPLETE answer with specifics and CITE source URLs.
 
@@ -225,6 +222,41 @@ def _cleanup_pending_runs() -> None:
     for k in [k for k, v in _pending_agent_runs.items()
               if now - v.created_at > _PENDING_TTL_SECONDS]:
         _pending_agent_runs.pop(k, None)
+
+
+# ── Web-result cache (cross-run) ─────────────────────────────────────────────
+# web.web_search / web.fetch_url are pure READS whose results are stable for a
+# short window. The anti-spiral seen_sigs only dedups WITHIN one run, and
+# LoopState is created fresh per run — so a failed query that RETRIES (a NEW run)
+# re-hits Tavily/Exa/Firecrawl from scratch every time. This cache keys a web
+# read's result by (action+params) for a short TTL so retries REUSE it instead of
+# re-searching. Only SUCCESSFUL web reads are cached — never actions/writes, and
+# never failures (so a genuinely failed search can be retried fresh).
+_WEB_CACHE: dict[str, tuple[float, tuple]] = {}
+_WEB_CACHE_TTL = 900.0    # 15 min — fresh enough for "current" info, kills re-fetch waste
+_WEB_CACHE_MAX = 256
+
+
+def _is_cacheable_web(provider: str, act: str) -> bool:
+    return provider == "web" and act in ("web_search", "fetch_url")
+
+
+def _web_cache_get(sig: str):
+    hit = _WEB_CACHE.get(sig)
+    if not hit:
+        return None
+    ts, val = hit
+    if (time.time() - ts) > _WEB_CACHE_TTL:
+        _WEB_CACHE.pop(sig, None)
+        return None
+    return val
+
+
+def _web_cache_put(sig: str, val: tuple) -> None:
+    if len(_WEB_CACHE) >= _WEB_CACHE_MAX:  # bound growth: drop the oldest half
+        for k in sorted(_WEB_CACHE, key=lambda k: _WEB_CACHE[k][0])[: _WEB_CACHE_MAX // 2]:
+            _WEB_CACHE.pop(k, None)
+    _WEB_CACHE[sig] = (time.time(), val)
 
 
 def _put_pending_run(run_id: str, state: LoopState, held: dict) -> None:
@@ -576,7 +608,12 @@ class AgenticLoop:
         # prompt OR the Deep-research toggle — which is honoured here when a delivery request
         # routes to the agent instead of the research service), give the loop more rounds and
         # tell it to use advanced search + cross-check.
-        deep = self._is_deep(prompt) or bool(deep_research)
+        # The Deep-research TOGGLE is authoritative: OFF means OFF. Previously the prompt
+        # was auto-scanned for "deep research"-style words and could silently upgrade a
+        # normal question to the slow multi-round path even with the toggle off. Now the
+        # toggle is the single control — users opt in explicitly. (The agent may still make
+        # ordinary web_search calls when a task needs current info; that is NOT deep mode.)
+        deep = bool(deep_research)
         # Per-question model tier — resolved ONCE so the WHOLE loop for this question
         # runs on a single model (Decision A). Every gateway call below passes this.
         self._model_override = self._resolve_model(prompt, deep, model_mode)
@@ -914,7 +951,8 @@ class AgenticLoop:
                 yield _think("query", "Querying your database", q, "🗄️", "running")
                 obs = {"ok": False, "observation": "ERROR: database query produced no result."}
                 held_confirm = None
-                async for kind, payload in self._do_db(q, cids, state.session_id, parent_id):
+                async for kind, payload in self._do_db(q, cids, state.session_id, parent_id,
+                                                       user_intent=state.prompt):
                     if kind == "event":
                         yield payload
                     elif kind == "confirm":
@@ -1007,7 +1045,19 @@ class AgenticLoop:
                 yield {"type": "action", "data": {
                     "provider": provider, "action": act, "params": params,
                     "status": "running", "label": label}}
-                ok, obs_t, tool_data = await self._do_tool(provider, act, params, state.user_id, db)
+                # Cross-run reuse: a web READ that was fetched recently (this or a prior
+                # run, e.g. after a failed retry) is served from cache instead of hitting
+                # the search API again. Only successful web reads are cached (see above).
+                cache_sig = sig if _is_cacheable_web(provider, act) else None
+                cached = _web_cache_get(cache_sig) if cache_sig else None
+                if cached is not None:
+                    ok, obs_t, tool_data = cached
+                    yield _think("act", "Reused a recent web result (no re-fetch)",
+                                 label or f"{provider}.{act}", "♻️", "done")
+                else:
+                    ok, obs_t, tool_data = await self._do_tool(provider, act, params, state.user_id, db)
+                    if ok and cache_sig:
+                        _web_cache_put(cache_sig, (ok, obs_t, tool_data))
                 if ok:
                     state.gathered += 1
                     state.done_tools.add(f"{provider}.{act}".lower())   # Phase 4 — for plan verification
@@ -1134,7 +1184,8 @@ class AgenticLoop:
         return ("\n".join(lines), [c.id for c in conns])
 
     async def _do_db(self, question: str, connection_ids: list[str],
-                     session_id: str, parent_id: str) -> AsyncIterator[tuple[str, dict]]:
+                     session_id: str, parent_id: str,
+                     user_intent: Optional[str] = None) -> AsyncIterator[tuple[str, dict]]:
         """Run an NL2SQL query via DBAgent, nesting its live sub-steps under `parent_id`
         (Decision 3). Yields ('event', sse) for each nested step, then ONE terminal:
           • ('confirm', payload)  — a write needs approval; the engine pauses on it.
@@ -1148,7 +1199,8 @@ class AgenticLoop:
         trust_report = None
         pending_confirm = None
         try:
-            async for evt in agent.run_stream(question, connection_ids, session_id=session_id):
+            async for evt in agent.run_stream(question, connection_ids, session_id=session_id,
+                                               user_intent=user_intent):
                 et = evt.get("type")
                 # Nest every DB-agent event under the parent for the live timeline.
                 yield ("event", {"type": "db_substep",
@@ -1359,12 +1411,7 @@ class AgenticLoop:
         """Classify a tool action WITHOUT executing (no OAuth, no side effects) to decide
         whether it must pause for confirmation. Returns (needs_confirm, safety, description).
         Reads (incl. web_search) classify as read-only → never pause; only destructive/
-        irreversible writes do. Honors the mcp_auto_confirm global override."""
-        from app.config.settings import get_settings
-        from app.config.runtime_config import effective
-        # Runtime-tunable (Settings toggle) — not just the .env default.
-        if effective(get_settings())["mcp_auto_confirm"]:
-            return False, "", ""
+        irreversible writes do."""
         try:
             pv = MCPOrchestrator().preview_workflow(
                 [{"provider": provider, "action": action, "params": params}])
@@ -1512,13 +1559,10 @@ class AgenticLoop:
             yield piece
             await asyncio.sleep(0.02)  # ~150 words/sec — fast, natural typing
 
-    # Phrases that signal the user wants a deeper, more careful, fresher answer.
+    # Explicit phrases that signal the user wants deep research (when UI toggle is off).
     _DEEP_HINTS = (
-        "deep think", "deepthink", "deep research", "deeply", "in depth", "in-depth",
-        "thorough", "detailed", "research", "comprehensive", "be accurate", "accurate",
-        "double check", "double-check", "cross check", "cross-check", "verify",
-        "make sure", "don't compromise", "do not compromise", "most recent",
-        "latest", "up to date", "up-to-date", "extensive",
+        "deep think", "deepthink", "deep research", "deep-research",
+        "run deep research", "do deep research",
     )
 
     @classmethod

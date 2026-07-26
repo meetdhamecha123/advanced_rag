@@ -447,19 +447,6 @@ async def get_execution_history(
     )
 
 
-@router.get("/failures")
-async def get_mcp_failures(
-    limit: int = Query(default=50, ge=1, le=200),
-    db: AsyncSession = Depends(get_db_session),
-):
-    """Failure-pattern view: recent failed MCP actions (tool, action, params, error) plus a
-    per-action count — so the top real failures are visible instead of guessed at."""
-    from collections import Counter
-    from app.integrations.mcp.execution_store import ExecutionStore
-
-    rows = await ExecutionStore().get_failures(limit=limit, db=db)
-    summary = Counter(f"{r['provider']}.{r['action']}" for r in rows if r.get("provider"))
-    return {"failures": rows, "summary": dict(summary.most_common())}
 
 
 @router.get("/status/{execution_id}")

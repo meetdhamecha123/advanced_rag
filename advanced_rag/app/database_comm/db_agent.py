@@ -145,6 +145,10 @@ class DBAgentState:
     """Mutable state flowing through the DB agent pipeline."""
     question: str
     connection_ids: list[str]
+    # The ORIGINAL user prompt (agent side). The agent's generated sub-question rarely
+    # contains "chart"/"dashboard", so chart-intent detection ORs this in — otherwise a
+    # top-level "give me charts too" gets suppressed to a plain table.
+    user_intent: Optional[str] = None
     schemas: list[dict] = field(default_factory=list)
     relevant_tables: list[str] = field(default_factory=list)
     generated_sql: str = ""
@@ -1098,7 +1102,9 @@ async def format_results(state: DBAgentState) -> DBAgentState:
     try:
         from app.database_comm.charts import chart_for_results
         state.results["chart"] = chart_for_results(
-            question=state.question,
+            # OR the ORIGINAL prompt in so a top-level "give me charts" is honoured even
+            # though the agent's generated sub-question rarely mentions charts.
+            question=f"{state.user_intent or ''} {state.question}".strip(),
             sql=state.generated_sql,
             operation="DQL",
             columns=columns,
@@ -1705,7 +1711,8 @@ class DBAgent:
         return state
 
     async def run_stream(
-        self, question: str, connection_ids: list[str], session_id: Optional[str] = None
+        self, question: str, connection_ids: list[str], session_id: Optional[str] = None,
+        user_intent: Optional[str] = None,
     ) -> AsyncIterator[dict]:
         """
         Streaming version: yields SSE events as the agent works.
@@ -1722,7 +1729,8 @@ class DBAgent:
           {"type": "error", "data": "..."}              — error message
           {"type": "clarification_needed", "data": "..."} — agent asks user
         """
-        state = DBAgentState(question=question, connection_ids=connection_ids, session_id=session_id)
+        state = DBAgentState(question=question, connection_ids=connection_ids, session_id=session_id,
+                             user_intent=user_intent)
         start_time = time.perf_counter()
 
         # Conversational short-circuit: greetings / thanks / help need no SQL.

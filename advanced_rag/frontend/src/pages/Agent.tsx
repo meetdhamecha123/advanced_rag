@@ -944,35 +944,7 @@ const RIGHT_MIN_W = 340;
 const RIGHT_MAX_W = 760;
 const RIGHT_DEFAULT_W = 468;
 
-// Natural-language triggers for the whole-database dashboard (only when a DB is selected).
-// Direct: "dashboard", "all the charts", "analyze the whole database".
-const DASHBOARD_INTENT =
-  /\bdashboards?\b|\ball (of )?(the )?charts?\b|analyz\w*\s+(the\s+)?(whole|entire|full|complete)\s+(data\s?base|db)|full\s+(db\s+)?analysis/i;
-// Combined: a request to DELIVER a data artifact (a document / PDF / report to Slack). We
-// route these to the dashboard flow — that's where the reliable chart→PDF→Slack pipeline
-// lives (the normal agent tries Google Docs, which 403s). e.g. "create a document with the
-// product totals and send it to #social", "analyze customer data → Slack as a PDF".
-const DELIVER_INTENT = /\b(slack|pdf|documents?|docs?|reports?|files?|export|send|share|post|attach)\b/i;
-const DATA_INTENT = /\b(analy[sz]\w*|reports?|insights?|charts?|graphs?|visuali\w*|dashboards?|metrics?|data|totals?|summary|sales|orders?|products?|customers?|revenue|database|records?)\b/i;
 
-function wantsDashboard(text: string): boolean {
-  return DASHBOARD_INTENT.test(text) || (DELIVER_INTENT.test(text) && DATA_INTENT.test(text));
-}
-
-// "Send the ABOVE / this data / that report to Slack" → a REUSE request. It must NOT rebuild
-// the dashboard (re-plan + re-query) — it should take what is already on screen and send it.
-// Mirrors the backend wants_reuse; "this/that" only count with a result-noun to avoid firing
-// on "sales this month".
-const REUSE_RE =
-  /\b(above|previous|prior)\b|\b(send|share|post|export|e-?mail|deliver|forward|give)\b[^.?!]{0,24}\b(it|that|the\s+(result|report|answer|data|dashboard|analysis|charts?|table|file)|this\s+(report|data|dashboard|result|analysis|chart|file))\b/i;
-// A gather/produce verb means the content is being MADE this turn ("analyze sales and send
-// it") → build+send, NOT reuse. Mirrors the backend so routing agrees.
-const GATHER_RE =
-  /\b(give me|get|find|fetch|search|look up|latest|news|generate|create|make|build|compile|gather|pull|prepare|draft|research|analy[sz]e|summar\w*|list|show|write|produce|calculate|compute|download|retrieve)\b/i;
-function isReuseRequest(text: string): boolean {
-  const t = text || '';
-  return REUSE_RE.test(t) && !GATHER_RE.test(t);
-}
 
 export default function Agent() {
   const theme = useTheme();
@@ -1221,49 +1193,7 @@ export default function Agent() {
         return;
       }
 
-      // Whole-database dashboard: if the user asks for charts / a dashboard / to analyze the
-      // database (optionally "send to Slack as a PDF") AND a database is selected, render the
-      // multi-panel FullDashboard (self-streams verified panels + has the chart→PDF→Slack
-      // send flow) instead of the normal single-answer agent run.
-      if (selectedConnIds.length > 0 && wantsDashboard(text)) {
-        // REUSE ("send the ABOVE / this data to Slack"): do NOT rebuild. If a dashboard is
-        // already on screen, just trigger ITS Slack send on the panels it already rendered
-        // (flip autoSlack on the existing message → its send flow fires, no re-plan/re-query).
-        if (isReuseRequest(text)) {
-          let hasDash = false;
-          for (let i = messagesRef.current.length - 1; i >= 0; i--) {
-            if (messagesRef.current[i].role === 'assistant' && messagesRef.current[i].dashboard) { hasDash = true; break; }
-          }
-          if (hasDash) {
-            if (!override) setInput('');
-            setMessages((prev) => {
-              let idx = -1;
-              for (let i = prev.length - 1; i >= 0; i--) {
-                if (prev[i].role === 'assistant' && prev[i].dashboard) { idx = i; break; }
-              }
-              if (idx < 0) return prev;
-              const next = [...prev];
-              next[idx] = { ...next[idx], dashboard: { ...next[idx].dashboard!, goal: text, autoSlack: true } };
-              return [...next, { role: 'user', content: text }];
-            });
-            enqueueSnackbar('Sending the dashboard above to Slack — no rebuild', { variant: 'info', autoHideDuration: 3000 });
-            return;
-          }
-          // Reuse, but nothing to reuse as a dashboard → fall through to the normal agent run,
-          // which reuses the prior ANSWER via the backend (wants_reuse) instead of rebuilding.
-        } else {
-          if (!override) setInput('');
-          const sid = useAgentStore.getState().activeId || newSession();
-          sessionIdRef.current = sid;
-          const autoSlack = /\b(slack|send|share|post)\b/i.test(text);
-          setMessages((prev) => [
-            ...prev,
-            { role: 'user', content: text },
-            { role: 'assistant', content: '', dashboard: { connectionId: selectedConnIds[0], goal: text, autoSlack } },
-          ]);
-          return;
-        }
-      }
+
 
       if (!override) setInput('');
       const sessionId = useAgentStore.getState().activeId || newSession();

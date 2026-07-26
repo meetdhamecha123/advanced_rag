@@ -27,8 +27,6 @@ export interface RuntimeConfig {
     sample_values: boolean;
     sample_values_count: number;
   };
-  // Auto-confirm sensitive MCP actions (skip the confirmation modal).
-  mcp_auto_confirm: boolean;
   deep_research: {
     max_subquestions: number;
     max_rounds: number;
@@ -47,7 +45,6 @@ export interface RuntimeConfigUpdate {
   agent_verify_completion?: boolean;
   db_schema_sample_values?: boolean;
   db_schema_sample_values_count?: number;
-  mcp_auto_confirm?: boolean;
   deep_research_max_subquestions?: number;
   deep_research_max_rounds?: number;
   deep_research_fetch_top?: number;

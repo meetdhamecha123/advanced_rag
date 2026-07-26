@@ -52,10 +52,11 @@ export interface AgentSessionDetail {
 // ── API calls ────────────────────────────────────────────────────────────────
 
 export const agentSessionsApi = {
-  create: async (title = 'New chat', userId = '') => {
+  // `id` lets the client own the session id so the backend adopts it (no temp-id swap).
+  create: async (title = 'New chat', userId = '', id?: string) => {
     const { data } = await client.post<AgentSessionSummary>(
       '/agent/sessions',
-      { title, user_id: userId },
+      { id, title, user_id: userId },
     );
     return data;
   },

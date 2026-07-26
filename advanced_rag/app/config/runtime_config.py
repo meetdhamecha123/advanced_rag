@@ -27,7 +27,6 @@ _ALLOWED: dict[str, tuple] = {
     "agent_verify_completion": ("bool", None, None),
     "db_schema_sample_values": ("bool", None, None),
     "db_schema_sample_values_count": ("int", 1, 10),
-    "mcp_auto_confirm": ("bool", None, None),
     "deep_research_max_subquestions": ("int", 1, 12),
     "deep_research_max_rounds": ("int", 1, 5),
     "deep_research_fetch_top": ("int", 0, 20),
@@ -133,8 +132,6 @@ def effective(settings) -> dict[str, Any]:
             "db_schema_sample_values", settings.db_schema_sample_values),
         "db_schema_sample_values_count": o.get(
             "db_schema_sample_values_count", settings.db_schema_sample_values_count),
-        "mcp_auto_confirm": o.get(
-            "mcp_auto_confirm", settings.mcp_auto_confirm),
         "deep_research_max_subquestions": o.get(
             "deep_research_max_subquestions", settings.deep_research_max_subquestions),
         "deep_research_max_rounds": o.get(

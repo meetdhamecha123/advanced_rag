@@ -13,7 +13,7 @@ import {
   Button, Tooltip, alpha, Switch,
 } from '@mui/material';
 import {
-  MemoryRounded, TravelExploreRounded, InfoOutlined, PsychologyRounded, SecurityRounded,
+  MemoryRounded, TravelExploreRounded, InfoOutlined, PsychologyRounded,
   StorageRounded,
 } from '@mui/icons-material';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -243,67 +243,7 @@ function AgentBudgetEditor({ initialIters, initialAdaptive, initialAdaptiveLlm, 
   );
 }
 
-/* ── Action confirmations: MCP auto-confirm toggle (security-relevant) ───────── */
-export function ActionConfirmCard() {
-  const { theme, isDark, cardSx, sectionHeaderSx } = useSectionStyles();
-  const { enqueueSnackbar } = useSnackbar();
-  const queryClient = useQueryClient();
-  const { data, isLoading } = useRuntimeConfig();
-  const auto = data?.mcp_auto_confirm;
 
-  const setAuto = useMutation({
-    mutationFn: (v: boolean) => configApi.updateRuntime({ mcp_auto_confirm: v }),
-    onSuccess: (fresh) => {
-      queryClient.setQueryData(['config', 'runtime'], fresh);
-      enqueueSnackbar(`Auto-confirm ${fresh.mcp_auto_confirm ? 'enabled' : 'disabled'}`, { variant: 'success' });
-    },
-    onError: (e: Error) => enqueueSnackbar(`Update failed: ${e.message}`, { variant: 'error' }),
-  });
-
-  const accent = auto ? theme.palette.warning.main : theme.palette.success.main;
-
-  return (
-    <Card sx={cardSx}>
-      <CardContent sx={{ p: 3 }}>
-        <Typography variant="h6" sx={sectionHeaderSx}>
-          <SecurityRounded sx={{ fontSize: 18, color: theme.palette.warning.main }} />
-          Action Confirmations
-        </Typography>
-
-        {isLoading || typeof auto !== 'boolean' ? (
-          <Typography variant="caption" color="text.disabled">Loading…</Typography>
-        ) : (
-          <>
-            <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }}>
-              <Box>
-                <Typography variant="body2" sx={{ fontWeight: 600, fontSize: '0.85rem' }}>
-                  Auto-confirm MCP actions
-                </Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.76rem', lineHeight: 1.55, display: 'block', mt: 0.25 }}>
-                  When ON, the agent runs sensitive actions (send email, post to Slack, upload / delete files)
-                  without the confirmation modal. Turn OFF to be asked before every sensitive action.
-                </Typography>
-              </Box>
-              <Switch checked={auto} color="warning" disabled={setAuto.isPending}
-                onChange={(e) => setAuto.mutate(e.target.checked)} />
-            </Box>
-            <Box sx={{
-              mt: 1.75, p: 1.25, borderRadius: '8px', display: 'flex', gap: 1,
-              bgcolor: alpha(accent, isDark ? 0.1 : 0.06), border: `1px solid ${alpha(accent, 0.25)}`,
-            }}>
-              <InfoOutlined sx={{ fontSize: 16, color: accent, mt: '1px', flexShrink: 0 }} />
-              <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.72rem', lineHeight: 1.5 }}>
-                {auto
-                  ? 'Actions run immediately with no prompt — convenient, but the agent can send / post / delete without asking.'
-                  : 'You will be asked to confirm before any sensitive action runs.'}
-              </Typography>
-            </Box>
-          </>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
 
 /* ── Database schema context: include per-column example values in NL2SQL prompt ── */
 export function SchemaContextCard() {

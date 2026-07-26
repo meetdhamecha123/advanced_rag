@@ -227,23 +227,13 @@ export const useAgentStore = create<AgentStore>()(
         ].slice(0, MAX_SESSIONS),
       }));
 
-      // Fire-and-forget backend create
-      agentSessionsApi.create(title).then((created) => {
-        // Replace the temp id with the backend-assigned id
-        set((s) => ({
-          activeId: s.activeId === id ? created.id : s.activeId,
-          sessions: s.sessions.map((sess) =>
-            sess.id === id
-              ? {
-                  ...sess,
-                  id: created.id,
-                  createdAt: new Date(created.created_at).getTime(),
-                  updatedAt: new Date(created.updated_at).getTime(),
-                }
-              : sess
-          ),
-        }));
-      }).catch((err) => {
+      // Fire-and-forget backend create — but the backend ADOPTS our `id`, so there is
+      // NO temp-id→backend-id swap. `id` stays stable everywhere (activeId, the send's
+      // session_id, saveMessages, modelModeById), which is what previously broke: a send
+      // that raced this create captured a temp id that then went stale, orphaning the
+      // conversation + per-session state. save_messages also upserts, so even if this
+      // create is slow or lost, a completed turn is never dropped.
+      agentSessionsApi.create(title, '', id).catch((err) => {
         console.error('Failed to create agent session in backend:', err);
       });
 

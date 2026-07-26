@@ -466,6 +466,30 @@ export default function FullDashboard({ connectionId, connectionName, goal, auto
     }
   }, [replay, autoSlack, status, panels.length, openSlack]);
 
+  // If the user's request asked to email the dashboard, capture the EXACT browser-rendered PDF
+  // (with all KPI cards, live ECharts graphs, and theme colors) and send it via Gmail attachment.
+  const autoEmailFired = useRef(false);
+  useEffect(() => {
+    if (!replay && !autoEmailFired.current && status === 'done' && panels.length > 0) {
+      const emailMatch = goal.match(/([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i);
+      const isEmailGoal = goal.toLowerCase().includes('email') || goal.toLowerCase().includes('mail') || goal.toLowerCase().includes('send');
+      if (emailMatch && isEmailGoal) {
+        autoEmailFired.current = true;
+        const targetEmail = emailMatch[1];
+        enqueueSnackbar(`Building dashboard PDF and sending to ${targetEmail}…`, { variant: 'info', autoHideDuration: 4000 });
+        void (async () => {
+          try {
+            const blob = await capturePdf();
+            await databaseApi.sendPdfToGmail(blob, targetEmail, title, `Please find attached the dashboard PDF report: ${title}`, `${fileBase}.pdf`);
+            enqueueSnackbar(`Dashboard PDF emailed to ${targetEmail} ✓`, { variant: 'success' });
+          } catch (e) {
+            enqueueSnackbar(e instanceof Error ? e.message : 'Email send failed', { variant: 'error' });
+          }
+        })();
+      }
+    }
+  }, [replay, goal, status, panels.length, capturePdf, title, fileBase, enqueueSnackbar]);
+
   // Close the modal IMMEDIATELY and run the (slow) PDF capture + Slack upload in the
   // background, toasting progress → success/failure. The user is never blocked on a spinner.
   const confirmSend = useCallback(() => {

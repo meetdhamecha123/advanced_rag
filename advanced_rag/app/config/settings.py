@@ -178,10 +178,6 @@ class Settings(BaseSettings):
     mcp_confirmation_timeout_seconds: int = 300  # 5 min timeout for confirmations
     mcp_max_workflow_steps: int = 10             # Max steps in a single workflow
     mcp_write_rate_limit_per_min: int = 10       # Max write/destructive actions per user/min
-    # "God mode": when true, write/destructive actions execute WITHOUT the
-    # human-in-the-loop confirmation modal. Single-user convenience — set
-    # MCP_AUTO_CONFIRM=false in .env to restore confirmation prompts.
-    mcp_auto_confirm: bool = True
     # Max think→act rounds the autonomous agent loop will run before composing a
     # final answer. Higher = more persistent (and more LLM calls). In adaptive mode
     # this is the CEILING; the loop scales down for simple asks.

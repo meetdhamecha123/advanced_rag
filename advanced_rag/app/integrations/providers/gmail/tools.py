@@ -35,7 +35,7 @@ class GmailSendTool(MCPProvider):
         return {"send_email": ActionSafety.WRITE_DESTRUCTIVE, "draft_email": ActionSafety.WRITE_SAFE, "reply_email": ActionSafety.WRITE_DESTRUCTIVE, "forward_email": ActionSafety.WRITE_DESTRUCTIVE, "send_email_with_attachment": ActionSafety.WRITE_DESTRUCTIVE}.get(action, ActionSafety.WRITE_DESTRUCTIVE)
     def list_actions(self):
         return [
-            {"action": "send_email", "description": "Send an email", "safety": "write", "params": {"to": "str", "subject": "str", "body": "str"}},
+            {"action": "send_email", "description": "Send an email. Set attach_pdf=True to attach a THEMED executive PDF (navy cover, numbered sections, a COLORED CHART auto-drawn from every markdown table, styled tables). When attaching, put a rich report in 'content' (NOT prose-only): (1) '## Executive Summary'; (2) the ACTUAL data as GitHub-flavored markdown tables (| Col | Col |\\n|---|---|\\n| val | val |) — each becomes a colored chart + styled table; (3) brief analysis under each. No tables → plain PDF, no charts.", "safety": "write", "params": {"to": "str", "subject": "str", "body": "str", "content": "str (rich markdown: summary + data tables + analysis)", "attach_pdf": "bool"}},
             {"action": "draft_email", "description": "Create a draft", "safety": "write_safe", "params": {"to": "str", "subject": "str", "body": "str"}},
             {"action": "reply_email", "description": "Reply to email", "safety": "write", "params": {"message_id": "str", "thread_id": "str", "body": "str"}},
             {"action": "forward_email", "description": "Forward email", "safety": "write", "params": {"message_id": "str", "to": "str"}},
@@ -44,12 +44,33 @@ class GmailSendTool(MCPProvider):
     async def execute(self, action, params, access_token):
         c = GmailClient(access_token)
         try:
-            if action == "send_email": data = await c.send_email(params["to"], params["subject"], params["body"], params.get("cc",""), params.get("bcc",""))
-            elif action == "draft_email": data = await c.draft_email(params["to"], params["subject"], params["body"])
-            elif action == "reply_email": data = await c.reply_email(params["message_id"], params["thread_id"], params["body"])
-            elif action == "forward_email": data = await c.forward_email(params["message_id"], params["to"])
-            elif action == "send_email_with_attachment": data = await self._send_with_drive_attachment(params, access_token)
-            else: return MCPToolResult(success=False, error=f"Unknown: {action}", provider="gmail", action=action)
+            to_addr = (params.get("to") or params.get("recipient") or params.get("email") or "").strip()
+            subject = params.get("subject") or params.get("title") or "Report"
+            body = params.get("body") or params.get("text") or params.get("content") or ""
+
+            if action == "send_email":
+                if not to_addr:
+                    raise ValueError("Recipient email address ('to') is required.")
+                attachments = []
+                if params.get("attach_pdf") or params.get("attach_report") or params.get("pdf_report") or params.get("pdf"):
+                    import base64
+                    from app.utils.pdf_generator import md_to_pdf
+                    pdf_source = (params.get("content") or params.get("report_content") or params.get("full_content") or body).strip()
+                    pdf_bytes = md_to_pdf(pdf_source, title=subject)
+                    pdf_b64 = base64.b64encode(pdf_bytes).decode("ascii")
+                    fname = f"{subject.replace(' ', '_')}.pdf"
+                    attachments.append({"filename": fname, "mime_type": "application/pdf", "content_base64": pdf_b64})
+                data = await c.send_email(to_addr, subject, body, params.get("cc",""), params.get("bcc",""), attachments=attachments)
+            elif action == "draft_email":
+                data = await c.draft_email(to_addr, subject, body)
+            elif action == "reply_email":
+                data = await c.reply_email(params.get("message_id",""), params.get("thread_id",""), body)
+            elif action == "forward_email":
+                data = await c.forward_email(params.get("message_id",""), to_addr)
+            elif action == "send_email_with_attachment":
+                data = await self._send_with_drive_attachment(params, access_token)
+            else:
+                return MCPToolResult(success=False, error=f"Unknown: {action}", provider="gmail", action=action)
             return MCPToolResult(success=True, data=data, provider="gmail", action=action)
         except Exception as e: return MCPToolResult(success=False, error=str(e), provider="gmail", action=action)
 

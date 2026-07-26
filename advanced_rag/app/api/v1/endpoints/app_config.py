@@ -26,7 +26,6 @@ class RuntimeConfigUpdate(BaseModel):
     agent_verify_completion: Optional[bool] = None
     db_schema_sample_values: Optional[bool] = None
     db_schema_sample_values_count: Optional[int] = None
-    mcp_auto_confirm: Optional[bool] = None
     deep_research_max_subquestions: Optional[int] = None
     deep_research_max_rounds: Optional[int] = None
     deep_research_fetch_top: Optional[int] = None
@@ -78,8 +77,6 @@ def _payload() -> dict:
             "sample_values": eff["db_schema_sample_values"],
             "sample_values_count": eff["db_schema_sample_values_count"],
         },
-        # Auto-confirm sensitive MCP actions (skip the confirmation modal). Security-relevant.
-        "mcp_auto_confirm": eff["mcp_auto_confirm"],
         "deep_research": {
             "max_subquestions": eff["deep_research_max_subquestions"],
             "max_rounds": eff["deep_research_max_rounds"],

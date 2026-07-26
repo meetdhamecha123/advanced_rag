@@ -1,3 +1,4 @@
+
 import { Box, Card, CardContent, Typography, Button, Grid, Chip, alpha } from '@mui/material';
 import {
   DeleteSweep,
@@ -18,9 +19,8 @@ import { documentsApi } from '@/api/documents';
 import { useAnalyticsOverview, useQueryStats } from '@/hooks/useAnalytics';
 import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
-import { LlmEngineCard, DeepResearchBudgetCard, ActionConfirmCard, SchemaContextCard } from '@/components/settings/EngineSettings';
+import { LlmEngineCard, DeepResearchBudgetCard, SchemaContextCard } from '@/components/settings/EngineSettings';
 import GlossaryManager from '@/components/settings/GlossaryManager';
-import McpFailuresPanel from '@/components/settings/McpFailuresPanel';
 
 // A health component's status string → chip severity. Many healthy states aren't the
 // literal "ok": a circuit breaker reports "closed" (healthy), the gateway reports
@@ -110,16 +110,10 @@ export default function Settings() {
       <GroupLabel>Data &amp; Tools</GroupLabel>
       <Grid container spacing={2.5}>
         <Grid size={12}>
-          <ActionConfirmCard />
-        </Grid>
-        <Grid size={12}>
           <SchemaContextCard />
         </Grid>
         <Grid size={12}>
           <GlossaryManager />
-        </Grid>
-        <Grid size={12}>
-          <McpFailuresPanel />
         </Grid>
       </Grid>
 

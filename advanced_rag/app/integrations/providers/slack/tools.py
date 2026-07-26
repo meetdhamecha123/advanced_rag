@@ -44,7 +44,7 @@ class SlackWriteTool(MCPProvider):
             {"action": "reply_to_thread", "description": "Reply to thread", "safety": "write", "params": {"channel": "str", "thread_ts": "str", "text": "str"}},
             {"action": "add_reaction", "description": "Add emoji reaction", "safety": "write_safe", "params": {"channel": "str", "timestamp": "str", "emoji": "str"}},
             {"action": "upload_file", "description": "Upload TEXT content as a file to a channel", "safety": "write", "params": {"channels": "str", "content": "str", "filename": "str"}},
-            {"action": "upload_pdf", "description": "Render Markdown 'content' as a polished PDF (headings, bold, bullets, real tables) and upload it to a channel. Use for 'send/share the result as a PDF / document'.", "safety": "write", "params": {"channel": "str", "content": "str", "filename": "str", "title": "str (optional)"}},
+            {"action": "upload_pdf", "description": "Render Markdown 'content' as a THEMED executive PDF (navy cover, numbered sections, a COLORED CHART auto-drawn from every markdown table, styled tables) and upload it to a channel. For a data/analysis report ALWAYS build 'content' as a rich report, NOT prose-only: (1) '## Executive Summary'; (2) the ACTUAL data as GitHub-flavored markdown tables (| Col | Col |\\n|---|---|\\n| val | val |) — each becomes a colored chart + styled table; (3) brief analysis under each. No markdown tables → plain PDF, no charts.", "safety": "write", "params": {"channel": "str", "content": "str (rich markdown: summary + data tables + analysis)", "filename": "str", "title": "str (optional)"}},
             {"action": "send_drive_file", "description": "Send/upload a Google DRIVE file to a Slack channel (by file name or id). Use this for 'send <drive file> to <channel>'.", "safety": "write", "params": {"channel": "str", "drive_file_name": "str", "drive_file_id": "str (optional)"}},
             {"action": "update_message", "description": "Edit message", "safety": "write", "params": {"channel": "str", "ts": "str", "text": "str"}},
             {"action": "delete_message", "description": "Delete message", "safety": "irreversible", "params": {"channel": "str", "ts": "str"}},
@@ -68,16 +68,27 @@ class SlackWriteTool(MCPProvider):
     async def _upload_pdf(self, params, access_token):
         """Render Markdown 'content' → PDF bytes and upload to the channel as a real .pdf."""
         import asyncio
-        from app.integrations.providers.slack.pdf_report import md_to_pdf
+        from app.utils.pdf_generator import md_to_pdf
         content = params.get("content") or params.get("text") or ""
         title = params.get("title") or "Report"
         filename = params.get("filename") or "report.pdf"
         if not filename.lower().endswith(".pdf"):
             filename += ".pdf"
+        c = SlackClient(access_token)
+        raw_channel = (params.get("channel") or params.get("channel_id") or params.get("channels") or "").strip()
+        if not raw_channel:
+            channels_list = await c.list_channels()
+            channel = channels_list[0]["id"] if channels_list else "general"
+        else:
+            try:
+                channel = await c._resolve_channel(raw_channel)
+            except Exception:
+                channels_list = await c.list_channels()
+                channel = channels_list[0]["id"] if channels_list else raw_channel
+
         # md_to_pdf is CPU-bound → run off the event loop.
         pdf_bytes = await asyncio.to_thread(md_to_pdf, content, title)
-        c = SlackClient(access_token)
-        res = await c.upload_file_bytes(params["channel"], pdf_bytes, filename, title)
+        res = await c.upload_file_bytes(channel, pdf_bytes, filename, title)
         return {**res, "bytes": len(pdf_bytes)}
 
     async def _send_drive_file(self, params, slack_token):

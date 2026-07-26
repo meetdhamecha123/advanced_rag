@@ -263,6 +263,23 @@ export const databaseApi = {
     return res.json();
   },
 
+  /** Send a client-generated PDF via Gmail attachment. */
+  sendPdfToGmail: async (
+    pdf: Blob, to: string, subject: string, body = '', filename = 'dashboard.pdf',
+  ): Promise<{ ok: boolean; to: string; filename: string; bytes: number }> => {
+    const form = new FormData();
+    form.append('file', pdf, filename);
+    form.append('to', to);
+    form.append('subject', subject);
+    form.append('body', body);
+    const res = await fetch(`${API_BASE}/integrations/gmail/send-pdf`, { method: 'POST', body: form });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+  },
+
   /** Non-streaming NL-to-SQL query. */
   nlQuery: (question: string, connectionIds: string[]) =>
     apiFetch<{

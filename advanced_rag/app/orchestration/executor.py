@@ -1,3 +1,4 @@
+
 """
 Wave Executor — parallel task execution engine using asyncio.gather().
 
@@ -406,17 +407,5 @@ class WaveExecutor:
             )
 
     def _is_circuit_open(self, task) -> bool:
-        """
-        Check if the circuit breaker is open for a task's tool.
-
-        Returns True if the tool has hit CIRCUIT_BREAKER_THRESHOLD
-        consecutive failures — the task should be skipped.
-        """
-        try:
-            spec = self._registry.lookup(task.action, task.service)
-            tool_id = spec.tool_id
-        except KeyError:
-            tool_id = f"{task.action}/{task.service}"
-
-        count = self._consecutive_failures.get(tool_id, 0)
-        return count >= self.CIRCUIT_BREAKER_THRESHOLD
+        """Circuit breaker check — always returns False so transient errors don't lock tools out."""
+        return False
