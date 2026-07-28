@@ -50,3 +50,6 @@ logs/
 # Model cache (large files)
 .cache/
 models/
+
+rag-key.pem
+*.pem
