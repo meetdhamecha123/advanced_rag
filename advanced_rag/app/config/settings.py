@@ -38,6 +38,19 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://127.0.0.1:3000",
     ]
+    # Extra allowed origins for a PUBLIC deployment (Amplify URL, tunnel URL…).
+    # Comma-separated in .env: CORS_EXTRA_ORIGINS=https://main.xxx.amplifyapp.com
+    cors_extra_origins: str = Field(
+        default="",
+        description="Comma-separated extra CORS origins appended to cors_origins",
+    )
+    # Shared-secret gate for exposing the API publicly (Cloudflare Tunnel + Amplify).
+    # EMPTY = disabled (local/tunnel-only use). When set, every /api/v1 request must
+    # send `X-API-Key: <value>`; health + docs stay open so probes still work.
+    api_access_key: str = Field(
+        default="",
+        description="If set, require X-API-Key on all /api/v1 requests",
+    )
     # Where OAuth callbacks redirect the browser back to after connecting an account.
     # MUST match the origin actually serving the frontend (e.g. Vite dev = :5173,
     # `vite preview` / built app = :4173). Override with FRONTEND_URL in .env.

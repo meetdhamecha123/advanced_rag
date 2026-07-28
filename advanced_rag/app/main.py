@@ -3,6 +3,7 @@ FastAPI application factory with lifespan management.
 This is the entry point — all startup/shutdown hooks live here.
 """
 
+import secrets
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -114,10 +115,41 @@ Production-grade Retrieval-Augmented Generation backend.
         lifespan=lifespan,
     )
 
+    # ── API key gate (public deployments) ─────────────────────────────────
+    # When API_ACCESS_KEY is set, every /api/v1 call must carry `X-API-Key`.
+    # Without it the backend is wide open — anyone with the URL could drive the
+    # agent's Gmail/Drive/Slack tools and burn LLM tokens. Health, docs and the
+    # OAuth callbacks stay unauthenticated (probes + provider redirects need them).
+    if settings.api_access_key:
+        from starlette.middleware.base import BaseHTTPMiddleware
+        from starlette.responses import JSONResponse
+
+        _OPEN_PREFIXES = (
+            f"{settings.api_v1_prefix}/health",
+            f"{settings.api_v1_prefix}/integrations/callback",
+        )
+
+        class APIKeyMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                path = request.url.path
+                needs_key = (
+                    path.startswith(settings.api_v1_prefix)
+                    and not path.startswith(_OPEN_PREFIXES)
+                    and request.method != "OPTIONS"        # let CORS preflight through
+                )
+                if needs_key:
+                    sent = request.headers.get("x-api-key") or request.query_params.get("api_key")
+                    if not secrets.compare_digest(str(sent or ""), settings.api_access_key):
+                        return JSONResponse({"detail": "Invalid or missing API key"}, status_code=401)
+                return await call_next(request)
+
+        app.add_middleware(APIKeyMiddleware)
+
     # ── CORS ──────────────────────────────────────────────────────────────
+    _extra = [o.strip() for o in settings.cors_extra_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origins,
+        allow_origins=settings.cors_origins + _extra,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

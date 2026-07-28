@@ -187,7 +187,7 @@ if [ "$c" -ge 2 ]; then
 fi
 EOF
 sudo chmod +x /usr/local/bin/idle-stop.sh
-# run every 15 min via cron
+# run every 15 min via cron 
 ( crontab -l 2>/dev/null; echo "*/15 * * * * /usr/local/bin/idle-stop.sh" ) | crontab -
 ```
 > Needs the IAM role to also allow `ec2:StopInstances` — add that action to `perm.json`
