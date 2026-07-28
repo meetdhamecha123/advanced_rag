@@ -1,0 +1,70 @@
+name: Deploy backend to EC2 (SSM)
+
+# Push to main → GitHub Actions assumes an AWS role via OIDC (no stored keys) and
+# tells the EC2 box (via SSM, no SSH) to git-pull + rebuild the Docker stack.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}          # also allow manual "Run workflow"
+
+# Only ONE deploy at a time; a newer push cancels an in-flight one.
+concurrency:
+  group: deploy-ec2
+  cancel-in-progress: true
+
+permissions:
+  id-token: write                # required for OIDC federation to AWS
+  contents: read
+
+env:
+  AWS_REGION: us-east-2
+  INSTANCE_ID: i-0b37ff6e9920a8dd3
+  DEPLOY_ROLE: arn:aws:iam::676480496290:role/gh-actions-deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.DEPLOY_ROLE }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Trigger deploy on the instance via SSM
+        run: |
+          set -euo pipefail
+          CMD_ID=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "gh-actions deploy ${GITHUB_SHA::7}" \
+            --parameters '{"commands":["sudo -u ec2-user bash -lc \"cd /home/ec2-user/advanced_rag && git pull --ff-only && cd advanced_rag && docker compose up -d --build && docker image prune -f\""]}' \
+            --query Command.CommandId --output text)
+          echo "SSM CommandId: $CMD_ID"
+          echo "CMD_ID=$CMD_ID" >> "$GITHUB_ENV"
+
+      - name: Wait for deploy + stream result
+        run: |
+          set -uo pipefail
+          aws ssm wait command-executed \
+            --region "$AWS_REGION" \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID" || true
+          echo "::group::Deploy output (stdout)"
+          aws ssm get-command-invocation --region "$AWS_REGION" \
+            --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+            --query StandardOutputContent --output text
+          echo "::endgroup::"
+          STATUS=$(aws ssm get-command-invocation --region "$AWS_REGION" \
+            --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+            --query Status --output text)
+          echo "Deploy status: $STATUS"
+          if [ "$STATUS" != "Success" ]; then
+            echo "::group::Error output (stderr)"
+            aws ssm get-command-invocation --region "$AWS_REGION" \
+              --command-id "$CMD_ID" --instance-id "$INSTANCE_ID" \
+              --query StandardErrorContent --output text
+            echo "::endgroup::"
+            exit 1
+          fi
