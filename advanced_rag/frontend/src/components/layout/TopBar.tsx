@@ -78,44 +78,6 @@ export default function TopBar() {
           </Typography>
         </Box>
 
-        {/* ── Search trigger (navigates to the Workspace) ── */}
-        {!isMobile && (
-          <Tooltip title="Search documents (Ctrl+K)" placement="bottom">
-            <Box
-              onClick={() => navigate('/')}
-              sx={{
-                display: 'flex', alignItems: 'center', gap: 0.75,
-                ml: 2, px: 1.5, py: 0.35,
-                borderRadius: '6px', cursor: 'pointer',
-                bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-                border: `1px solid ${borderCol}`,
-                transition: 'all 0.15s',
-                '&:hover': {
-                  bgcolor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)',
-                  borderColor: alpha(theme.palette.primary.main, 0.3),
-                },
-                minWidth: 180,
-              }}
-            >
-              <SearchRounded sx={{ fontSize: 14, color: theme.palette.text.disabled }} />
-              <Typography sx={{ fontSize: '0.68rem', color: theme.palette.text.disabled, flex: 1 }}>
-                Ask your documents…
-              </Typography>
-              <Box
-                sx={{
-                  px: 0.6, py: 0.1, borderRadius: '3px',
-                  bgcolor: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)',
-                  fontSize: '0.58rem', fontWeight: 600,
-                  color: theme.palette.text.disabled,
-                  fontFamily: 'monospace',
-                }}
-              >
-                Ctrl+K
-              </Box>
-            </Box>
-          </Tooltip>
-        )}
-
         <Box sx={{ flexGrow: 1 }} />
 
         {/* Active context badge */}
@@ -145,18 +107,6 @@ export default function TopBar() {
           </Tooltip>
         )}
 
-        {/* Model badge */}
-        <Chip
-          label="Gemini ✦"
-          size="small"
-          sx={{
-            border: `1px solid ${alpha(theme.palette.primary.main, 0.2)}`,
-            bgcolor: alpha(theme.palette.primary.main, 0.06),
-            color: theme.palette.primary.main,
-            fontWeight: 700, fontSize: '0.6rem', height: 18,
-            '& .MuiChip-label': { px: 0.8 },
-          }}
-        />
       </Toolbar>
     </AppBar>
   );

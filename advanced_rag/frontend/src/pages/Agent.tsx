@@ -1796,9 +1796,6 @@ export default function Agent() {
             );
           })}
         </Box>
-        {rightMode === 'chat' && (
-          <Tooltip title="New chat"><IconButton size="small" onClick={newChat}><AddRounded fontSize="small" /></IconButton></Tooltip>
-        )}
         {!centre && (
           <Tooltip title="Hide assistant">
             <IconButton size="small" onClick={() => setShowRight(false)}><CloseRounded fontSize="small" /></IconButton>
