@@ -381,3 +381,29 @@ async def delete_memory(memory_id: str, user_id: str, db: AsyncSession = Depends
     from app.services.memory_service import MemoryService
     ok = await MemoryService().delete(db, user_id, memory_id)
     return {"ok": ok}
+
+
+@router.get("/scrape/download")
+async def download_scrape(path: str):
+    """Serve a scraped CSV/XLSX for the result card's download buttons.
+
+    `path` comes from the scrape_result payload we produced. It is confined to
+    storage/scrapes/ — a traversal attempt (or any path outside that folder) is
+    rejected rather than served, since this endpoint reads from disk.
+    """
+    from pathlib import Path as _P
+    from fastapi import HTTPException
+    from fastapi.responses import FileResponse
+
+    root = _P("storage/scrapes").resolve()
+    try:
+        target = _P(path).resolve()
+        target.relative_to(root)                      # raises if outside the sandbox
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid download path")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    media = ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+             if target.suffix.lower() == ".xlsx" else "text/csv")
+    return FileResponse(str(target), media_type=media, filename=target.name)

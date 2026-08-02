@@ -77,6 +77,76 @@ export interface HistoryItem {
   timestamp: string;
 }
 
+/** A governed metric definition — the authoritative SQL for a business term. */
+export interface CertifiedMetric {
+  connection_id: string;
+  name: string;
+  sql_expr: string;
+  base_table?: string;
+  joins?: string;
+  filters?: string;       // required filters — omitting them silently changes the number
+  grain?: string;         // what one row means — the fan-out/double-count guard
+  synonyms?: string;      // comma-separated
+  description?: string;
+  updated_at?: string;
+}
+
+export type CertifiedMetricInput = Omit<CertifiedMetric, 'connection_id' | 'updated_at'>;
+
+/** One question→expected-result pair in the accuracy suite. */
+export interface EvalCase {
+  id: number;
+  connection_id: string;
+  question: string;
+  expected_sql?: string;
+  expected_value?: string;
+  tags?: string;
+  created_at?: string;
+}
+
+export type EvalCaseInput = {
+  question: string;
+  expected_sql?: string;
+  expected_value?: string;
+  tags?: string;
+};
+
+export interface EvalRun {
+  id: number;
+  connection_id: string;
+  label: string;
+  total: number;
+  passed: number;
+  failed: number;
+  errored: number;
+  accuracy: number;
+  created_at: string;
+}
+
+export interface EvalRunDetail {
+  id: number;
+  question: string;
+  status: 'pass' | 'fail' | 'error';
+  reason?: string;
+  tags?: string;
+  generated_sql?: string;
+  expected_sql?: string;
+}
+
+export interface EvalRunResult {
+  ok: boolean;
+  error?: string;
+  run_id?: number;
+  label?: string;
+  total?: number;
+  passed?: number;
+  failed?: number;
+  errored?: number;
+  accuracy?: number;
+  elapsed_s?: number;
+  details?: EvalRunDetail[];
+}
+
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     headers: { 'Content-Type': 'application/json' },
@@ -125,6 +195,46 @@ export const databaseApi = {
   generateGlossary: (id: string) =>
     apiFetch<{ ok: boolean; count: number; terms: Record<string, string> }>(
       `/db/connections/${id}/glossary/generate`, { method: 'POST' }),
+
+  // ── Certified metrics (governed semantic layer) ─────────────────────────
+  // A glossary term is prose the model still interprets; a certified metric is the
+  // authoritative SQL plus the rules that silently break totals (required filters,
+  // join path, grain). The agent MUST use these instead of deriving its own.
+  getMetrics: (id: string) =>
+    apiFetch<{ connection_id: string; metrics: CertifiedMetric[] }>(
+      `/db/connections/${id}/metrics`),
+
+  upsertMetric: (id: string, m: CertifiedMetricInput) =>
+    apiFetch<{ ok: boolean; name: string }>(`/db/connections/${id}/metrics`, {
+      method: 'POST', body: JSON.stringify(m),
+    }),
+
+  deleteMetric: (id: string, name: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/db/connections/${id}/metrics/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+
+  // ── Accuracy benchmark ──────────────────────────────────────────────────
+  getEvalCases: (id: string) =>
+    apiFetch<{ connection_id: string; cases: EvalCase[] }>(
+      `/db/connections/${id}/eval/cases`),
+
+  addEvalCase: (id: string, c: EvalCaseInput) =>
+    apiFetch<{ ok: boolean; id: number }>(`/db/connections/${id}/eval/cases`, {
+      method: 'POST', body: JSON.stringify(c),
+    }),
+
+  deleteEvalCase: (id: string, caseId: number) =>
+    apiFetch<{ ok: boolean }>(`/db/connections/${id}/eval/cases/${caseId}`,
+      { method: 'DELETE' }),
+
+  runEval: (id: string, label: string) =>
+    apiFetch<EvalRunResult>(
+      `/db/connections/${id}/eval/run?label=${encodeURIComponent(label)}`,
+      { method: 'POST' }),
+
+  getEvalRuns: (id: string, limit = 20) =>
+    apiFetch<{ connection_id: string; runs: EvalRun[] }>(
+      `/db/connections/${id}/eval/runs?limit=${limit}`),
 
   getTableData: (
     id: string,

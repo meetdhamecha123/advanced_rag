@@ -145,6 +145,9 @@ class Settings(BaseSettings):
     # Fast/cheap tier for the Opus/Haiku/Auto selector. In 'auto' mode a simple
     # question routes the WHOLE agent loop to this model; complex ones use anthropic_model.
     anthropic_model_fast: str = Field(default="claude-haiku-4-5", description="Fast Claude model (Haiku) used for simple questions under the Auto/Haiku selector")
+    # Mid tier — near-Opus quality at ~40% lower cost ($3/$15 vs $5/$25 per Mtok).
+    # 'auto' routes MODERATE questions here: too involved for Haiku, not deep enough for Opus.
+    anthropic_model_mid: str = Field(default="claude-sonnet-5", description="Balanced Claude model (Sonnet) for moderate questions under the Auto/Sonnet selector")
     anthropic_base_url: str = Field(default="https://api.anthropic.com/v1/", description="Anthropic's OpenAI-compatible base URL")
     anthropic_timeout_seconds: int = Field(default=300, description="HTTP timeout for Claude calls (Opus can be slow on large outputs)")
 
@@ -366,7 +369,44 @@ class Settings(BaseSettings):
     }
 
 
+# Routing switches that must be changeable by editing .env + `docker restart`, WITHOUT
+# recreating the container. Docker bakes env_file values into the process environment at
+# create time, and pydantic-settings ranks the process env ABOVE the .env file — so a
+# stale container would otherwise ignore edits to these forever. Re-reading them from the
+# file makes the deploy flow we actually use (docker cp .env + restart) authoritative.
+_ENV_FILE_WINS = ("llm_use_claude", "llm_provider_priority")
+
+
+def _read_env_file(path: str = ".env") -> dict[str, str]:
+    """Minimal KEY=value parse of .env (no interpolation, skips blanks/#comments)."""
+    out: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                out[k.strip().lower()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return out
+
+
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     """Cached settings singleton. Reset with get_settings.cache_clear()."""
-    return Settings()
+    s = Settings()
+    file_vals = _read_env_file()
+    for key in _ENV_FILE_WINS:
+        if key in file_vals:
+            raw = file_vals[key]
+            try:
+                val = raw.lower() in ("1", "true", "yes", "on") if isinstance(
+                    getattr(s, key, None), bool) else raw
+                object.__setattr__(s, key, val)
+            except Exception:
+                pass
+    return s

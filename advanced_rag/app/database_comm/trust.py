@@ -77,11 +77,43 @@ def save_spec(connection_id: str, spec: dict) -> None:
 
 
 def _load_metrics(connection_ids: list[str]) -> dict[str, dict]:
-    """Merge the metric verification specs across the selected connections."""
+    """Merge the metric verification specs across the selected connections.
+
+    Two sources, deliberately unified so there is ONE notion of "a certified metric":
+      1. the JSON verification spec (storage/trust_specs/*.json) — the original store
+      2. certified_metrics in metadata.db — the governed semantic layer the user edits
+    (2) wins on a name collision, since it's the curated, user-owned definition.
+    """
     metrics: dict[str, dict] = {}
     for cid in connection_ids or []:
         for name, m in (get_spec(cid).get("metrics") or {}).items():
             metrics[str(name).lower()] = m
+
+    # Overlay the certified metrics table (sync read — this runs inside a thread-safe
+    # sqlite call and keeps _load_metrics synchronous for its existing callers).
+    try:
+        import sqlite3
+        with sqlite3.connect("storage/metadata.db") as conn:
+            conn.row_factory = sqlite3.Row
+            qs = ",".join("?" for _ in (connection_ids or [])) or "''"
+            rows = conn.execute(
+                f"SELECT * FROM certified_metrics WHERE connection_id IN ({qs})",
+                tuple(connection_ids or [])).fetchall()
+        for r in rows:
+            d = dict(r)
+            metrics[str(d["name"]).lower()] = {
+                "expr": d.get("sql_expr"),
+                "sql_expr": d.get("sql_expr"),
+                "filters": d.get("filters"),
+                "joins": d.get("joins"),
+                "base_table": d.get("base_table"),
+                "grain": d.get("grain"),
+                "synonyms": [s.strip() for s in (d.get("synonyms") or "").split(",") if s.strip()],
+                "description": d.get("description"),
+                "certified": True,
+            }
+    except Exception as e:
+        logger.debug(f"certified_metrics overlay skipped: {e}")
     return metrics
 
 

@@ -129,13 +129,33 @@ Production-grade Retrieval-Augmented Generation backend.
             f"{settings.api_v1_prefix}/integrations/callback",
         )
 
+        # Requests from the loopback interface or a PRIVATE address are, by definition,
+        # from this machine / the Docker bridge — the SSH tunnel and the local dev
+        # frontend (which reaches the container as the bridge gateway, e.g. 172.18.0.1,
+        # NOT 127.0.0.1). The gate exists to protect the PUBLICLY exposed backend
+        # (Cloudflare tunnel + Amplify); public traffic always arrives with a forwarding
+        # header, which we treat as non-local regardless of the socket address.
+        import ipaddress
+
+        def _is_private(host: str) -> bool:
+            try:
+                ip = ipaddress.ip_address(host)
+                return ip.is_loopback or ip.is_private or ip.is_link_local
+            except ValueError:
+                return host in ("localhost", "")
+
         class APIKeyMiddleware(BaseHTTPMiddleware):
             async def dispatch(self, request, call_next):
                 path = request.url.path
+                client_host = (request.client.host if request.client else "") or ""
+                # A forwarding header means it came through a proxy/tunnel → not local.
+                forwarded = request.headers.get("x-forwarded-for") or request.headers.get("cf-connecting-ip")
+                is_local = _is_private(client_host) and not forwarded
                 needs_key = (
                     path.startswith(settings.api_v1_prefix)
                     and not path.startswith(_OPEN_PREFIXES)
                     and request.method != "OPTIONS"        # let CORS preflight through
+                    and not is_local
                 )
                 if needs_key:
                     sent = request.headers.get("x-api-key") or request.query_params.get("api_key")

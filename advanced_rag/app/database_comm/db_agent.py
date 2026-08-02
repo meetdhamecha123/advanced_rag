@@ -773,6 +773,46 @@ async def _glossary_block(state: DBAgentState) -> str:
     return "\n".join(lines) + "\n"
 
 
+async def _metrics_block(state: DBAgentState) -> str:
+    """Certified metrics — the governed half of the semantic layer.
+
+    A glossary term is prose the model still has to translate; a CERTIFIED METRIC is the
+    SQL itself, plus the rules that silently produce wrong answers when missed: the
+    required filters (e.g. exclude refunds), the join path, and the grain (what one row
+    means — the fan-out that double-counts totals). Stated this way, "revenue" compiles
+    to the same expression every time instead of being re-derived per question.
+    """
+    from app.database_comm.metadata_store import get_metrics
+    metrics: list[dict] = []
+    for cid in (state.connection_ids or []):
+        try:
+            metrics.extend(await get_metrics(cid) or [])
+        except Exception as e:
+            logger.debug(f"metrics load failed for {cid}: {e}")
+    if not metrics:
+        return ""
+
+    lines = ["\nCERTIFIED METRICS (AUTHORITATIVE — if the question asks for one of these "
+             "(or a synonym), you MUST use its exact expression, filters and join path. "
+             "Do NOT invent your own formula, and do NOT drop the filters):"]
+    for m in metrics:
+        parts = [f"  • {m['name']} = {m['sql_expr']}"]
+        if m.get("base_table"):
+            parts.append(f"      FROM: {m['base_table']}")
+        if m.get("joins"):
+            parts.append(f"      JOIN: {m['joins']}")
+        if m.get("filters"):
+            parts.append(f"      REQUIRED FILTER: {m['filters']}")
+        if m.get("grain"):
+            parts.append(f"      GRAIN: {m['grain']} — do not double-count across joins")
+        if m.get("synonyms"):
+            parts.append(f"      also called: {m['synonyms']}")
+        if m.get("description"):
+            parts.append(f"      note: {m['description']}")
+        lines.extend(parts)
+    return "\n".join(lines) + "\n"
+
+
 async def generate_sql(state: DBAgentState) -> DBAgentState:
     """Use LLM to generate SQL from natural language question + schema context."""
     state.add_step("query_generator", "Generating SQL from your question...", "🤖")
@@ -799,6 +839,9 @@ async def generate_sql(state: DBAgentState) -> DBAgentState:
     mem_block = f"\n{mem}\n" if mem else ""
 
     glossary_block = await _glossary_block(state)
+    # Certified metrics go AFTER the glossary: prose definitions first, then the
+    # authoritative SQL that overrides them where both mention the same term.
+    metrics_block = await _metrics_block(state)
 
     fed_block = ""
     if state.is_federated:
@@ -863,7 +906,7 @@ Generate a SELECT query to answer the user's question.
 
 DATABASE SCHEMA:
 {schema_text}
-{fed_block}{glossary_block}{mem_block}{steps_block}
+{fed_block}{glossary_block}{metrics_block}{mem_block}{steps_block}
 OPERATION TYPE: {intent.operation if intent else 'SELECT'}
 {intent_instruction}
 

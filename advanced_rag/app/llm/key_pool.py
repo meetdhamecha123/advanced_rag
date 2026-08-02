@@ -200,6 +200,31 @@ class KeyPool:
                 detail=self._get_status_detail(),
             )
 
+    async def get_next_key_for(self, provider_type: ProviderType) -> tuple[ProviderType, str, str]:
+        """Round-robin a key from ONE specific provider.
+
+        Used when the caller pinned a concrete model id (model_override): the request
+        must go to that model's own vendor, not to whoever is first in the priority
+        list. Raises LLMError if that provider has no available key, so the caller can
+        fall back to the normal cross-provider rotation.
+        """
+        async with self._lock:
+            pool = self._pools.get(provider_type)
+            if pool and pool.keys and pool.has_available_keys:
+                for _ in range(pool.total_count):
+                    key_state = pool.keys[pool._index]
+                    pool._index = (pool._index + 1) % pool.total_count
+                    if key_state.is_available:
+                        key_state.last_used = time.time()
+                        key_state.total_requests += 1
+                        logger.debug(
+                            f"🔑 Using {provider_type.value} key #{pool._index} "
+                            f"(pinned model, request #{key_state.total_requests})"
+                        )
+                        return (provider_type, key_state.key, pool.model)
+            from app.core.exceptions import LLMError
+            raise LLMError(message=f"No available key for {provider_type.value}")
+
     async def report_success(self, provider: ProviderType, api_key: str) -> None:
         """Report a successful API call — resets consecutive error count."""
         async with self._lock:

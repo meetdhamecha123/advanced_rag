@@ -179,6 +179,98 @@ async def delete_glossary_term_endpoint(connection_id: str, term: str):
     return {"ok": True, "term": term}
 
 
+# ── Certified metrics (the governed semantic layer) ──────────────────────────
+
+class MetricRequest(BaseModel):
+    name: str                       # canonical term, e.g. "revenue"
+    sql_expr: str                   # authoritative expression, e.g. "SUM(o.amount)"
+    base_table: str = ""            # "orders o"
+    joins: str = ""                 # "JOIN customers c ON c.id = o.customer_id"
+    filters: str = ""               # "o.status <> 'refunded'"   ← the silent-wrong-answer guard
+    grain: str = ""                 # "one row per order"        ← the double-count guard
+    synonyms: str = ""              # "sales,turnover"
+    description: str = ""
+
+
+@router.get("/connections/{connection_id}/metrics")
+async def list_metrics(connection_id: str):
+    """Certified metrics for this connection — SQL definitions the agent MUST use."""
+    from app.database_comm.metadata_store import get_metrics
+    return {"connection_id": connection_id, "metrics": await get_metrics(connection_id)}
+
+
+@router.post("/connections/{connection_id}/metrics")
+async def upsert_metric_endpoint(connection_id: str, req: MetricRequest):
+    from app.database_comm.metadata_store import upsert_metric
+    if not req.name.strip() or not req.sql_expr.strip():
+        raise HTTPException(status_code=400, detail="name and sql_expr are required")
+    await upsert_metric(connection_id, req.name, req.sql_expr, req.base_table,
+                        req.joins, req.filters, req.grain, req.synonyms, req.description)
+    return {"ok": True, "name": req.name.strip().lower()}
+
+
+@router.delete("/connections/{connection_id}/metrics/{name}")
+async def delete_metric_endpoint(connection_id: str, name: str):
+    from app.database_comm.metadata_store import delete_metric
+    await delete_metric(connection_id, name)
+    return {"ok": True, "name": name}
+
+
+# ── Accuracy benchmark ───────────────────────────────────────────────────────
+
+class EvalCaseRequest(BaseModel):
+    question: str
+    expected_sql: str = ""          # gold SQL — its RESULT is what's compared
+    expected_value: str = ""        # or a literal answer, for scalar questions
+    tags: str = ""
+
+
+@router.get("/connections/{connection_id}/eval/cases")
+async def list_eval_cases(connection_id: str):
+    from app.database_comm.metadata_store import get_eval_cases
+    return {"connection_id": connection_id, "cases": await get_eval_cases(connection_id)}
+
+
+@router.post("/connections/{connection_id}/eval/cases")
+async def add_eval_case_endpoint(connection_id: str, req: EvalCaseRequest):
+    from app.database_comm.metadata_store import add_eval_case
+    if not req.question.strip():
+        raise HTTPException(status_code=400, detail="question is required")
+    if not req.expected_sql.strip() and not req.expected_value.strip():
+        raise HTTPException(status_code=400,
+                            detail="provide expected_sql or expected_value — a case with "
+                                   "neither cannot be scored")
+    case_id = await add_eval_case(connection_id, req.question.strip(),
+                                  req.expected_sql.strip(), req.expected_value.strip(),
+                                  req.tags.strip())
+    return {"ok": True, "id": case_id}
+
+
+@router.delete("/connections/{connection_id}/eval/cases/{case_id}")
+async def delete_eval_case_endpoint(connection_id: str, case_id: int):
+    from app.database_comm.metadata_store import delete_eval_case
+    await delete_eval_case(case_id)
+    return {"ok": True, "id": case_id}
+
+
+@router.post("/connections/{connection_id}/eval/run")
+async def run_eval(connection_id: str, label: str = "run"):
+    """Run the suite and report MEASURED accuracy on this connection's own schema.
+
+    Slow by design — every case goes through the real agent. Label runs (e.g.
+    'baseline' vs 'with-metrics') to compare the effect of a change.
+    """
+    from app.database_comm.benchmark import run_suite
+    return await run_suite(connection_id, label=label)
+
+
+@router.get("/connections/{connection_id}/eval/runs")
+async def list_eval_runs(connection_id: str, limit: int = 20):
+    from app.database_comm.metadata_store import get_eval_runs
+    return {"connection_id": connection_id,
+            "runs": await get_eval_runs(connection_id, limit)}
+
+
 @router.post("/connections/{connection_id}/glossary/generate")
 async def generate_glossary(connection_id: str):
     """Auto-draft the glossary from this database's schema via the LLM, save it, and

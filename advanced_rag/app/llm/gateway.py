@@ -105,6 +105,53 @@ class LLMGateway:
             f"(circuit breakers + metrics enabled)"
         )
 
+    @staticmethod
+    def _safe_override(model_override: Optional[str], provider: ProviderType,
+                       default_model: str) -> str:
+        """Apply `model_override` ONLY when it belongs to the provider being called.
+
+        model_override carries a concrete model id (e.g. 'claude-opus-4-8'). Providers
+        are separate vendors: sending a Claude id to Gemini or Groq is a hard 400. That
+        would turn failover into a guaranteed failure exactly when the primary is down.
+        So an override from a different vendor is dropped and the provider's own model
+        is used.
+        """
+        if not model_override:
+            return default_model
+        owner = LLMGateway._override_owner(model_override)
+        if owner is None or owner == provider:
+            return model_override            # same vendor, or an id we don't attribute
+        logger.debug(f"dropping cross-vendor override {model_override!r} for {provider.value}")
+        return default_model
+
+    @staticmethod
+    def _override_owner(model_override: Optional[str]) -> Optional[ProviderType]:
+        """Which provider a concrete model id belongs to (None = unattributable)."""
+        m = (model_override or "").lower()
+        if m.startswith("claude"):
+            return ProviderType.ANTHROPIC
+        return None
+
+    def _preferred_provider_for(self, model_override: Optional[str]) -> Optional[ProviderType]:
+        """The provider a model_override should be SENT to, if it's usable right now.
+
+        Picking the tier is only half the job: the gateway otherwise round-robins by
+        priority order, so a Claude id could land on a different provider and get
+        swapped back by _safe_override — i.e. the selected model would silently not run.
+        Returns None when that vendor has no keys or its breaker is open, letting the
+        normal failover path take over.
+        """
+        owner = self._override_owner(model_override)
+        if owner is None:
+            return None
+        pool = self._key_pool._pools.get(owner)
+        if not pool or not pool.has_available_keys:
+            return None
+        breaker = self._breakers.get(owner)
+        if breaker and not breaker.is_allowed:
+            return None
+        return owner
+
     def _build_key_pool(self) -> KeyPool:
         """Build the key pool from settings."""
         # Parse provider priority
@@ -279,7 +326,7 @@ class LLMGateway:
                     provider.generate(
                         api_key=key_state.key,
                         prompt=prompt,
-                        model=(model_override or pref.model),
+                        model=self._safe_override(model_override, pref.provider, pref.model),
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
@@ -325,7 +372,19 @@ class LLMGateway:
         # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
             try:
-                provider_type, api_key, model = await self._key_pool.get_next_key()
+                # An explicit model_override names a vendor — send it THERE, else the
+                # round-robin could hand a Claude id to another vendor and the
+                # safety guard would silently swap the model back.
+                _forced = self._preferred_provider_for(model_override)
+                if _forced is not None:
+                    try:
+                        provider_type, api_key, model = await self._key_pool.get_next_key_for(_forced)
+                    except Exception:
+                        # That vendor ran out mid-flight — fall back to normal rotation
+                        # (the override is then dropped by _safe_override, not sent astray).
+                        provider_type, api_key, model = await self._key_pool.get_next_key()
+                else:
+                    provider_type, api_key, model = await self._key_pool.get_next_key()
 
                 # Circuit breaker check
                 breaker = self._breakers.get(provider_type)
@@ -342,7 +401,7 @@ class LLMGateway:
                     provider.generate(
                         api_key=api_key,
                         prompt=prompt,
-                        model=(model_override or model),
+                        model=self._safe_override(model_override, provider_type, model),
                         system_instruction=system_instruction,
                         temperature=temp,
                         max_tokens=tokens,
@@ -447,7 +506,7 @@ class LLMGateway:
 
                 response = await asyncio.wait_for(
                     provider.generate(
-                        api_key=key_state.key, prompt=prompt, model=(model_override or pref.model),
+                        api_key=key_state.key, prompt=prompt, model=self._safe_override(model_override, pref.provider, pref.model),
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
                         **self._reasoning_kwargs(pref.provider, task_type),
@@ -473,7 +532,19 @@ class LLMGateway:
         # Phase 2: Fallback to round-robin
         for attempt in range(max_retries):
             try:
-                provider_type, api_key, model = await self._key_pool.get_next_key()
+                # An explicit model_override names a vendor — send it THERE, else the
+                # round-robin could hand a Claude id to another vendor and the
+                # safety guard would silently swap the model back.
+                _forced = self._preferred_provider_for(model_override)
+                if _forced is not None:
+                    try:
+                        provider_type, api_key, model = await self._key_pool.get_next_key_for(_forced)
+                    except Exception:
+                        # That vendor ran out mid-flight — fall back to normal rotation
+                        # (the override is then dropped by _safe_override, not sent astray).
+                        provider_type, api_key, model = await self._key_pool.get_next_key()
+                else:
+                    provider_type, api_key, model = await self._key_pool.get_next_key()
                 breaker = self._breakers.get(provider_type)
                 if breaker and not breaker.is_allowed:
                     continue
@@ -484,7 +555,7 @@ class LLMGateway:
 
                 response = await asyncio.wait_for(
                     provider.generate(
-                        api_key=api_key, prompt=prompt, model=(model_override or model),
+                        api_key=api_key, prompt=prompt, model=self._safe_override(model_override, provider_type, model),
                         system_instruction=system_instruction,
                         temperature=temp, max_tokens=tokens,
                         **self._reasoning_kwargs(provider_type, task_type),
@@ -575,7 +646,7 @@ class LLMGateway:
                 async for chunk in provider.generate_stream(
                     api_key=key_state.key,
                     prompt=prompt,
-                    model=(model_override or pref.model),
+                    model=self._safe_override(model_override, pref.provider, pref.model),
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,
@@ -620,7 +691,19 @@ class LLMGateway:
         # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
             try:
-                provider_type, api_key, model = await self._key_pool.get_next_key()
+                # An explicit model_override names a vendor — send it THERE, else the
+                # round-robin could hand a Claude id to another vendor and the
+                # safety guard would silently swap the model back.
+                _forced = self._preferred_provider_for(model_override)
+                if _forced is not None:
+                    try:
+                        provider_type, api_key, model = await self._key_pool.get_next_key_for(_forced)
+                    except Exception:
+                        # That vendor ran out mid-flight — fall back to normal rotation
+                        # (the override is then dropped by _safe_override, not sent astray).
+                        provider_type, api_key, model = await self._key_pool.get_next_key()
+                else:
+                    provider_type, api_key, model = await self._key_pool.get_next_key()
 
                 # Circuit breaker check
                 breaker = self._breakers.get(provider_type)
@@ -641,7 +724,7 @@ class LLMGateway:
                 async for chunk in provider.generate_stream(
                     api_key=api_key,
                     prompt=prompt,
-                    model=(model_override or model),
+                    model=self._safe_override(model_override, provider_type, model),
                     system_instruction=system_instruction,
                     temperature=temp,
                     max_tokens=tokens,

@@ -11,7 +11,7 @@
  */
 
 import { create } from 'zustand';
-import type { ThinkingEvent, ActionEvent } from '@/api/agent';
+import type { ThinkingEvent, ActionEvent, ScrapeResultEvent } from '@/api/agent';
 import type { ChartSpec, TrustReport } from '@/stores/useDatabaseStore';
 import {
   agentSessionsApi,
@@ -68,6 +68,8 @@ export interface AgentMessage {
     connectionId: string; connectionName?: string; goal: string; autoSlack?: boolean;
     panels?: DashboardPanel[];
   };
+  // Website→table scrape result → renders <ScrapeResultCard/> above the answer text.
+  scrape?: ScrapeResultEvent;
 }
 
 export interface ChatSession {
@@ -146,7 +148,17 @@ function hydrateMessages(
 
 // Claude tier the user picked for a chat session. 'auto' lets the backend pick
 // Haiku (fast) for simple questions and Opus (deep) for complex ones per question.
-export type ModelMode = 'opus' | 'haiku' | 'auto';
+export type ModelMode = 'opus' | 'sonnet' | 'haiku' | 'auto';
+
+const MODEL_MODES: readonly ModelMode[] = ['opus', 'sonnet', 'haiku', 'auto'];
+
+/** Coerce a persisted value to a live tier.
+ *  Selections are persisted, so a tier that has since been removed (e.g. 'glm')
+ *  rehydrates as a dead string and would be sent to a backend that no longer
+ *  routes it. Anything unrecognized falls back to 'auto'. */
+export function coerceModelMode(v: unknown): ModelMode {
+  return MODEL_MODES.includes(v as ModelMode) ? (v as ModelMode) : 'auto';
+}
 
 interface AgentStore {
   sessions: ChatSession[];

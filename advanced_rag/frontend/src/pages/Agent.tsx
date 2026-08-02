@@ -43,6 +43,7 @@ import { useDatabaseStore } from '@/stores/useDatabaseStore';
 const MiniDashboard = lazy(() => import('@/components/database/MiniDashboard'));
 const ChartStudio = lazy(() => import('@/components/database/ChartStudio'));
 const FullDashboard = lazy(() => import('@/components/database/FullDashboard'));
+const ScrapeResultCard = lazy(() => import('@/components/agent/ScrapeResultCard'));
 import type { ChartSpec } from '@/stores/useDatabaseStore';
 import { getConnectionStatus } from '@/api/integrations';
 import {
@@ -53,7 +54,7 @@ import {
 } from '@/api/agent';
 import {
   useAgentStore, type AgentMessage, type TimelineItem, type DashboardPanel,
-  type DbTimelineItem, type DbResultPreview, type ModelMode,
+  type DbTimelineItem, type DbResultPreview, type ModelMode, coerceModelMode,
 } from '@/stores/useAgentStore';
 
 
@@ -979,12 +980,14 @@ export default function Agent() {
   const [modelMode, setModelModeLocal] = useState<ModelMode>('auto');
   const [modelAnchor, setModelAnchor] = useState<null | HTMLElement>(null);
   useEffect(() => {
-    setModelModeLocal((activeId && modelModeById[activeId]) || 'auto');
+    // coerce: a removed tier (e.g. 'glm') may still be persisted from an older build.
+    setModelModeLocal(coerceModelMode(activeId ? modelModeById[activeId] : undefined));
   }, [activeId, modelModeById]);
   const MODEL_OPTS: { value: ModelMode; label: string; hint: string }[] = [
-    { value: 'auto', label: '⚡ Auto', hint: 'Haiku for simple · Opus for complex' },
-    { value: 'opus', label: '🧠 Opus 4.8', hint: 'Deep reasoning, slower' },
-    { value: 'haiku', label: '🍃 Haiku 4.5', hint: 'Fast, lighter' },
+    { value: 'auto', label: '⚡ Auto', hint: 'A classifier picks the tier per question' },
+    { value: 'opus', label: '🧠 Opus', hint: 'Deep reasoning, slower' },
+    { value: 'sonnet', label: '🎯 Sonnet', hint: 'Near-Opus quality, cheaper' },
+    { value: 'haiku', label: '🍃 Haiku', hint: 'Fast, lighter' },
   ];
   const modelLabel = MODEL_OPTS.find((o) => o.value === modelMode)?.label ?? '⚡ Auto';
   const [userId, setUserId] = useState('');
@@ -1122,6 +1125,10 @@ export default function Agent() {
         break;
       case 'db_verification':
         updateAssistant((m) => ({ ...m, timeline: applyDbVerification(m.timeline ?? [], event.data) }));
+        break;
+      case 'scrape_result':
+        // Terminal payload of a website→table scrape; renders as a card above the answer.
+        updateAssistant((m) => ({ ...m, scrape: event.data }));
         break;
       case 'confirmation_required':
         awaitingRef.current = true;        // pause — the modal drives the resume
@@ -1375,6 +1382,13 @@ export default function Agent() {
                 {/* Composing (streaming, timeline done, no answer text yet) → animated "writing" */}
                 {!m.content && m.streaming && m.timeline && m.timeline.length > 0 && <WritingIndicator />}
 
+                {/* Website→table scrape: preview + CSV/Excel downloads. */}
+                {m.scrape && (
+                  <Suspense fallback={<Box sx={{ py: 1 }}><CircularProgress size={16} /></Box>}>
+                    <ScrapeResultCard data={m.scrape} />
+                  </Suspense>
+                )}
+
                 {/* The actual DB result (chart + table) — shown in the ANSWER,
                     not buried in the Reasoning box. */}
                 {(() => {
@@ -1612,6 +1626,20 @@ export default function Agent() {
                   <Typography variant="caption" color="text.secondary">Multi-round web research with citations</Typography>
                 </Box>
                 {deepResearch && <CheckRounded sx={{ fontSize: 18, color: 'primary.main' }} />}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setToolAnchor(null);
+                  // Prefill the composer; the agent's `scrape` action does the work.
+                  setInput((v) => (v.trim() ? v : 'Scrape https://example.com for '));
+                }}
+                sx={{ gap: 1.25, py: 0.85 }}
+              >
+                <TableChartRounded sx={{ fontSize: 18, color: 'text.secondary' }} />
+                <Box sx={{ flex: 1, minWidth: 0 }}>
+                  <Typography sx={{ fontSize: 13, fontWeight: 500 }}>Scrape a website</Typography>
+                  <Typography variant="caption" color="text.secondary">URL → table → CSV / Excel</Typography>
+                </Box>
               </MenuItem>
               <MenuItem onClick={() => { setWebSearch((v) => !v); setToolAnchor(null); }} sx={{ gap: 1.25, py: 0.85 }}>
                 <PublicRounded sx={{ fontSize: 18, color: webSearch ? 'primary.main' : 'text.secondary' }} />

@@ -67,7 +67,7 @@ export interface AgentRunRequest {
   history?: { role: string; content: string }[];
   deep_research?: boolean;   // multi-round web research planner (Tavily+Exa+Firecrawl)
   web_search?: boolean;      // nudge the agent to prefer a live web lookup (lighter than deep)
-  model_mode?: 'opus' | 'haiku' | 'auto';   // Claude tier (per-question); 'auto' lets backend pick
+  model_mode?: 'opus' | 'sonnet' | 'haiku' | 'auto';   // model tier (per-question); 'auto' lets backend pick
 }
 
 // ── API Calls ───────────────────────────────────────────────────────────────
@@ -90,8 +90,10 @@ export type AgentStreamPhase =
   // Orchestration trace: the deterministic execution plan, and the verifier's verdict
   // that every delivery constraint actually ran (agentic_loop `_plan_directive`/`_verify_delivery`).
   | 'plan' | 'verify'
-  // Which Claude model this question is running on (Opus/Haiku), from the Auto/manual selector.
-  | 'model';
+  // Which Claude model this question is running on (Opus/Sonnet/Haiku), from the selector.
+  | 'model'
+  // Website → structured table pipeline (crawl / extract / write), streamed live.
+  | 'scrape';
 
 export interface ThinkingEvent {
   phase: AgentStreamPhase;
@@ -159,8 +161,26 @@ export interface ConfirmationRequiredEvent {
   safety?: string;
 }
 
+/** Terminal payload of a website→table scrape: the result card's data. */
+export interface ScrapeResultEvent {
+  ok: boolean;
+  url: string;
+  error?: string;
+  host?: string;
+  pages?: number;
+  rows?: number;
+  columns?: string[];
+  preview?: Record<string, unknown>[];
+  csv_path?: string;
+  xlsx_path?: string | null;
+  connection_id?: string | null;
+  used_fallback?: boolean;
+  elapsed_ms?: number;
+}
+
 export type AgentStreamEvent =
   | { type: 'thinking'; data: ThinkingEvent }
+  | { type: 'scrape_result'; data: ScrapeResultEvent }
   | { type: 'iteration'; data: { n: number; max: number } }
   | { type: 'action'; data: ActionEvent }
   | { type: 'db_step'; data: DbStepEvent }

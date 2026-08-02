@@ -60,8 +60,12 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
                 "list", "top N", customers/orders/revenue/users, etc.). It can also CHANGE data
                 (insert/update/delete) — destructive changes pause for the user's confirmation.
 3. tool       — run a connected-tool action (Gmail, Drive, Docs, Sheets, Slack, web).
-4. finish     — you can answer the goal now. Provide the complete final answer.
-5. give_up    — the goal genuinely cannot be achieved with the available tools.
+4. scrape     — extract STRUCTURED DATA from a website into a spreadsheet (CSV/Excel).
+                Use when the user gives a URL and wants the data as a table/file/dataset
+                ("scrape X for products", "get every listing from Y as a spreadsheet").
+                NOT for reading one page's text — that's tool web.fetch_url.
+5. finish     — you can answer the goal now. Provide the complete final answer.
+6. give_up    — the goal genuinely cannot be achieved with the available tools.
 
 ## Available tool actions
 {catalog}
@@ -72,10 +76,12 @@ Each turn you see the GOAL and the OBSERVATIONS gathered so far. Choose ONE next
 ## Output — RAW JSON ONLY (no markdown, no code fences):
 {{
   "thought": "<one or two sentences: what to do next and why>",
-  "action": "rag_search | db_query | tool | finish | give_up",
+  "action": "rag_search | db_query | tool | scrape | finish | give_up",
   "rag_query": "<query>",                                       // when action=rag_search
   "db_query": "<natural-language data question>",               // when action=db_query
   "connection_ids": ["<id>"],                                   // optional, with db_query
+  "scrape": {{"url":"<url>","description":"<which columns/fields to extract>",
+             "max_pages":25,"single_page":false}},               // when action=scrape
   "tool": {{"provider":"<p>","action":"<a>","params":{{...}}}},    // when action=tool
   "answer": "<the complete final answer for the user>",          // when action=finish
   "reason": "<why it cannot be done>"                            // when action=give_up
@@ -371,18 +377,50 @@ class AgenticLoop:
         hits = sum(1 for s in signals if s in p)
         return hits == 0 and words <= 22
 
+    def _is_complex_question(self, prompt: str, deep: bool) -> bool:
+        """True → this question needs Opus (the top tier). Deep research always does.
+        Otherwise it's the multi-step / multi-source asks: several chained signals, an
+        explicit multi-step delivery, or a genuinely long prompt. Moderate questions that
+        are neither simple nor complex fall to Sonnet — near-Opus quality, ~40% cheaper."""
+        if deep:
+            return True
+        p = (prompt or "").lower()
+        words = len(p.split())
+        # Chaining / fan-out signals: the same vocabulary _is_simple_question screens on.
+        chain = (
+            "and then", "after that", "for each", "every ", "all of", "step by step",
+            "and send", "and post", "and email", "download and", "fetch and", "list all",
+        )
+        compare = (" compare", " across", " vs ", " versus ", "analy", "why ", "how does")
+        hits = sum(1 for s in chain if s in p) + sum(1 for s in compare if s in p)
+        return hits >= 2 or words > 60
+
     def _resolve_model(self, prompt: str, deep: bool, mode: str) -> Optional[str]:
-        """Pick the Claude model for THIS question (per-question tiering, Decision A):
-          'opus'  → always Opus       'haiku' → always Haiku
-          'auto'  → simple → Haiku, complex/deep → Opus
+        """DEPRECATED for the loop — kept as a synchronous, no-LLM fallback.
+
+        run_stream() now routes through app.orchestration.model_router (one Haiku call
+        classifies the request). This pure-heuristic version stays for callers that
+        cannot await, and its `_is_simple_question`/`_is_complex_question` helpers are
+        what the router falls back to when the classifier fails.
+
+        Pick the Claude model for THIS question (per-question tiering, Decision A):
+          'opus' / 'sonnet' / 'haiku' → always that tier
+          'auto' → simple → Haiku, moderate → Sonnet, complex/deep → Opus
         Returns the model id to force for every LLM call in this question's loop."""
         s = get_settings()
         mode = (mode or "auto").strip().lower()
         if mode == "haiku":
             return s.anthropic_model_fast
+        if mode == "sonnet":
+            return s.anthropic_model_mid
         if mode == "opus":
             return s.anthropic_model
-        return s.anthropic_model_fast if self._is_simple_question(prompt, deep) else s.anthropic_model
+        # auto — three-way split
+        if self._is_simple_question(prompt, deep):
+            return s.anthropic_model_fast
+        if self._is_complex_question(prompt, deep):
+            return s.anthropic_model
+        return s.anthropic_model_mid
 
     # ── Phase 1 — deterministic plan ─────────────────────────────────────────────
     def _plan_directive(self, prompt: str, has_prior: bool) -> str:
@@ -616,7 +654,17 @@ class AgenticLoop:
         deep = bool(deep_research)
         # Per-question model tier — resolved ONCE so the WHOLE loop for this question
         # runs on a single model (Decision A). Every gateway call below passes this.
-        self._model_override = self._resolve_model(prompt, deep, model_mode)
+        # The orchestration-layer router owns the choice: a manual pick wins outright,
+        # otherwise one tiny Haiku call classifies the request (falling back to the
+        # keyword heuristics below if that call fails/times out).
+        from app.orchestration.model_router import get_model_router, tier_display
+
+        _routing = await get_model_router().route(
+            prompt, deep, model_mode,
+            heuristic_simple=self._is_simple_question,
+            heuristic_complex=self._is_complex_question,
+        )
+        self._model_override = _routing.model
         # Adaptive mode → auto-pick the cap by complexity (bounded by the manual ceiling);
         # optionally via a tiny LLM classifier (smarter, one extra fast call) instead of the
         # keyword heuristic. Otherwise the fixed manual value, with the classic deep boost.
@@ -662,8 +710,9 @@ class AgenticLoop:
         )
 
         yield _think("start", "Understanding the goal", prompt, "🎯", "done")
-        _tier = "Haiku · fast" if "haiku" in (self._model_override or "").lower() else "Opus · deep"
-        yield _think("model", f"Model · {_tier}", self._model_override or "", "🧬", "done")
+        # Show WHY this tier was picked, not just which — Auto is otherwise a black box.
+        _detail = f"{_routing.reason} · {self._model_override or ''}".strip(" ·")
+        yield _think("model", f"Model · {tier_display(_routing.tier)}", _detail, "🧬", "done")
         if deep:
             yield _think("start", "Deep research mode — multiple sources, freshest data", "", "🧠", "done")
         # Phase 5 — surface the deterministic plan in the reasoning timeline, so the user can
@@ -904,6 +953,50 @@ class AgenticLoop:
                     state.gathered += 1
                 yield _think("retrieve", "Document search complete", obs[:400], "📚", "done")
                 state.scratchpad.append(f"Thought: {thought}\nAction: rag_search({q})\nObservation: {obs[:_OBS_LIMIT]}")
+                continue
+
+            # ── SCRAPE (website → structured table → CSV/XLSX → connection) ──
+            # Streams its own progress steps into this same timeline, then hands the
+            # controller a compact observation so it can finish with a real summary.
+            if action == "scrape":
+                from app.services.scraper import scrape_to_table
+
+                spec = decision.get("scrape") or {}
+                if isinstance(spec, str):
+                    spec = {"url": spec}
+                s_url = (spec.get("url") or "").strip()
+                if not s_url:
+                    state.scratchpad.append(
+                        "Observation: ERROR — scrape needs a 'url'. Provide "
+                        '{"action":"scrape","scrape":{"url":"https://…","description":"…"}}.')
+                    continue
+
+                result: dict = {}
+                async for evt in scrape_to_table(
+                    url=s_url,
+                    description=(spec.get("description") or state.prompt),
+                    max_pages=int(spec.get("max_pages") or 25),
+                    single_page=bool(spec.get("single_page")),
+                ):
+                    if evt.get("type") == "scrape_result":
+                        result = evt.get("data") or {}
+                        yield evt          # the UI renders this as the result card
+                    else:
+                        yield evt          # live thinking steps
+
+                if result.get("ok"):
+                    obs = (f"Scraped {result.get('pages')} page(s) from {result.get('host')} → "
+                           f"{result.get('rows')} rows × {len(result.get('columns') or [])} columns "
+                           f"({', '.join(result.get('columns') or [])}). Saved as CSV and Excel"
+                           + (" and added to the user's Connections (queryable now)."
+                              if result.get("connection_id") else ".")
+                           + " The result card with downloads is ALREADY shown to the user — "
+                             "FINISH with a one-or-two sentence summary; do NOT repeat the rows.")
+                else:
+                    obs = f"Scrape failed: {result.get('error') or 'unknown error'}"
+                state.gathered += 1
+                state.scratchpad.append(
+                    f"Thought: {thought}\nAction: scrape({s_url})\nObservation: {obs[:_OBS_LIMIT]}")
                 continue
 
             # ── DB QUERY (NL2SQL, verified; writes pause for confirmation) ──

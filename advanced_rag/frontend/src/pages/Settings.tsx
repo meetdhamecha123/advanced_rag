@@ -21,6 +21,8 @@ import { useTheme } from '@mui/material/styles';
 import type { ReactNode } from 'react';
 import { LlmEngineCard, DeepResearchBudgetCard, SchemaContextCard } from '@/components/settings/EngineSettings';
 import GlossaryManager from '@/components/settings/GlossaryManager';
+import MetricsManager from '@/components/settings/MetricsManager';
+import AccuracyBenchmark from '@/components/settings/AccuracyBenchmark';
 
 // A health component's status string → chip severity. Many healthy states aren't the
 // literal "ok": a circuit breaker reports "closed" (healthy), the gateway reports
@@ -114,6 +116,14 @@ export default function Settings() {
         </Grid>
         <Grid size={12}>
           <GlossaryManager />
+        </Grid>
+        {/* Certified metrics + the harness that proves they help. Ordered this way on
+            purpose: define the metric, then measure whether accuracy actually moved. */}
+        <Grid size={12}>
+          <MetricsManager />
+        </Grid>
+        <Grid size={12}>
+          <AccuracyBenchmark />
         </Grid>
       </Grid>
 

@@ -34,6 +34,51 @@ def init_db():
             CREATE TABLE IF NOT EXISTS dashboard_settings (
               connection_id TEXT PRIMARY KEY, theme TEXT, updated_at TEXT
             );
+
+            -- ── Accuracy benchmark ────────────────────────────────────────────
+            -- Question → expected result, per connection. The suite is scored by
+            -- EXECUTION match (run both, compare result sets) rather than string
+            -- equality, because many different SQL strings are equally correct.
+            CREATE TABLE IF NOT EXISTS eval_cases (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              question TEXT NOT NULL,
+              expected_sql TEXT,          -- gold SQL; its RESULT is the thing compared
+              expected_value TEXT,        -- optional literal answer for scalar questions
+              tags TEXT,                  -- comma-separated, e.g. "metric,join"
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_eval_conn ON eval_cases(connection_id);
+
+            CREATE TABLE IF NOT EXISTS eval_runs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              connection_id TEXT NOT NULL,
+              label TEXT,                 -- e.g. "baseline" / "with-metrics"
+              total INTEGER, passed INTEGER, failed INTEGER, errored INTEGER,
+              accuracy REAL,
+              details TEXT,               -- JSON per-case outcomes
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_evalrun_conn ON eval_runs(connection_id);
+
+            -- ── Certified metrics (semantic layer) ────────────────────────────
+            -- A metric is an AUTHORITATIVE SQL expression for a business term, so
+            -- "revenue" compiles to the same SQL every time instead of the model
+            -- re-deriving it. grain/filters/synonyms capture the rules that silently
+            -- produce wrong answers (fan-out double counting, forgotten exclusions).
+            CREATE TABLE IF NOT EXISTS certified_metrics (
+              connection_id TEXT NOT NULL,
+              name TEXT NOT NULL,         -- canonical metric name, e.g. "revenue"
+              sql_expr TEXT NOT NULL,     -- e.g. "SUM(o.amount)"
+              base_table TEXT,            -- e.g. "orders o"
+              joins TEXT,                 -- e.g. "JOIN customers c ON c.id = o.customer_id"
+              filters TEXT,               -- e.g. "o.status <> 'refunded'"
+              grain TEXT,                 -- e.g. "one row per order"
+              synonyms TEXT,              -- comma-separated: "sales,turnover"
+              description TEXT,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY (connection_id, name)
+            );
         """)
         conn.commit()
     logger.info(f"Initialized metadata_store at {DB_PATH}")
@@ -109,5 +154,111 @@ async def delete_glossary_term(connection_id: str, term: str):
             conn.execute("DELETE FROM glossary WHERE connection_id = ? AND term = ?", (connection_id, term))
             conn.commit()
     await asyncio.to_thread(_delete)
+
+# ── Certified metrics (semantic layer) ───────────────────────────────────────
+
+async def upsert_metric(connection_id: str, name: str, sql_expr: str, base_table: str = "",
+                        joins: str = "", filters: str = "", grain: str = "",
+                        synonyms: str = "", description: str = ""):
+    def _up():
+        import datetime
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO certified_metrics
+                  (connection_id, name, sql_expr, base_table, joins, filters, grain,
+                   synonyms, description, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+            """, (connection_id, name.strip().lower(), sql_expr, base_table, joins,
+                  filters, grain, synonyms, description,
+                  datetime.datetime.utcnow().isoformat()))
+            conn.commit()
+    await asyncio.to_thread(_up)
+
+
+async def get_metrics(connection_id: str) -> list[dict]:
+    def _get():
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM certified_metrics WHERE connection_id = ? ORDER BY name",
+                (connection_id,)).fetchall()
+            return [dict(r) for r in rows]
+    return await asyncio.to_thread(_get)
+
+
+async def delete_metric(connection_id: str, name: str):
+    def _del():
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("DELETE FROM certified_metrics WHERE connection_id = ? AND name = ?",
+                         (connection_id, name.strip().lower()))
+            conn.commit()
+    await asyncio.to_thread(_del)
+
+
+# ── Accuracy benchmark ───────────────────────────────────────────────────────
+
+async def add_eval_case(connection_id: str, question: str, expected_sql: str = "",
+                        expected_value: str = "", tags: str = "") -> int:
+    def _add():
+        import datetime
+        with sqlite3.connect(DB_PATH) as conn:
+            cur = conn.execute("""
+                INSERT INTO eval_cases (connection_id, question, expected_sql,
+                                        expected_value, tags, created_at)
+                VALUES (?,?,?,?,?,?)
+            """, (connection_id, question, expected_sql, expected_value, tags,
+                  datetime.datetime.utcnow().isoformat()))
+            conn.commit()
+            return cur.lastrowid
+    return await asyncio.to_thread(_add)
+
+
+async def get_eval_cases(connection_id: str) -> list[dict]:
+    def _get():
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM eval_cases WHERE connection_id = ? ORDER BY id",
+                (connection_id,)).fetchall()
+            return [dict(r) for r in rows]
+    return await asyncio.to_thread(_get)
+
+
+async def delete_eval_case(case_id: int):
+    def _del():
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute("DELETE FROM eval_cases WHERE id = ?", (case_id,))
+            conn.commit()
+    await asyncio.to_thread(_del)
+
+
+async def save_eval_run(connection_id: str, label: str, total: int, passed: int,
+                        failed: int, errored: int, accuracy: float, details: list) -> int:
+    def _save():
+        import datetime
+        with sqlite3.connect(DB_PATH) as conn:
+            cur = conn.execute("""
+                INSERT INTO eval_runs (connection_id, label, total, passed, failed,
+                                       errored, accuracy, details, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+            """, (connection_id, label, total, passed, failed, errored, accuracy,
+                  json.dumps(details)[:200000], datetime.datetime.utcnow().isoformat()))
+            conn.commit()
+            return cur.lastrowid
+    return await asyncio.to_thread(_save)
+
+
+async def get_eval_runs(connection_id: str, limit: int = 20) -> list[dict]:
+    def _get():
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("""
+                SELECT id, connection_id, label, total, passed, failed, errored,
+                       accuracy, created_at
+                FROM eval_runs WHERE connection_id = ? ORDER BY id DESC LIMIT ?
+            """, (connection_id, limit)).fetchall()
+            return [dict(r) for r in rows]
+    return await asyncio.to_thread(_get)
+
 
 # Dashboard panels and settings can be implemented fully in Phase 3
