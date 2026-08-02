@@ -24,8 +24,10 @@ export default function AppShell() {
   useKeyboardShortcuts();
 
   const isWorkspace = location.pathname === '/';
-  const isDatabase = location.pathname === '/database';
-  const isFullWidth = isWorkspace || isDatabase;
+  // The Agent owns its own 3-panel chrome (connections rail / grid / chat), so it
+  // needs the same edge-to-edge treatment the old Database page had.
+  const isAgent = location.pathname === '/agent';
+  const isFullWidth = isWorkspace || isAgent;
 
   return (
     <Box sx={{ display: 'flex', height: '100vh', overflow: 'hidden', bgcolor: 'background.default' }}>

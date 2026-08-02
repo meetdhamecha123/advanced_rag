@@ -14,7 +14,6 @@ export const routeLoaders = {
   '/documents/:id': () => import('@/pages/DocumentDetail'),
   '/settings':      () => import('@/pages/Settings'),
   '/monitoring':    () => import('@/pages/Monitoring'),
-  '/database':      () => import('@/pages/Database'),
   '/integrations':  () => import('@/pages/Integrations'),
   '/agent':         () => import('@/pages/Agent'),
 } as const;

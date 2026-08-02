@@ -15,7 +15,6 @@ import {
   AutoAwesome as LogoIcon,
   WorkspacesRounded as WorkspaceIcon,
   MonitorHeartRounded as MonitorIcon,
-  StorageRounded as DatabaseIcon,
   ExtensionRounded as IntegrationsIcon,
   AutoAwesomeRounded as AgentIcon,
   DarkMode,
@@ -41,7 +40,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard',    path: '/dashboard',     label: 'Dashboard',        icon: DashboardIcon,    panelId: null },
   { id: 'documents',    path: '/documents',     label: 'Documents',        icon: DocsIcon,         panelId: null },
   { id: 'monitoring',   path: '/monitoring',    label: 'Monitoring',       icon: MonitorIcon,      panelId: null },
-  { id: 'database',     path: '/database',      label: 'Database',         icon: DatabaseIcon,     panelId: null },
   { id: 'integrations', path: '/integrations',  label: 'Integrations',     icon: IntegrationsIcon, panelId: null },
   { id: 'agent',        path: '/agent',         label: 'Agent',            icon: AgentIcon,        panelId: null },
 ];

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // import { ReactQueryDevtools } from '@tanstack/react-query-devtools'; // enable for query debugging
 import { ThemeProvider } from '@mui/material/styles';
@@ -21,7 +21,6 @@ const Documents     = lazy(routeLoaders['/documents']);
 const DocumentDetail = lazy(routeLoaders['/documents/:id']);
 const Settings      = lazy(routeLoaders['/settings']);
 const Monitoring    = lazy(routeLoaders['/monitoring']);
-const Database      = lazy(routeLoaders['/database']);
 const Integrations  = lazy(routeLoaders['/integrations']);
 const Agent         = lazy(routeLoaders['/agent']);
 
@@ -120,14 +119,11 @@ export default function App() {
                       </Suspense>
                     }
                   />
-                  <Route
-                    path="database"
-                    element={
-                      <Suspense fallback={<PageLoader />}>
-                        <Database />
-                      </Suspense>
-                    }
-                  />
+                  {/* The standalone Database page was removed: the Agent already mounts
+                      ConnectionList, DataGrid, QueryPanel and ConnectionDialog against the
+                      same store, so it was a second copy of the same UI. Redirect (rather
+                      than drop the route) so old bookmarks don't 404. */}
+                  <Route path="database" element={<Navigate to="/agent" replace />} />
                   <Route
                     path="integrations"
                     element={

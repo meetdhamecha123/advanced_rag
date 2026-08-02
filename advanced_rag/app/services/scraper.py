@@ -17,6 +17,7 @@ timeline shows real progress instead of a silent spinner.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import json
 import re
@@ -36,6 +37,19 @@ MAX_PAGES_HARD_CAP = 50
 DEFAULT_PAGES = 25
 # Politeness: minimum gap between our own (Path B) page fetches.
 _POLITE_DELAY_SECONDS = 0.5
+
+# Known pagination URL shapes, tried in order against the entry URL. Each entry is
+# (regex over the url, template with {n}). The regex must match the FIRST page so we
+# can rewrite it into pages 1..N; the template reproduces the url with n substituted.
+#   /catalogue/page-1.html   → /catalogue/page-{n}.html
+#   ?page=1 / &p=2           → same key, n substituted
+_PAGINATION_PATTERNS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"^(?P<pre>.*/)page-(?P<n>\d+)(?P<post>\.html?)$", re.I), "{pre}page-{n}{post}"),
+    (re.compile(r"^(?P<pre>.*/)page/(?P<n>\d+)/?$", re.I), "{pre}page/{n}"),
+    (re.compile(r"^(?P<pre>.*[?&](?:page|p|pg)=)(?P<n>\d+)(?P<post>.*)$", re.I), "{pre}{n}{post}"),
+]
+# Entry-page suffixes that stand in for "page 1" of a catalogue.
+_INDEX_SUFFIXES = ("index.html", "index.htm", "")
 
 
 def _think(phase: str, title: str, detail: str, icon: str, status: str) -> dict:
@@ -152,6 +166,124 @@ async def _extract_rows_llm(markdown: str, spec: dict, url: str) -> list[dict]:
         return []
 
 
+def build_page_urls(url: str, max_pages: int) -> list[str]:
+    """Expand a catalogue entry URL into explicit page URLs, or [] if not paginated.
+
+    Returning [] is meaningful: it means "this doesn't look like numbered pagination,
+    use the crawler instead". We only claim pagination when the shape is unambiguous,
+    because guessing wrong produces a list of 404s rather than a smaller result.
+
+    Handles the common case where the entry URL is the *index* of a catalogue
+    (`/catalogue/`, `/catalogue/index.html`) whose real first page is `page-1.html`.
+    """
+    if max_pages <= 1 or not url:
+        return []
+
+    # 1. The URL already carries a page number → rewrite it across the range.
+    for rx, tpl in _PAGINATION_PATTERNS:
+        m = rx.match(url)
+        if not m:
+            continue
+        g = m.groupdict()
+        start = int(g["n"])
+        out = []
+        for i in range(max_pages):
+            parts = {k: v for k, v in g.items() if v is not None}
+            parts["n"] = str(start + i)
+            out.append(tpl.format(**parts))
+        return out
+
+    # 2. A directory-ish entry URL: probe the conventional `page-N.html` sibling.
+    #    Only used when it actually resolves (checked by the caller), so a site that
+    #    doesn't follow the convention falls through to crawling.
+    p = urlparse(url)
+    path = p.path or "/"
+    for suffix in _INDEX_SUFFIXES:
+        if suffix and not path.endswith(suffix):
+            continue
+        base = path[: -len(suffix)] if suffix else path
+        if not base.endswith("/"):
+            base += "/"
+        cand = f"{p.scheme}://{p.netloc}{base}page-{{n}}.html"
+        return [cand.format(n=i) for i in range(1, max_pages + 1)]
+    return []
+
+
+async def _verify_page_urls(candidates: list[str]) -> list[str]:
+    """Keep the leading run of candidate page URLs that actually exist.
+
+    build_page_urls() infers a URL *shape*; this confirms it against the live site
+    before we commit the page budget to it. Verification stops at the first miss and
+    returns the prefix: catalogues end (page-51 404s on a 50-page site), and a gap
+    means the pattern guess was wrong. Returning [] sends the caller to the crawler.
+    """
+    import httpx
+
+    good: list[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as c:
+            for u in candidates:
+                try:
+                    r = await c.head(u)
+                    # Some servers don't implement HEAD; confirm with a ranged GET.
+                    if r.status_code >= 400:
+                        r = await c.get(u, headers={"Range": "bytes=0-0"})
+                    if r.status_code >= 400:
+                        break
+                except Exception:
+                    break
+                good.append(u)
+    except Exception as e:
+        logger.warning(f"pagination probe failed ({e}); falling back to crawl")
+        return []
+    # A single confirmed page is not evidence of pagination — that's just the entry
+    # page, and the crawler handles it better.
+    return good if len(good) >= 2 else []
+
+
+def include_paths_for(url: str) -> list[str]:
+    """Regexes restricting a crawl to the entry URL's own section.
+
+    Without this the crawler leaves the catalogue and spends the page budget on
+    unrelated parts of the site. Scoping to the entry directory keeps `limit`
+    meaningful. Empty list = no useful constraint (crawl the whole host).
+    """
+    path = (urlparse(url).path or "/").rsplit("/", 1)[0]
+    if not path or path == "/":
+        return []
+    return [f"^{re.escape(path)}/.*"]
+
+
+def _row_fingerprint(row: dict) -> str:
+    """Stable identity for a row, used to drop duplicates.
+
+    Crawls legitimately revisit content (a listing page and a detail page describe
+    the same item), and a retried page re-emits its rows. Without dedupe the table
+    silently inflates — the user sees 'more data' that is actually the same data.
+    Values are normalised so trivial whitespace/case differences don't defeat it.
+    """
+    parts = []
+    for k in sorted(row.keys()):
+        v = row.get(k)
+        parts.append(f"{_norm_key(k)}={' '.join(str(v).lower().split())}")
+    return "|".join(parts)
+
+
+def dedupe_rows(rows: list[dict]) -> list[dict]:
+    """Drop exact-duplicate rows, preserving first-seen order."""
+    seen: set[str] = set()
+    out: list[dict] = []
+    for r in rows:
+        if not r:
+            continue
+        fp = _row_fingerprint(r)
+        if fp in seen:
+            continue
+        seen.add(fp)
+        out.append(r)
+    return out
+
+
 def _coerce_rows(obj: Any) -> list[dict]:
     """Normalize whatever the extractor returned into a list of flat dicts."""
     if isinstance(obj, dict):
@@ -248,14 +380,33 @@ def write_outputs(rows: list[dict], columns: list[str], base_name: str) -> dict:
 
 
 async def register_connection(csv_path: str, name: str) -> Optional[str]:
-    """Register the scraped CSV as a DB connection.
+    """Register the scraped CSV as a DB connection, REPLACING a prior scrape of the
+    same source rather than stacking another entry.
 
     This is the payoff: once registered it appears in the Connections rail and the
     EXISTING NL2SQL / charts / dashboard / PDF chain works on scraped data with no
-    new code. Best-effort — a failure here doesn't invalidate the files.
+    new code.
+
+    Re-scraping the same site is normal (you tweak the description, you retry a bad
+    run). Creating a fresh connection each time left five identical 'books.toscrape.com'
+    rows in the rail with no way to tell which held good data. Matching on `name` and
+    repointing the existing connection keeps the rail honest: one source, one entry,
+    always the latest data. Best-effort — a failure here doesn't invalidate the files.
     """
     try:
         from app.api.v1.endpoints.database import _conn_manager
+
+        for cfg in _conn_manager.list_connections():
+            if getattr(cfg, "name", None) != name:
+                continue
+            # Same source scraped again → drop the stale registration and re-add so
+            # the connector picks up the new file. Delete-then-create (rather than
+            # mutating in place) also clears any cached schema for the old CSV.
+            try:
+                await _conn_manager.delete_connection(cfg.id)
+            except Exception as e:
+                logger.warning(f"Could not replace existing scrape connection {cfg.id}: {e}")
+            break
 
         cfg = await _conn_manager.create_connection(
             name=name, connector_type="csv", file_path=csv_path)
@@ -323,28 +474,93 @@ async def scrape_to_table(
         pages_done = 1
         yield _think("scrape", f"Scraped 1 page · {len(rows)} rows", url, "📄", "done")
     else:
-        # ── crawl: Path A with live polling ──
-        yield _think("scrape", f"Crawling {host}", f"up to {max_pages} pages", "🕷️", "running")
-        job_id = await client.crawl_start(url, max_pages, spec["json_schema"], description)
-        page_docs: list[dict] = []
-        if job_id:
-            async for snap in client.crawl_watch(job_id):
-                pages_done = snap["completed"]
-                total = snap["total"] or max_pages
-                page_docs = snap["data"] or page_docs
-                status = snap["status"]
-                if status == "completed":
-                    yield _think("scrape", f"Crawled {pages_done} pages", host, "🕷️", "done")
-                elif status in ("failed", "cancelled"):
-                    yield _think("scrape", f"Crawl {status}", host, "⚠️", "error")
-                else:
-                    yield _think("scrape", f"Scraped {pages_done}/{total} pages", host, "📄", "running")
+        # ── Preferred: PAGINATION MODE ──
+        # If the entry URL exposes numbered pages, fetch exactly those. Link-discovery
+        # crawling is the wrong tool for a numbered catalogue: it walks breadth-first
+        # into item-detail pages (which yield ~1 row each) and never reaches page 2,
+        # producing a handful of rows that look like the same page scraped repeatedly.
+        candidates = build_page_urls(url, max_pages)
+        page_urls = await _verify_page_urls(candidates) if candidates else []
 
-            # Harvest Path A's server-side extraction.
-            for doc in page_docs:
-                rows.extend(_coerce_rows(doc.get("json")))
-            if rows:
-                yield _think("scrape", f"Extracted {len(rows)} rows", "server-side (no LLM tokens)", "🧪", "done")
+        if page_urls:
+            yield _think("scrape", f"Paginated site detected · {len(page_urls)} pages",
+                         f"{host} · fetching pages directly", "🧭", "running")
+            done = 0
+
+            async def _progress(u: str, got: Optional[dict]) -> None:
+                nonlocal done
+                done += 1
+
+            results = await client.scrape_json_many(
+                page_urls, spec["json_schema"], description, on_page=_progress)
+
+            empty_pages = 0
+            for page_url, data in results:
+                got = _coerce_rows(data)
+                if not got:
+                    empty_pages += 1
+                rows.extend(got)
+            pages_done = sum(1 for _, d in results if d is not None)
+            yield _think("scrape", f"Fetched {pages_done}/{len(page_urls)} pages · {len(rows)} rows",
+                         "server-side extraction", "🧪", "done")
+
+            # Per-page LLM fallback for the pages Path A couldn't parse, so one bad
+            # page doesn't silently shrink the table.
+            if empty_pages and empty_pages < len(page_urls):
+                used_fallback = True
+                yield _think("scrape", f"Re-extracting {empty_pages} empty page(s)",
+                             "fast model", "⚠️", "running")
+                for page_url, data in results:
+                    if _coerce_rows(data):
+                        continue
+                    md = await client.scrape(page_url)
+                    if md:
+                        rows.extend(await _extract_rows_llm(md, spec, page_url))
+                    await asyncio.sleep(_POLITE_DELAY_SECONDS)
+                yield _think("scrape", f"Recovered to {len(rows)} rows", "per-page fallback", "🧪", "done")
+
+        # ── Fallback: link-discovery CRAWL (non-paginated sites) ──
+        page_docs: list[dict] = []
+        if not rows:
+            yield _think("scrape", f"Crawling {host}", f"up to {max_pages} pages", "🕷️", "running")
+            job_id = await client.crawl_start(
+                url, max_pages, spec["json_schema"], description,
+                include_paths=include_paths_for(url))
+            if job_id:
+                async for snap in client.crawl_watch(job_id):
+                    pages_done = snap["completed"]
+                    total = snap["total"] or max_pages
+                    # Accumulate: crawl_watch drains the `next` cursor on the terminal
+                    # poll, so the final snapshot is the authoritative full set.
+                    page_docs = snap["data"] or page_docs
+                    status = snap["status"]
+                    if status == "completed":
+                        yield _think("scrape", f"Crawled {pages_done} pages", host, "🕷️", "done")
+                    elif status in ("failed", "cancelled"):
+                        yield _think("scrape", f"Crawl {status}", host, "⚠️", "error")
+                    else:
+                        yield _think("scrape", f"Scraped {pages_done}/{total} pages", host, "📄", "running")
+
+                # Harvest Path A's server-side extraction.
+                pages_with_rows = 0
+                for doc in page_docs:
+                    got = _coerce_rows(doc.get("json"))
+                    if got:
+                        pages_with_rows += 1
+                    rows.extend(got)
+
+                # Don't accept Path A just because it returned SOMETHING. If most
+                # crawled pages produced nothing, server-side extraction didn't fit
+                # this site's markup and Path B will do better — the old code took any
+                # non-empty result and reported a partial scrape as a success.
+                if rows and pages_with_rows * 2 < len(page_docs):
+                    yield _think("scrape",
+                                 f"Only {pages_with_rows}/{len(page_docs)} pages parsed",
+                                 "retrying with per-page extraction", "⚠️", "running")
+                    rows = []
+                elif rows:
+                    yield _think("scrape", f"Extracted {len(rows)} rows",
+                                 "server-side (no LLM tokens)", "🧪", "done")
 
         # ── Path B fallback: extract per page with the fast model ──
         if not rows and page_docs:
@@ -359,14 +575,14 @@ async def scrape_to_table(
                 yield _think("scrape", f"Extracted {i}/{len(page_docs)} · {len(rows)} rows",
                              page_url, "🧪", "running")
             yield _think("scrape", f"Extracted {len(rows)} rows", "per-page fallback", "🧪", "done")
-        elif not rows and not page_docs:
-            # Crawl itself produced nothing — try the entry page alone so the user
-            # gets something rather than an empty job.
+        elif not rows:
+            # Nothing worked (crawl empty, or pagination mode found no rows) — try the
+            # entry page alone so the user gets something rather than an empty job.
             used_fallback = True
-            yield _think("scrape", "Crawl empty — scraping entry page", url, "⚠️", "running")
+            yield _think("scrape", "Nothing extracted — scraping entry page", url, "⚠️", "running")
             md = await client.scrape(url)
             rows = await _extract_rows_llm(md, spec, url)
-            pages_done = 1 if md else 0
+            pages_done = max(pages_done, 1 if md else 0)
 
     if not rows:
         yield _think("scrape", "No rows found", host, "🚫", "error")
@@ -379,6 +595,13 @@ async def scrape_to_table(
     # Align extractor key names onto the schema first — otherwise a 'name' vs
     # 'product_name' mismatch writes a column of blanks that looks like a failure.
     rows = align_rows(rows, columns)
+    # Then dedupe: overlapping pages and Path-B retries legitimately re-emit rows, and
+    # a table that silently double-counts is worse than one that's honestly smaller.
+    before = len(rows)
+    rows = dedupe_rows(rows)
+    if before != len(rows):
+        yield _think("scrape", f"Removed {before - len(rows)} duplicate rows",
+                     f"{len(rows)} unique", "🧹", "done")
     yield _think("scrape", "Building table", f"{len(rows)} rows × {len(columns)} columns", "📊", "running")
     out = write_outputs(rows, columns, _slug(host))
     conn_id = await register_connection(out["csv_path"], f"{host} (scraped)")
