@@ -2,6 +2,7 @@
  * TopBar — compact 34px header with breadcrumb, search trigger, and model badge.
  */
 
+import SynapseLogo from '@/components/common/SynapseLogo';
 import {
   AppBar,
   Toolbar,
@@ -37,7 +38,7 @@ export default function TopBar() {
 
   const pathSegments = location.pathname.split('/').filter(Boolean);
   const basePath = pathSegments.length ? `/${pathSegments[0]}` : '/';
-  const routeInfo = ROUTE_MAP[basePath] ?? { label: 'Advanced RAG' };
+  const routeInfo = ROUTE_MAP[basePath] ?? { label: 'Synapse' };
 
   const borderCol = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
 
@@ -60,18 +61,20 @@ export default function TopBar() {
       <Toolbar disableGutters sx={{ px: 1.5, gap: 0.75 }}>
         {/* Breadcrumb */}
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-          <Typography
+          <Box
+            onClick={() => navigate('/')}
             sx={{
-              fontSize: '0.72rem', fontWeight: 500,
-              color: theme.palette.text.disabled,
-              cursor: 'pointer',
-              '&:hover': { color: theme.palette.text.secondary },
+              display: 'flex', alignItems: 'center', gap: 0.6,
+              cursor: 'pointer', color: theme.palette.text.secondary,
+              '&:hover': { color: theme.palette.primary.main },
               transition: 'color 0.12s',
             }}
-            onClick={() => navigate('/')}
           >
-            Advanced RAG
-          </Typography>
+            <SynapseLogo size={15} title={null} />
+            <Typography sx={{ fontSize: '0.74rem', fontWeight: 600, letterSpacing: '0.01em' }}>
+              Synapse
+            </Typography>
+          </Box>
           <ChevronRight sx={{ fontSize: 13, color: theme.palette.text.disabled }} />
           <Typography sx={{ fontSize: '0.72rem', fontWeight: 600, color: theme.palette.text.primary }}>
             {routeInfo.label}
