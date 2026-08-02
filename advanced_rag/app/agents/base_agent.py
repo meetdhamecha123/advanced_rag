@@ -13,7 +13,7 @@ Each agent reads its inputs from the context and writes its outputs back.
 import time
 from abc import ABC, abstractmethod
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 from loguru import logger
 
@@ -153,6 +153,7 @@ class BaseAgent(ABC):
         prompt: str,
         system_instruction: Optional[str] = None,
         task_type: Optional[str] = None,
+        context: Optional[Any] = None,
     ) -> str:
         """
         Convenience method for making LLM calls through the gateway.
@@ -169,14 +170,22 @@ class BaseAgent(ABC):
             system_instruction: Optional system message.
             task_type: Optional task category for model routing.
                        One of: "classify", "synthesize", "code", "reason", "general".
+            context: Optional AgentContext. When it carries a `model_override`, that
+                     model is forced for this call — this is how the per-question tier
+                     chosen by the ModelRouter reaches the individual agents. Passing
+                     no context preserves the previous task-based routing exactly.
         """
         from app.llm.task_router import TaskType
         tt = TaskType(task_type) if task_type else None
+
+        override = getattr(context, "model_override", None) if context else None
+        kwargs = {"model_override": override} if override else {}
 
         response = await self._gateway.generate_full(
             prompt=prompt,
             system_instruction=system_instruction,
             task_type=tt,
+            **kwargs,
         )
 
         # Store metadata for thinking trace

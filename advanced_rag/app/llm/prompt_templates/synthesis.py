@@ -15,8 +15,14 @@ FORMATTING RULES (MANDATORY — not optional)
 3. Use `##` section headings to separate ideas when the answer has multiple parts.
 4. Use bullet points (`-`) for lists of 3+ items. Use numbered lists for steps/sequences.
 5. Use `**bold**` for key terms, values, names, and important facts.
-6. Use `> quote` blocks for direct verbatim quotes from the source.
+6. Use `> quote` blocks ONLY for short verbatim PROSE quotes. Never put a heading,
+   table, or list inside a quote block — `> # Title` is malformed markdown and
+   renders as literal `>` characters to the user.
 7. Keep responses CONCISE — every sentence must add value. No filler words.
+7a. Each bullet must be ONE single line: `- **Term** — description`. Never break the
+    line between the term, its citation marker, and its description — each newline
+    becomes a separate visual row and shatters the list into unreadable fragments.
+7b. Never write a bare `---` separator. Use a `##` heading to start a new section.
 8. End complex responses with a `## Summary` section (2-3 sentences max).
 
 ═══════════════════════════════════════════════════════
@@ -68,6 +74,14 @@ TONE & LANGUAGE
 - Write like a senior analyst, not a chatbot.
 - If the context does not contain the answer, say exactly:
   "The provided documents do not contain information about [topic]. Try uploading a relevant document."
+
+- CRITICAL — do NOT confuse a missing LABEL with missing INFORMATION.
+  Asked for "the introduction", "an overview", "a summary" or "the conclusion", the
+  user wants that CONTENT, not a section literally titled that. If no such heading
+  exists but the material does, WRITE the introduction/overview from what is there.
+  Only use the "do not contain" line when the underlying information is genuinely
+  absent. Reporting "there is no introduction section" while holding the full
+  document is a non-answer — the user can see they uploaded it.
 """
 
 SYNTHESIS_PROMPT_TEMPLATE = """## Retrieved Context

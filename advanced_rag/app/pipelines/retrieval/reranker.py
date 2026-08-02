@@ -4,6 +4,7 @@ More accurate than bi-encoder similarity but slower — applied AFTER initial re
 Uses sentence-transformers CrossEncoder.
 """
 
+import math
 from typing import Optional
 from loguru import logger
 
@@ -79,9 +80,20 @@ class Reranker:
         try:
             scores = Reranker._model.predict(pairs)
 
-            # Update chunk scores and sort
+            # Update chunk scores and sort.
+            #
+            # ms-marco cross-encoders emit RAW LOGITS — unbounded, and routinely
+            # negative for perfectly relevant passages. Downstream, filter_by_threshold
+            # compares chunk.score against thresholds calibrated for 0–1 similarity
+            # (0.1–0.25). Writing the logit straight into chunk.score therefore
+            # silently discarded almost every real content chunk: on a RAG-types
+            # document the rows scored -3.2 to -6.3 and only the title survived, so
+            # retrieval reported "0 chunks" while holding 14. Squashing through a
+            # sigmoid puts the score back on the scale the thresholds assume while
+            # preserving the ranking exactly (sigmoid is monotonic).
             for chunk, score in zip(chunks, scores):
-                chunk.score = float(score)
+                chunk.score = 1.0 / (1.0 + math.exp(-float(score)))
+                chunk.metadata["rerank_logit"] = float(score)
                 chunk.metadata["reranked"] = True
 
             chunks.sort(key=lambda c: c.score, reverse=True)

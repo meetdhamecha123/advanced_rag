@@ -41,6 +41,7 @@ class SynthesisAgent(BaseAgent):
                 prompt=user_prompt,
                 system_instruction=SYNTHESIS_SYSTEM_PROMPT,
                 task_type="synthesize",
+                context=context,
             )
 
             # Strip any [Source N] or [Source N, p.X] markers the LLM still emits
@@ -119,6 +120,11 @@ class SynthesisAgent(BaseAgent):
         )
         # Clean up multiple spaces left by removed markers
         text = re.sub(r'  +', ' ', text)
+        # Repair punctuation orphaned by the removals above. "a title page [10][12]:"
+        # becomes "a title page :" and then, once the marker line collapses, a bare
+        # ":" stranded on its own line — which reads as a rendering glitch.
+        text = re.sub(r'[ \t]+([,;:.!?])', r'\1', text)      # space before punctuation
+        text = re.sub(r'^[ \t]*[,;:]\s*$', '', text, flags=re.M)  # punctuation-only line
         # Clean up lines that are now just whitespace
         lines = [ln.rstrip() for ln in text.splitlines()]
         # Remove consecutive blank lines

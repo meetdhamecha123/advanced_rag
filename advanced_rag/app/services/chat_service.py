@@ -359,6 +359,7 @@ class ChatService:
         document_ids: Optional[list[str]] = None,
         top_k: int = 10,
         use_reasoning: bool = True,
+        model_mode: str = "auto",
     ):
         """
         Streaming version of chat() — yields SSE events in real-time.
@@ -390,6 +391,14 @@ class ChatService:
         # Save user message first
         await self._save_message(db, session_id, "user", query)
 
+        # Resolve the model tier ONCE per question, before the graph runs, so every
+        # generative stage in this turn uses the same brain. Deciding per-stage would
+        # let one answer be part-Haiku part-Opus, which makes quality non-reproducible.
+        from app.orchestration.model_router import get_model_router
+
+        routing = await get_model_router().route(query, deep=False, mode=model_mode)
+        logger.info(f"🧬 Chat model · {routing.tier} ({routing.reason}) → {routing.model}")
+
         # Run the streaming RAG pipeline
         runner = RAGGraphRunner()
         full_answer = []
@@ -400,6 +409,7 @@ class ChatService:
             document_ids=effective_doc_ids,
             top_k=top_k,
             use_reasoning=use_reasoning,
+            model_override=routing.model,
         ):
             if event["type"] == "text":
                 full_answer.append(event["data"])

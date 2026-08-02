@@ -106,6 +106,10 @@ STRATEGY_CONFIGS = {
 # Default config if query type is unknown
 DEFAULT_CONFIG = RetrievalConfig()
 
+# When no chunk clears the score threshold, keep this many top-ranked chunks anyway.
+# Small enough to stay honest about weak relevance, large enough to answer from.
+_MIN_CHUNKS_FLOOR = 5
+
 
 class AdaptiveRetrieval:
     """
@@ -154,6 +158,23 @@ class AdaptiveRetrieval:
             c for c in chunks
             if getattr(c, "score", 0) >= threshold
         ]
+
+        # FLOOR: a threshold is meant to TRIM a result set, never to empty it.
+        # Absolute rerank scores are query-dependent — a cross-encoder can score every
+        # chunk of a perfectly relevant document below 0.1 (table-heavy pages score far
+        # lower than prose), and dropping all of them turns "here is your answer" into
+        # "I couldn't find relevant information" while the document sits right there.
+        # When nothing clears the bar, keep the best few and let synthesis judge: a
+        # weak-but-real context beats a guaranteed non-answer.
+        if not filtered and chunks:
+            ranked = sorted(chunks, key=lambda c: getattr(c, "score", 0), reverse=True)
+            keep = ranked[:_MIN_CHUNKS_FLOOR]
+            logger.info(
+                f"Adaptive threshold: nothing cleared {threshold:.2f} "
+                f"(best={getattr(keep[0], 'score', 0):.3f}) — keeping top {len(keep)} "
+                f"rather than returning an empty context"
+            )
+            return keep
 
         dropped = len(chunks) - len(filtered)
         if dropped > 0:

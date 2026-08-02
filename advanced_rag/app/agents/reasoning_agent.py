@@ -49,6 +49,7 @@ class ReasoningAgent(BaseAgent):
                 prompt=prompt,
                 system_instruction=system,
                 task_type="reason",
+                context=context,
             )
 
             self._parse_trace(response, context)

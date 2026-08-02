@@ -33,6 +33,9 @@ export default function MessageBubble({ message, onFollowUpSelect }: MessageBubb
         mb: 3,
         flexDirection: isUser ? 'row-reverse' : 'row',
         alignItems: 'flex-start',
+        // Lets the assistant bubble's overflow containers actually clip: without it
+        // a wide table stretches this row and scrolls the whole chat sideways.
+        minWidth: 0,
       }}
     >
       {/* Avatar */}
@@ -58,11 +61,20 @@ export default function MessageBubble({ message, onFollowUpSelect }: MessageBubb
         )}
       </Avatar>
 
-      {/* Content bubble */}
-      <Box sx={{ maxWidth: '72%' }}>
+      {/* Content bubble.
+          User messages stay narrow — a question reads better as a compact bubble.
+          Assistant answers take the full column: they carry tables, code blocks and
+          long lists, and a 72% cap squeezed a 16-row table into a narrow strip with
+          the rest of the row left empty. This matches the Agent, which renders answers
+          full-width through the same MarkdownRenderer. */}
+      <Box sx={{ maxWidth: isUser ? '72%' : '100%', minWidth: 0, flex: isUser ? '0 1 auto' : 1 }}>
         <Box
           sx={{
             p: 2,
+            // Wide content (tables, code) scrolls inside the bubble instead of
+            // forcing the whole chat column to scroll sideways.
+            '& table': { display: 'block', overflowX: 'auto', maxWidth: '100%' },
+            '& pre': { overflowX: 'auto', maxWidth: '100%' },
             borderRadius: isUser ? '16px 4px 16px 16px' : '4px 16px 16px 16px',
             bgcolor: isUser
               ? alpha(theme.palette.primary.main, isDark ? 0.18 : 0.1)

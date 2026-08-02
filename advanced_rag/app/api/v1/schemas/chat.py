@@ -127,3 +127,11 @@ class ChatQueryRequest(BaseModel):
     top_k: int = Field(default=10, ge=1, le=50)
     use_reasoning: bool = True
     use_cache: bool = True
+    # Model tier for this message. 'auto' lets the orchestration-layer ModelRouter
+    # classify the question and pick the cheapest tier that can answer it; naming a
+    # tier pins it. Only the *generative* stages honour this — retrieval and routing
+    # are cheap fixed-cost steps that gain nothing from a bigger model.
+    model_mode: str = Field(
+        default="auto",
+        description="Model tier: 'auto' | 'opus' | 'sonnet' | 'haiku'",
+    )

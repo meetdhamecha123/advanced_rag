@@ -11,7 +11,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
   Box, Typography, Chip, IconButton, Tooltip,
-  alpha, Popover,
+  alpha, Popover, Menu, MenuItem,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import {
@@ -27,6 +27,8 @@ import {
   Send,
   Close,
   FormatQuote,
+  KeyboardArrowDownRounded,
+  StopRounded,
 } from '@mui/icons-material';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
@@ -36,6 +38,7 @@ import { useUIStore } from '@/stores/useUIStore';
 import { useChatHistory, historyKey } from '@/hooks/useChatHistory';
 import { useCreateSession, SESSIONS_KEY } from '@/hooks/useChatSessions';
 import { chatApi } from '@/api/chat';
+import type { ModelMode } from '@/types/chat';
 import DebugPanel from '@/components/workspace/DebugPanel';
 import ThinkingPanel from '@/components/chat/ThinkingPanel';
 import FollowUpSuggestions from '@/components/chat/FollowUpSuggestions';
@@ -128,7 +131,11 @@ export default function WorkspaceChat() {
   // This is the root cause of "I couldn't find relevant information"
   // when asking about a selected document.
   const docContextKey = useMemo(() => {
-    if (selectedDocIds.length > 0) return `sel:${selectedDocIds.sort().join(',')}`;
+    // NOTE: copy before sorting. Array.sort() mutates in place, and selectedDocIds
+    // is live Zustand store state — sorting it here reordered the store during
+    // render, which could flip this key between renders and fire the reset effect
+    // below mid-conversation, nulling activeChatId and dropping the message.
+    if (selectedDocIds.length > 0) return `sel:${[...selectedDocIds].sort().join(',')}`;
     if (activeDocument) return `doc:${activeDocument.id}`;
     return 'all';
   }, [selectedDocIds, activeDocument]);
@@ -151,6 +158,20 @@ export default function WorkspaceChat() {
   // ── Track the pending query for optimistic display ──────────────────
   const [pendingQuery, setPendingQuery] = useState<string | null>(null);
 
+  // ── Model tier for this chat (mirrors the Agent's picker) ──────────
+  // 'auto' asks the backend's ModelRouter to classify the question and pick the
+  // cheapest tier that can answer it; naming a tier pins it for every generative
+  // stage of the turn.
+  const [modelMode, setModelMode] = useState<ModelMode>('auto');
+  const [modelAnchor, setModelAnchor] = useState<null | HTMLElement>(null);
+  const MODEL_OPTS: { value: ModelMode; label: string; hint: string }[] = [
+    { value: 'auto', label: '⚡ Auto', hint: 'A classifier picks the tier per question' },
+    { value: 'opus', label: '🧠 Opus', hint: 'Deep reasoning, slower' },
+    { value: 'sonnet', label: '🎯 Sonnet', hint: 'Near-Opus quality, cheaper' },
+    { value: 'haiku', label: '🍃 Haiku', hint: 'Fast, lighter' },
+  ];
+  const modelLabel = MODEL_OPTS.find((o) => o.value === modelMode)?.label ?? '⚡ Auto';
+
   // ── Live SSE streaming state ───────────────────────────────────────
   const [liveThinkingSteps, setLiveThinkingSteps] = useState<Array<{
     agent: string; step: string; icon: string; elapsed_ms?: number;
@@ -159,11 +180,24 @@ export default function WorkspaceChat() {
   const [liveAnswer, setLiveAnswer] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
 
+  // Lets the user abort a long answer mid-stream. Without it a slow question holds
+  // the composer hostage until the backend finishes.
+  const abortRef = useRef<AbortController | null>(null);
+
+  const handleStop = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
   // ── Send Message (SSE Streaming) ──────────────────────────────────
   const handleStreamSend = useCallback(async (sessionId: string, query: string) => {
     setIsStreaming(true);
     setLiveThinkingSteps([]);
     setLiveAnswer('');
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let aborted = false;
 
     try {
       const response = await chatApi.sendMessageStream(sessionId, {
@@ -171,7 +205,8 @@ export default function WorkspaceChat() {
         document_ids: getEffectiveDocIds(),
         top_k: 10,
         use_reasoning: true,
-      });
+        model_mode: modelMode,
+      }, controller.signal);
 
       if (!response.ok || !response.body) {
         throw new Error(`Stream failed: ${response.status}`);
@@ -232,21 +267,52 @@ export default function WorkspaceChat() {
         }
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Stream failed';
-      enqueueSnackbar(`Error: ${msg}`, { variant: 'error' });
+      // A user-initiated abort is not an error, so no red toast. It IS, however, a
+      // point where the server never finished: aborting the fetch cancels the SSE
+      // generator before it writes the assistant message, so nothing was persisted.
+      // Flag it so `finally` keeps the partial text on screen instead of refetching
+      // a history that contains only the question — which read as "my answer vanished".
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        aborted = true;
+        enqueueSnackbar('Stopped', { variant: 'info' });
+      } else {
+        const msg = err instanceof Error ? err.message : 'Stream failed';
+        enqueueSnackbar(`Error: ${msg}`, { variant: 'error' });
+      }
     } finally {
+      abortRef.current = null;
       setIsStreaming(false);
-      setPendingQuery(null);
-      // Reload history from DB to get the persisted messages
-      queryClient.invalidateQueries({ queryKey: historyKey(sessionId) });
+
+      if (aborted) {
+        // Stopped by the user: the server saved nothing, so there is no persisted
+        // turn to hand off to. Leave the question and whatever text had streamed in
+        // place — throwing away work the user already saw is the worst outcome, and
+        // refetching here would replace it with a transcript containing only the
+        // question. It stays until the next send or a reload.
+        queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
+        return;
+      }
+
+      // Refetch history, then clear the optimistic turn ONLY once the persisted
+      // messages are actually in the cache.
+      //
+      // Clearing on a fixed timer (the previous behaviour) raced the refetch: if the
+      // network was slower than the timeout, the optimistic turn was removed before
+      // the real one arrived and the question vanished from the transcript entirely.
+      // Awaiting the refetch makes the handoff deterministic — there is always either
+      // an optimistic turn or a persisted one on screen, never neither.
+      try {
+        await queryClient.refetchQueries({ queryKey: historyKey(sessionId) });
+      } catch {
+        // Even if the refetch fails, fall through and clear: the message is saved
+        // server-side, and leaving a stuck optimistic bubble is worse.
+      }
       queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
-      // Clear live state after a short delay (for smooth transition)
-      setTimeout(() => {
-        setLiveThinkingSteps([]);
-        setLiveAnswer('');
-      }, 300);
+      setPendingQuery(null);
+      setLiveThinkingSteps([]);
+      setLiveAnswer('');
     }
-  }, [getEffectiveDocIds, setLatestCitations, enqueueSnackbar, queryClient]);
+  }, [getEffectiveDocIds, setLatestCitations, enqueueSnackbar, queryClient, modelMode]);
 
   const handleSend = useCallback(async (overrideQuery?: string) => {
     const query = overrideQuery ?? input.trim();
@@ -498,11 +564,15 @@ export default function WorkspaceChat() {
               </Box>
               <Box
                 sx={{
-                  maxWidth: '85%',
+                  // Full width like the persisted assistant bubble — otherwise a table
+                  // renders cramped while streaming, then visibly reflows when the
+                  // message is replaced by its saved copy.
+                  flex: 1, minWidth: 120, maxWidth: '100%',
                   px: 1.25, py: 0.75,
                   borderRadius: '10px 10px 10px 2px',
                   bgcolor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-                  minWidth: 120,
+                  '& table': { display: 'block', overflowX: 'auto', maxWidth: '100%' },
+                  '& pre': { overflowX: 'auto', maxWidth: '100%' },
                 }}
               >
                 {/* Live thinking panel */}
@@ -598,24 +668,93 @@ export default function WorkspaceChat() {
               '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.4)', fontSize: '0.96rem' },
             }}
           />
-          <IconButton
-            size="small"
-            onClick={() => handleSend()}
-            disabled={!input.trim() || isSending}
-            aria-label="Send message"
-            sx={{
-              width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
-              bgcolor: (!input.trim() || isSending) ? isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)' : theme.palette.primary.main,
-              color: (!input.trim() || isSending) ? 'text.disabled' : '#fff',
-              boxShadow: (!input.trim() || isSending) ? 'none' : `0 3px 12px ${alpha(theme.palette.primary.main, 0.4)}`,
-              transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
-              '&:hover': { bgcolor: (!input.trim() || isSending) ? undefined : theme.palette.primary.dark, transform: (!input.trim() || isSending) ? undefined : 'scale(1.08)' },
-              '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
-            }}
-          >
-            <Send sx={{ fontSize: 16 }} />
-          </IconButton>
+          {isStreaming ? (
+            <Tooltip title="Stop generating">
+              <IconButton
+                size="small"
+                color="error"
+                onClick={handleStop}
+                aria-label="Stop generating"
+                sx={{
+                  width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
+                  bgcolor: alpha(theme.palette.error.main, 0.12),
+                  border: `1px solid ${alpha(theme.palette.error.main, 0.3)}`,
+                  '&:hover': { bgcolor: alpha(theme.palette.error.main, 0.22) },
+                }}
+              >
+                <StopRounded sx={{ fontSize: 18 }} />
+              </IconButton>
+            </Tooltip>
+          ) : (
+            <IconButton
+              size="small"
+              onClick={() => handleSend()}
+              disabled={!input.trim() || isSending}
+              aria-label="Send message"
+              sx={{
+                width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
+                bgcolor: (!input.trim() || isSending) ? isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)' : theme.palette.primary.main,
+                color: (!input.trim() || isSending) ? 'text.disabled' : '#fff',
+                boxShadow: (!input.trim() || isSending) ? 'none' : `0 3px 12px ${alpha(theme.palette.primary.main, 0.4)}`,
+                transition: 'all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
+                '&:hover': { bgcolor: (!input.trim() || isSending) ? undefined : theme.palette.primary.dark, transform: (!input.trim() || isSending) ? undefined : 'scale(1.08)' },
+                '&.Mui-disabled': { bgcolor: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)', color: 'text.disabled' },
+              }}
+            >
+              <Send sx={{ fontSize: 16 }} />
+            </IconButton>
+          )}
           </Box>
+
+          {/* ── Model tier picker (mirrors the Agent's composer) ────────── */}
+          <Box sx={{ display: 'flex', alignItems: 'center', mt: 0.75, px: 0.5 }}>
+            <Box
+              role="button"
+              tabIndex={0}
+              aria-haspopup="menu"
+              onClick={(e: React.MouseEvent<HTMLElement>) => setModelAnchor(e.currentTarget)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLElement>) => {
+                if (e.key === 'Enter' || e.key === ' ') setModelAnchor(e.currentTarget);
+              }}
+              sx={{
+                display: 'flex', alignItems: 'center', gap: 0.4,
+                px: 1, py: 0.4, borderRadius: 1.5, cursor: 'pointer',
+                fontSize: 11.5, fontWeight: 600, color: 'text.secondary',
+                transition: 'all .15s',
+                '&:hover': {
+                  bgcolor: alpha(theme.palette.text.primary, 0.06),
+                  color: 'text.primary',
+                },
+                outline: 'none',
+                '&:focus-visible': { boxShadow: `0 0 0 2px ${theme.palette.primary.main}` },
+              }}
+            >
+              {modelLabel}
+              <KeyboardArrowDownRounded sx={{ fontSize: 14 }} />
+            </Box>
+          </Box>
+          <Menu
+            anchorEl={modelAnchor}
+            open={Boolean(modelAnchor)}
+            onClose={() => setModelAnchor(null)}
+            anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+            transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+            slotProps={{ paper: { sx: { borderRadius: 2, minWidth: 260, mt: -0.5 } } }}
+          >
+            {MODEL_OPTS.map((o) => (
+              <MenuItem
+                key={o.value}
+                selected={o.value === modelMode}
+                onClick={() => { setModelMode(o.value); setModelAnchor(null); }}
+                sx={{ py: 0.9, alignItems: 'flex-start', flexDirection: 'column', gap: 0.15 }}
+              >
+                <Typography sx={{ fontSize: 13, fontWeight: 600 }}>{o.label}</Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ fontSize: 10.5 }}>
+                  {o.hint}
+                </Typography>
+              </MenuItem>
+            ))}
+          </Menu>
           <Typography variant="caption" color="text.disabled" sx={{ fontSize: 10, mt: 0.5, display: 'block', textAlign: 'center' }}>
             Enter to send · Shift+Enter for new line
           </Typography>

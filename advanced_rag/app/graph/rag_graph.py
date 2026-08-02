@@ -168,6 +168,7 @@ class RAGGraphRunner:
         document_ids: Optional[list[str]] = None,
         top_k: int = 10,
         use_reasoning: bool = True,
+        model_override: Optional[str] = None,
     ) -> AsyncIterator[dict]:
         """
         Streaming pipeline: Route → Retrieve → Stream Synthesize.
@@ -186,6 +187,7 @@ class RAGGraphRunner:
             document_ids=document_ids,
             top_k=top_k,
             use_reasoning=use_reasoning,
+            model_override=model_override,
         )
 
         state: RAGState = {
@@ -249,6 +251,48 @@ class RAGGraphRunner:
                     "icon": "⚠️",
                 }}
 
+        # ── Exhaustive sweep for enumeration questions ────────────────────
+        # "List ALL types of X" cannot be answered by ranked retrieval: any top_k is
+        # a cutoff, and the model can't tell a truncated context from a complete one,
+        # so it reports the subset as the whole ("the document contains only these 4").
+        # Here we cover every chunk instead of ranking, and hand synthesis a verified
+        # inventory to format.
+        from app.pipelines.retrieval.enumerator import (
+            enumerate_document, is_enumeration_query,
+        )
+
+        _q = context.query
+        _doc_ids = context.document_ids
+        if is_enumeration_query(_q):
+            yield {"type": "thinking", "data": {
+                "agent": "retrieval",
+                "step": "Enumeration question — sweeping the full document for completeness",
+                "icon": "🔢",
+            }}
+            try:
+                enum = await enumerate_document(
+                    query=_q,
+                    document_ids=_doc_ids,
+                    model=None,          # cheap tier; this is extraction, not reasoning
+                )
+            except Exception as e:
+                enum = None
+                logger.warning(f"enumeration sweep failed, using ranked context: {e}")
+
+            if enum and enum.ok and enum.items:
+                context.metadata["enumeration"] = {
+                    "items": enum.items,
+                    "count": enum.count,
+                    "chunks_scanned": enum.chunks_scanned,
+                    "truncated": enum.truncated,
+                }
+                yield {"type": "thinking", "data": {
+                    "agent": "retrieval",
+                    "step": (f"Swept {enum.chunks_scanned} chunks in {enum.batches} batches "
+                             f"— found {enum.count} distinct items"),
+                    "icon": "🔢",
+                }}
+
         # ── Synthesis + Validation loop (max max_synthesis_attempts) ──────
         for attempt in range(context.max_synthesis_attempts):
             is_retry = attempt > 0
@@ -277,6 +321,29 @@ class RAGGraphRunner:
                 chunk_context = synth._format_chunks(context)
                 user_prompt = synth._build_user_prompt(context, chunk_context)
 
+                # Enumeration: the swept inventory is AUTHORITATIVE over the ranked
+                # chunks, which are only a relevance sample. Without this the model
+                # re-derives the list from a partial context and drops real items.
+                _enum = context.metadata.get("enumeration")
+                if _enum and _enum.get("items"):
+                    _listing = "\n".join(f"- {i}" for i in _enum["items"])
+                    _coverage = (
+                        "This inventory was built by scanning EVERY chunk of the "
+                        f"document ({_enum['chunks_scanned']} chunks), so it is complete."
+                        if not _enum.get("truncated") else
+                        "This inventory covers the first "
+                        f"{_enum['chunks_scanned']} chunks of a very large document; "
+                        "say explicitly that it may be partial."
+                    )
+                    user_prompt = (
+                        f"VERIFIED COMPLETE INVENTORY ({_enum['count']} items found).\n"
+                        f"{_coverage}\n\n{_listing}\n\n"
+                        "Use EXACTLY these items — do not add, drop, merge or rename any. "
+                        "Format them as the user asked. Do NOT claim the document "
+                        "contains fewer items than listed above.\n\n"
+                        f"{user_prompt}"
+                    )
+
                 # On retry: prepend validator feedback to the prompt
                 if is_retry and context.confidence_reason:
                     user_prompt = (
@@ -298,6 +365,11 @@ class RAGGraphRunner:
                         prompt=user_prompt,
                         system_instruction=SYNTHESIS_SYSTEM_PROMPT,
                         task_type=TaskType.SYNTHESIZE,
+                        # The streamed answer is what the user actually reads, so the
+                        # per-question tier MUST apply here too — otherwise picking a
+                        # model would change the reasoning steps but not the answer.
+                        **({"model_override": context.model_override}
+                           if context.model_override else {}),
                     ):
                         full_answer.append(chunk)
                         # Only stream text on first attempt (retries overwrite silently)
@@ -499,6 +571,8 @@ class RAGGraphRunner:
                     prompt=user_prompt,
                     system_instruction=SYNTHESIS_SYSTEM_PROMPT,
                     task_type=TaskType.SYNTHESIZE,
+                    **({"model_override": context.model_override}
+                       if context.model_override else {}),
                 ):
                     full_answer.append(chunk)
                     yield {"type": "text", "data": chunk}

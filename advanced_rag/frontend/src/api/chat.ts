@@ -45,12 +45,17 @@ export const chatApi = {
    * Send a message via SSE streaming.
    * Returns the raw Response so the caller can read the event stream.
    */
-  sendMessageStream: (sessionId: string, req: ChatQueryRequest): Promise<Response> => {
+  sendMessageStream: (
+    sessionId: string,
+    req: ChatQueryRequest,
+    signal?: AbortSignal,
+  ): Promise<Response> => {
     const url = `${API_BASE}/chat/sessions/${sessionId}/messages/stream`;
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
+      signal,
     });
   },
 };

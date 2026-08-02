@@ -68,6 +68,11 @@ class AgentContext:
     document_ids: Optional[list[str]] = None
     top_k: int = 10
     use_reasoning: bool = True
+    # Concrete model id forced for this question's GENERATIVE stages (reasoning,
+    # synthesis, validation). Resolved once per turn by the orchestration-layer
+    # ModelRouter so a single answer never mixes model tiers mid-flight. None =
+    # let the gateway's task routing choose per stage, as before.
+    model_override: Optional[str] = None
     use_cache: bool = True
 
     # ── Router Agent output ───────────────────────────────────────────

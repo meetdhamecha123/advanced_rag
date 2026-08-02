@@ -7,17 +7,52 @@ interface Props {
   content: string;
 }
 
+/** Inline citation markers the synthesiser emits: [Source 3], [Source 3, p.2], [7], [2,3].
+ *  The backend strips these from the SAVED message, so leaving them in the streamed
+ *  text meant the answer visibly changed on refresh — and while streaming each marker
+ *  landed on its own row, splitting one bullet into three. Sources are surfaced as
+ *  citation cards, so the inline markers are redundant clutter either way. */
+const CITATION_MARKER = /\s*\[(?:Source\s+\d+(?:,\s*p\.\s*\d+)?|\d+(?:\s*,\s*\d+)*)\]/gi;
+
+function stripInlineCitations(md: string): string {
+  return (md || '')
+    .replace(CITATION_MARKER, '')
+    // Repair punctuation and dangling separators left behind by the removal.
+    .replace(/[ \t]+([,;:.!?])/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/^[ \t]*[—–-]\s*$/gm, '');
+}
+
 export default function MarkdownRenderer({ content }: Props) {
   const theme = useTheme();
   const isDark = theme.palette.mode === 'dark';
+  const cleaned = stripInlineCitations(content);
 
   return (
     <Box
       sx={{
         '& p': { my: 1, lineHeight: 1.7, color: theme.palette.text.primary },
         '& h1, & h2, & h3': { mt: 2, mb: 1, fontWeight: 700, color: theme.palette.text.primary },
-        '& ul, & ol': { pl: 3, my: 1 },
-        '& li': { mb: 0.5, lineHeight: 1.6, color: theme.palette.text.primary },
+        '& ul, & ol': { pl: 3, my: 1.25 },
+        '& li': {
+          mb: 0.75, lineHeight: 1.7, color: theme.palette.text.primary,
+          // A list item's own paragraphs must stay inline. ReactMarkdown wraps loose
+          // list content in <p>, and a block <p> pushed the citation marker and the
+          // "— description" onto separate rows, turning one bullet into three.
+          '& > p': { display: 'inline', my: 0 },
+          '& > p + p': { display: 'block', mt: 0.25 },
+        },
+        // Citation markers ([7], [Source 3]) sit INSIDE the sentence. Superscript keeps
+        // them out of the reading line instead of interrupting it.
+        '& sup, & .citation-ref': {
+          fontSize: '0.68em', verticalAlign: 'super', lineHeight: 0,
+          color: theme.palette.text.secondary, ml: 0.25,
+        },
+        '& hr': {
+          border: 'none',
+          borderTop: `1px solid ${theme.palette.divider}`,
+          my: 2.5,
+        },
         '& code': {
           // The primary blue (#1A548A) is too dark to read on the dark page bg, so
           // inline code used a near-invisible dark-blue. Use a LIGHT blue on dark
@@ -80,7 +115,7 @@ export default function MarkdownRenderer({ content }: Props) {
         '& strong': { color: theme.palette.text.primary, fontWeight: 600 },
       }}
     >
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{cleaned}</ReactMarkdown>
     </Box>
   );
 }

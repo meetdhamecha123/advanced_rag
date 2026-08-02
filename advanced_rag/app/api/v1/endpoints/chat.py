@@ -210,6 +210,7 @@ async def chat_message_stream(
                 document_ids=request.document_ids,
                 top_k=request.top_k,
                 use_reasoning=request.use_reasoning,
+                model_mode=request.model_mode,
             ):
                 event_type = event["type"]
                 event_data = event["data"]

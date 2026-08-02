@@ -64,4 +64,9 @@ export interface ChatQueryRequest {
   top_k?: number;
   use_reasoning?: boolean;
   use_cache?: boolean;
+  /** Model tier for this message; 'auto' lets the backend classifier pick. */
+  model_mode?: ModelMode;
 }
+
+/** Model tiers selectable per message. Mirrors the Agent's picker. */
+export type ModelMode = 'auto' | 'opus' | 'sonnet' | 'haiku';
