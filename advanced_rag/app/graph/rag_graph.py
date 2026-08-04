@@ -414,6 +414,21 @@ class RAGGraphRunner:
                 break  # No chunks = no point retrying
 
             # ── Validation ────────────────────────────────────────────────
+            # Announce BEFORE the node runs, not after.
+            #
+            # Validation (+ the claim-level faithfulness pass) costs ~10-15s of LLM time
+            # AFTER the answer has finished streaming. The node's own thinking step is
+            # only emitted once it RETURNS, so until now the client saw a completed
+            # answer followed by ~15s of total silence — which reads as a hang, and left
+            # a "stop generating" button on screen the whole time. Stopping there is
+            # actively destructive: the assistant message is persisted only after this
+            # stream completes, so aborting discards the answer already on screen.
+            yield {"type": "thinking", "data": {
+                "agent": "validator",
+                "step": "Verifying the answer against its sources…",
+                "icon": "🔎",
+            }}
+
             try:
                 result = await avalidator_node(state)
                 state["context"] = result["context"]

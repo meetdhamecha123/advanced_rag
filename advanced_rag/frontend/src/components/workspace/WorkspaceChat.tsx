@@ -164,6 +164,12 @@ export default function WorkspaceChat() {
   }>>([]);
   const [liveAnswer, setLiveAnswer] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
+  // True once the answer has fully streamed and the backend is verifying it against the
+  // sources (~10-15s of extra LLM work before the terminal `done` event). The turn is
+  // still open, but "stop" must NOT be offered here: the assistant message is persisted
+  // only when the stream completes, so aborting during verification throws away the
+  // answer already on screen.
+  const [isVerifying, setIsVerifying] = useState(false);
 
   // Lets the user abort a long answer mid-stream. Without it a slow question holds
   // the composer hostage until the backend finishes.
@@ -177,6 +183,7 @@ export default function WorkspaceChat() {
   // ── Send Message (SSE Streaming) ──────────────────────────────────
   const handleStreamSend = useCallback(async (sessionId: string, query: string) => {
     setIsStreaming(true);
+    setIsVerifying(false);
     setLiveThinkingSteps([]);
     setLiveAnswer('');
 
@@ -244,6 +251,9 @@ export default function WorkspaceChat() {
 
           if (eventName === 'thinking') {
             setLiveThinkingSteps((prev) => [...prev, data as never]);
+            // The validator runs only after synthesis has finished streaming, so this
+            // step marks the answer as complete and the turn as post-processing.
+            if ((data as { agent?: string }).agent === 'validator') setIsVerifying(true);
           } else if (eventName === 'done') {
             const d = data as Record<string, number | string | undefined> & { citations?: unknown[] };
             if (d.citations?.length) setLatestCitations(d.citations as never);
@@ -283,6 +293,7 @@ export default function WorkspaceChat() {
     } finally {
       abortRef.current = null;
       setIsStreaming(false);
+      setIsVerifying(false);
 
       // NOTE: no `return` in this block. A return inside `finally` discards any
       // in-flight exception, so the two outcomes are branched with if/else instead.
@@ -670,7 +681,33 @@ export default function WorkspaceChat() {
               '&::placeholder': { color: isDark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.4)', fontSize: '0.96rem' },
             }}
           />
-          {isStreaming ? (
+          {isStreaming && isVerifying ? (
+            // Answer is complete; the backend is checking it against the sources. Offer
+            // a progress indicator, NOT a stop button — aborting now would discard the
+            // answer on screen (it is persisted only once the stream finishes).
+            <Tooltip title="Answer complete — verifying it against the sources">
+              <Box
+                aria-label="Verifying answer"
+                sx={{
+                  width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  bgcolor: alpha(theme.palette.primary.main, 0.1),
+                  border: `1px solid ${alpha(theme.palette.primary.main, 0.28)}`,
+                }}
+              >
+                <AutoAwesomeRounded
+                  sx={{
+                    fontSize: 17, color: 'primary.main',
+                    animation: 'verifySpark 1.4s ease-in-out infinite',
+                    '@keyframes verifySpark': {
+                      '0%,100%': { opacity: 0.4, transform: 'scale(0.88)' },
+                      '50%': { opacity: 1, transform: 'scale(1.08)' },
+                    },
+                  }}
+                />
+              </Box>
+            </Tooltip>
+          ) : isStreaming ? (
             <Tooltip title="Stop generating">
               <IconButton
                 size="small"
