@@ -203,73 +203,70 @@ export default function WorkspaceChat() {
       // `event: done` is the protocol's terminal event; stop on IT rather than waiting
       // for the socket to close (a proxy can hold it open after the last byte).
       let complete = false;
-      // MUST live outside the read loop, exactly like `buffer`.
-      //
-      // An SSE frame spans two lines ("event: done" then "data: {…}"), and a network
-      // chunk can split them. Declared per-chunk, the event name parsed at the end of
-      // chunk N was discarded, so chunk N's `data:` line arrived with an empty name and
-      // fell through to the "plain text chunk" branch — silently swallowing the
-      // terminal event. `complete` never flipped, the loop never exited, `finally` never
-      // ran: red stop button stuck on screen and no timing chips. Whether it happened
-      // depended on where TCP split the stream, which is why it was intermittent.
-      let currentEvent = '';
 
+      // Parse whole SSE FRAMES, not lines.
+      //
+      // A frame is "event: <name>\ndata: <json>\n\n" — its two lines must be read
+      // together, and a network chunk can land anywhere, including between them. The
+      // previous line-by-line parser held the event name in a variable across lines,
+      // which made correctness depend on where TCP happened to split the stream: when a
+      // chunk ended right after "event: done", the name was lost and the following
+      // "data:" line was mistaken for a plain text chunk. The terminal event vanished,
+      // `complete` never flipped, `finally` never ran — red stop button stuck on screen
+      // with no timing chips, intermittently.
+      //
+      // Splitting on the blank-line frame delimiter and buffering the trailing partial
+      // frame removes that entire class of bug: a frame is only ever parsed once it is
+      // complete, so chunk boundaries cannot affect the result.
       while (!complete) {
         const { done, value } = await reader.read();
         if (done) break;
 
         buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || ''; // keep incomplete line in buffer
+        const frames = buffer.split('\n\n');
+        buffer = frames.pop() ?? '';   // keep the incomplete trailing frame
 
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            currentEvent = line.slice(7).trim();
-          } else if (line.startsWith('data: ')) {
-            const jsonStr = line.slice(6);
-            try {
-              const data = JSON.parse(jsonStr);
+        for (const frame of frames) {
+          let eventName = '';
+          let payload = '';
+          for (const line of frame.split('\n')) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) payload += line.slice(5).trim();
+          }
+          if (!payload) continue;      // keep-alive comment (": ping") or empty frame
 
-              if (currentEvent === 'thinking') {
-                // Live thinking step arrived!
-                setLiveThinkingSteps(prev => [...prev, data]);
-              } else if (currentEvent === 'done') {
-                // Final metadata
-                if (data.citations?.length) {
-                  setLatestCitations(data.citations);
-                }
-                setLastResponse({
-                  retrievalTimeMs: data.retrieval_time_ms,
-                  generationTimeMs: data.total_time_ms,
-                  totalTimeMs: data.total_time_ms,
-                  confidenceScore: data.confidence_score,
-                  confidenceLevel: data.confidence_level,
-                  hallucinationRisk: data.hallucination_risk,
-                });
-                complete = true;   // terminal event — stop reading, don't await close
-              } else if (currentEvent === 'error') {
-                enqueueSnackbar(`Error: ${data.error}`, { variant: 'error' });
-              } else {
-                // Default data event = text chunk
-                if (data.text) {
-                  setLiveAnswer(prev => prev + data.text);
-                }
-              }
-              currentEvent = ''; // reset after processing data
-            } catch {
-              // Ignore parse errors
-            }
-          } else if (line === '') {
-            currentEvent = ''; // reset on empty line
+          let data: Record<string, unknown>;
+          try {
+            data = JSON.parse(payload);
+          } catch {
+            continue;                  // malformed frame — skip, never abort the stream
+          }
+
+          if (eventName === 'thinking') {
+            setLiveThinkingSteps((prev) => [...prev, data as never]);
+          } else if (eventName === 'done') {
+            const d = data as Record<string, number | string | undefined> & { citations?: unknown[] };
+            if (d.citations?.length) setLatestCitations(d.citations as never);
+            setLastResponse({
+              retrievalTimeMs: d.retrieval_time_ms as number,
+              generationTimeMs: d.total_time_ms as number,
+              totalTimeMs: d.total_time_ms as number,
+              confidenceScore: d.confidence_score as number,
+              confidenceLevel: d.confidence_level as string,
+              hallucinationRisk: d.hallucination_risk as string,
+            });
+            complete = true;           // terminal — stop reading, don't await close
+          } else if (eventName === 'error') {
+            enqueueSnackbar(`Error: ${data.error}`, { variant: 'error' });
+          } else if (typeof data.text === 'string') {
+            setLiveAnswer((prev) => prev + data.text);
           }
         }
       }
 
       // Terminal event seen (or the body ended): release the socket so the browser
       // isn't left holding a half-open stream.
-      if (complete) {
-        try { await reader.cancel(); } catch { /* already closed */ }
-      }
+      try { await reader.cancel(); } catch { /* already closed */ }
     } catch (err: unknown) {
       // A user-initiated abort is not an error, so no red toast. It IS, however, a
       // point where the server never finished: aborting the fetch cancels the SSE
@@ -287,6 +284,8 @@ export default function WorkspaceChat() {
       abortRef.current = null;
       setIsStreaming(false);
 
+      // NOTE: no `return` in this block. A return inside `finally` discards any
+      // in-flight exception, so the two outcomes are branched with if/else instead.
       if (aborted) {
         // Stopped by the user: the server saved nothing, so there is no persisted
         // turn to hand off to. Leave the question and whatever text had streamed in
@@ -294,27 +293,26 @@ export default function WorkspaceChat() {
         // refetching here would replace it with a transcript containing only the
         // question. It stays until the next send or a reload.
         queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
-        return;
+      } else {
+        // Refetch history, then clear the optimistic turn ONLY once the persisted
+        // messages are actually in the cache.
+        //
+        // Clearing on a fixed timer (the previous behaviour) raced the refetch: if the
+        // network was slower than the timeout, the optimistic turn was removed before
+        // the real one arrived and the question vanished from the transcript entirely.
+        // Awaiting the refetch makes the handoff deterministic — there is always either
+        // an optimistic turn or a persisted one on screen, never neither.
+        try {
+          await queryClient.refetchQueries({ queryKey: historyKey(sessionId) });
+        } catch {
+          // Even if the refetch fails, fall through and clear: the message is saved
+          // server-side, and leaving a stuck optimistic bubble is worse.
+        }
+        queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
+        setPendingQuery(null);
+        setLiveThinkingSteps([]);
+        setLiveAnswer('');
       }
-
-      // Refetch history, then clear the optimistic turn ONLY once the persisted
-      // messages are actually in the cache.
-      //
-      // Clearing on a fixed timer (the previous behaviour) raced the refetch: if the
-      // network was slower than the timeout, the optimistic turn was removed before
-      // the real one arrived and the question vanished from the transcript entirely.
-      // Awaiting the refetch makes the handoff deterministic — there is always either
-      // an optimistic turn or a persisted one on screen, never neither.
-      try {
-        await queryClient.refetchQueries({ queryKey: historyKey(sessionId) });
-      } catch {
-        // Even if the refetch fails, fall through and clear: the message is saved
-        // server-side, and leaving a stuck optimistic bubble is worse.
-      }
-      queryClient.invalidateQueries({ queryKey: SESSIONS_KEY });
-      setPendingQuery(null);
-      setLiveThinkingSteps([]);
-      setLiveAnswer('');
     }
   }, [getEffectiveDocIds, setLatestCitations, enqueueSnackbar, queryClient, modelMode]);
 

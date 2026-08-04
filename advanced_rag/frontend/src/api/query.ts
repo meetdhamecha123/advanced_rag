@@ -1,4 +1,4 @@
-import client, { API_BASE } from './client';
+import client, { API_BASE, authHeaders } from './client';
 import type { QueryRequest, RAGResponse } from '@/types/query';
 
 export const queryApi = {
@@ -14,7 +14,7 @@ export const queryApi = {
   streamQuery: async (req: QueryRequest): Promise<ReadableStream<string>> => {
     const res = await fetch(`${API_BASE}/query/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(req),
     });
 

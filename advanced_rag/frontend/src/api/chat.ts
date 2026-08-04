@@ -1,4 +1,4 @@
-import client, { API_BASE } from './client';
+import client, { API_BASE, authHeaders } from './client';
 import type {
   ChatSession,
   ChatSessionCreate,
@@ -53,7 +53,7 @@ export const chatApi = {
     const url = `${API_BASE}/chat/sessions/${sessionId}/messages/stream`;
     return fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(req),
       signal,
     });

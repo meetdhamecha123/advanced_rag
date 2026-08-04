@@ -3,7 +3,7 @@
  * plus the confirmation endpoints used to resolve destructive steps.
  */
 
-import client, { API_BASE } from './client';
+import client, { API_BASE, authHeaders } from './client';
 import type { Citation } from '@/types/query';
 
 // ── Types ───────────────────────────────────────────────────────────────────
@@ -236,7 +236,7 @@ export const runAgentStream = async (
 ): Promise<void> => {
   const res = await fetch(`${API_BASE}/agent/run/stream`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(req),
     signal,
   });
@@ -261,7 +261,7 @@ export const resumeAgentStream = async (
 ): Promise<void> => {
   const res = await fetch(`${API_BASE}/agent/confirm`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(req),
     signal,
   });

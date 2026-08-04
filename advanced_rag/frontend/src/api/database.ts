@@ -2,7 +2,7 @@
  * database.ts — API client for /api/v1/db/* endpoints (Phase 4 backend)
  */
 
-import { API_BASE } from './client';
+import { API_BASE, authHeaders, withApiKey } from './client';
 
 export interface ConnectionCreateRequest {
   name: string;
@@ -149,7 +149,7 @@ export interface EvalRunResult {
 
 async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     ...options,
   });
   if (!res.ok) {
@@ -263,7 +263,7 @@ export const databaseApi = {
     const form = new FormData();
     form.append('file', file);
     if (name) form.append('name', name);
-    const res = await fetch(`${API_BASE}/db/upload`, { method: 'POST', body: form });
+    const res = await fetch(`${API_BASE}/db/upload`, { method: 'POST', headers: authHeaders(), body: form });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || `HTTP ${res.status}`);
@@ -280,7 +280,7 @@ export const databaseApi = {
   ): Promise<void> => {
     const res = await fetch(`${API_BASE}/db/nl-query/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ question, connection_ids: connectionIds, session_id: sessionId }),
     });
     if (!res.ok) {
@@ -321,7 +321,7 @@ export const databaseApi = {
   ): Promise<void> => {
     const res = await fetch(`${API_BASE}/db/dashboard/stream`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ connection_id: connectionId, goal }),
       signal,
     });
@@ -349,7 +349,7 @@ export const databaseApi = {
 
   /** List Slack channels for the send-to-Slack picker. */
   listSlackChannels: async (): Promise<{ channels: { id: string; name: string }[] }> => {
-    const res = await fetch(`${API_BASE}/integrations/slack/channels`);
+    const res = await fetch(`${API_BASE}/integrations/slack/channels`, { headers: authHeaders() });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || `HTTP ${res.status}`);
@@ -365,7 +365,7 @@ export const databaseApi = {
     form.append('file', pdf, filename);
     form.append('channel', channel);
     form.append('message', message);
-    const res = await fetch(`${API_BASE}/integrations/slack/send-pdf`, { method: 'POST', body: form });
+    const res = await fetch(`${API_BASE}/integrations/slack/send-pdf`, { method: 'POST', headers: authHeaders(), body: form });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || `HTTP ${res.status}`);
@@ -382,7 +382,7 @@ export const databaseApi = {
     form.append('to', to);
     form.append('subject', subject);
     form.append('body', body);
-    const res = await fetch(`${API_BASE}/integrations/gmail/send-pdf`, { method: 'POST', body: form });
+    const res = await fetch(`${API_BASE}/integrations/gmail/send-pdf`, { method: 'POST', headers: authHeaders(), body: form });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || `HTTP ${res.status}`);
@@ -418,9 +418,12 @@ export const databaseApi = {
       `/db/history?connection_id=${encodeURIComponent(connectionId)}&limit=${limit}`,
     ),
 
-  /** F3 — direct download URL for a past query's results (CSV / XLSX). */
+  /** F3 — direct download URL for a past query's results (CSV / XLSX).
+   *  Followed by the browser, so the key goes in the query string (no headers). */
   exportUrl: (queryId: number, connectionId: string, format: 'csv' | 'xlsx') =>
-    `${API_BASE}/db/export?query_id=${queryId}&connection_id=${encodeURIComponent(connectionId)}&format=${format}`,
+    withApiKey(
+      `${API_BASE}/db/export?query_id=${queryId}&connection_id=${encodeURIComponent(connectionId)}&format=${format}`,
+    ),
 
   /** Confirm, cancel, or edit a pending DML/DDL operation. */
   confirmQuery: (

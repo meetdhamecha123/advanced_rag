@@ -1,4 +1,4 @@
-import client from './client';
+import client, { withApiKey } from './client';
 import type {
   DocumentListResponse,
   DocumentMetadata,
@@ -68,12 +68,14 @@ export const documentsApi = {
     return data;
   },
 
+  // Both are consumed by the BROWSER directly (<a href> download, <iframe>/<img> src),
+  // so they need the key in the query string — a navigation cannot send X-API-Key.
   downloadUrl: (id: string) =>
-    `${client.defaults.baseURL}/documents/${id}/download`,
+    withApiKey(`${client.defaults.baseURL}/documents/${id}/download`),
 
   /** URL that serves the file inline (read-only, browser-native viewer) */
   viewUrl: (id: string) =>
-    `${client.defaults.baseURL}/documents/${id}/view`,
+    withApiKey(`${client.defaults.baseURL}/documents/${id}/view`),
 
   purgeAll: async () => {
     const { data } = await client.delete('/documents/all/purge', {
