@@ -60,6 +60,12 @@ class PageIndexRetriever:
         if not query_tokens:
             return []
 
+        # An EXPLICIT empty selection means no documents are selected — return
+        # nothing rather than falling through to list_documents(), which would
+        # score EVERY indexed document's pages.
+        if document_ids is not None and len(document_ids) == 0 and not document_id:
+            return []
+
         # Normalize: single → list
         if document_id and not document_ids:
             document_ids = [document_id]

@@ -23,7 +23,12 @@ class MetadataExtractor:
         
         Returns:
             dict with keys: document_id, title, author, source, mime_type,
-                           page_count, word_count, language
+                           page_count, document_word_count, language
+
+        Note the DOCUMENT's total word count is exposed as ``document_word_count``, not
+        ``word_count``. The chunk payload has its own per-chunk ``word_count``, and the
+        two collided when this dict was merged into it — the document total silently won,
+        so every chunk reported the whole document's length.
         """
         doc_meta = loader_result.document_metadata
 
@@ -34,7 +39,7 @@ class MetadataExtractor:
             "source": filename,
             "mime_type": mime_type,
             "page_count": loader_result.total_pages,
-            "word_count": loader_result.total_words,
+            "document_word_count": loader_result.total_words,
             "language": doc_meta.get("language") or self._detect_language(loader_result),
         }
 

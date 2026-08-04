@@ -33,11 +33,16 @@ def should_retry_synthesis(state: RAGState) -> str:
 
     Routes back to "synthesis" if:
       - The answer failed validation (is_valid == False)
+      - Validation actually judged something (see below)
       - We haven't hit the max retry limit
 
     Otherwise routes to END.
     """
     ctx = state["context"]
+    # Nothing to judge (no answer / no sources) — synthesis cannot fix that, so
+    # retrying just spends LLM calls to reach the same empty result.
+    if ctx.metadata.get("validation_unretryable"):
+        return "done"
     if not ctx.is_valid and ctx.synthesis_attempts < ctx.max_synthesis_attempts:
         return "retry"
     return "done"
@@ -169,6 +174,7 @@ class RAGGraphRunner:
         top_k: int = 10,
         use_reasoning: bool = True,
         model_override: Optional[str] = None,
+        history_context: Optional[str] = None,
     ) -> AsyncIterator[dict]:
         """
         Streaming pipeline: Route → Retrieve → Stream Synthesize.
@@ -177,6 +183,11 @@ class RAGGraphRunner:
           {"type": "thinking", "data": {...}}  → status updates
           {"type": "text", "data": str}        → answer chunks
           {"type": "done", "data": {...}}      → final metadata
+
+        ``history_context`` is the earlier turns of this conversation, rendered by
+        ChatService. It reaches synthesis through ``context.metadata`` (exactly as in
+        the non-streaming ``run()``) and is deliberately kept OUT of the retrieval
+        query, so prior turns inform the answer without polluting the vector search.
 
         NOTE: For streaming, we run nodes step-by-step (not graph.ainvoke)
         so we can yield thinking events between steps. This preserves
@@ -190,12 +201,19 @@ class RAGGraphRunner:
             model_override=model_override,
         )
 
+        # SynthesisAgent reads this key. It used to be dropped on the streaming path
+        # (the state below hardcoded None and the parameter did not exist), so the chat
+        # UI — which only ever streams — had NO memory: every follow-up was answered as
+        # a brand-new conversation ("I don't have access to your previous questions").
+        if history_context:
+            context.metadata["history_context"] = history_context
+
         state: RAGState = {
             "context": context,
             "query": query,
             "document_ids": document_ids,
             "top_k": top_k,
-            "history_context": None,
+            "history_context": history_context,
             "current_node": "",
             "error": None,
             "from_cache": False,
@@ -420,6 +438,13 @@ class RAGGraphRunner:
             # ── Check if we should retry ──────────────────────────────────
             if context.is_valid:
                 break  # Answer is good enough
+
+            # Validation bailed with nothing to judge (no answer / no retrieved
+            # sources). Another synthesis pass cannot produce sources, so retrying
+            # only burns LLM calls and wall-clock before returning the same result.
+            if context.metadata.get("validation_unretryable"):
+                logger.info("Validation had nothing to judge — not retrying synthesis")
+                break
 
             if context.synthesis_attempts >= context.max_synthesis_attempts:
                 # Accept best-effort answer

@@ -32,10 +32,15 @@ class QdrantManager:
         self.settings = get_settings()
         self.collection_name = self.settings.qdrant_collection_name
 
-    async def ensure_collection(self) -> None:
+    async def ensure_collection(self) -> bool:
         """
         Create the collection if it doesn't exist.
         Sets up both dense and sparse vector indexes for hybrid search.
+
+        Returns True when the collection was CREATED OR RECREATED — i.e. it is now
+        empty and any document previously marked "indexed" has lost its vectors.
+        Callers (startup) use this to re-ingest, otherwise documents keep showing a
+        green "indexed" badge while retrieval over them silently returns nothing.
         """
         client = await get_qdrant_client()
         collections = await client.get_collections()
@@ -54,7 +59,8 @@ class QdrantManager:
                     logger.warning(
                         f"⚠️  Dimension mismatch in '{self.collection_name}': "
                         f"stored={stored_dim}, configured={expected_dim}. "
-                        f"Recreating collection…"
+                        f"DELETING the collection and ALL its vectors — every indexed "
+                        f"document must be re-ingested."
                     )
                     await client.delete_collection(self.collection_name)
                     # Fall through to creation below
@@ -63,11 +69,11 @@ class QdrantManager:
                         f"Qdrant collection '{self.collection_name}' already exists "
                         f"(dim={stored_dim} ✓)"
                     )
-                    return
+                    return False
             except (KeyError, TypeError, AttributeError):
                 # Can't read dim — safer to leave the collection as-is
                 logger.info(f"Qdrant collection '{self.collection_name}' already exists")
-                return
+                return False
 
         logger.info(f"Creating Qdrant collection '{self.collection_name}'")
 
@@ -97,6 +103,7 @@ class QdrantManager:
         logger.info(
             f"Collection '{self.collection_name}' created with dense + sparse vectors"
         )
+        return True
 
     async def upsert_chunks(
         self,
@@ -170,6 +177,24 @@ class QdrantManager:
 
         logger.info(f"Deleted ~{count_before} points for document {document_id}")
         return count_before
+
+    async def count_by_documents(self, document_ids: list[str]) -> dict[str, int]:
+        """Exact point count per document_id — the check for "is this document actually
+        retrievable?". A document can be marked `indexed` in SQL while holding zero
+        vectors (the collection was recreated, or its points were deleted), and nothing
+        else in the system notices: retrieval just returns nothing.
+
+        Missing/erroring ids come back as 0 rather than raising, so a single bad id can
+        never break a reconciliation sweep.
+        """
+        counts: dict[str, int] = {}
+        for doc_id in document_ids:
+            try:
+                counts[doc_id] = await self._count_by_document(doc_id)
+            except Exception as e:
+                logger.warning(f"Vector count failed for {doc_id[:8]}: {e}")
+                counts[doc_id] = 0
+        return counts
 
     async def _count_by_document(self, document_id: str) -> int:
         """Count points belonging to a document."""

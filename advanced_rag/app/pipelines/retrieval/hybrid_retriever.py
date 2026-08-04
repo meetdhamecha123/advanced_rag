@@ -58,8 +58,14 @@ class HybridRetriever:
         self,
         document_ids: Optional[list[str]] = None,
     ) -> Optional[Filter]:
-        """Build a Qdrant filter for document ID(s)."""
-        if not document_ids:
+        """Build a Qdrant filter for document ID(s).
+
+        None means "no scope given" → search everything. An EMPTY list is different:
+        it means the user explicitly selected zero documents, and is handled by the
+        caller (which returns no results) rather than here — never treat it as
+        "unfiltered", which would search every document in the collection.
+        """
+        if document_ids is None or not document_ids:
             return None
 
         if len(document_ids) == 1:
@@ -102,6 +108,13 @@ class HybridRetriever:
         Returns:
             List of RetrievedChunk sorted by fusion score.
         """
+        # An EXPLICIT empty selection means "no documents are selected" — retrieve
+        # nothing. Falling through would build no filter and search the whole
+        # collection, i.e. answer from documents the user did not select.
+        if document_ids is not None and len(document_ids) == 0 and not document_id:
+            logger.info("Hybrid retrieval skipped — no documents selected")
+            return []
+
         client = await get_qdrant_client()
 
         # Normalize: single document_id → document_ids

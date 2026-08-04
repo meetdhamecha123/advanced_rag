@@ -60,12 +60,28 @@ class ValidatorAgent(BaseAgent):
             context.confidence_score = 0.0
             context.confidence_level = "LOW"
             context.is_valid = False
+            # There is nothing to validate — no answer, or no sources to check it
+            # against. Re-synthesizing cannot change either, so the caller must NOT
+            # spend its retry budget here: this path returns in 0ms and used to be
+            # rejected three times in a row, paying for two extra synthesis passes to
+            # reach the same empty result.
+            context.metadata["validation_unretryable"] = True
             return
 
-        # Build validation input
+        context.metadata.pop("validation_unretryable", None)
+
+        # Build validation input.
+        #
+        # The judge MUST see roughly what synthesis saw. This used to pass 5 chunks
+        # truncated to 300 chars — ~1.5k characters — while synthesis answered from the
+        # full retrieved set. Judging a complete answer against a fraction of its
+        # evidence makes claims look ungrounded, so the validator scored well-supported
+        # answers ~0.3 and triggered a full re-synthesis; the claim-level faithfulness
+        # check, which reads 12 chunks in full, scored the SAME answers 0.83.
+        # A wasted retry costs two extra LLM calls, so a wider window here is cheap.
         chunk_text = "\n".join(
-            getattr(c, "content", getattr(c, "text", str(c)))[:300]
-            for c in context.retrieved_chunks[:5]
+            getattr(c, "content", getattr(c, "text", str(c)))[:1500]
+            for c in context.retrieved_chunks[:10]
         )
 
         validation_prompt = (
@@ -122,8 +138,25 @@ class ValidatorAgent(BaseAgent):
             if fr.score is None:
                 return
             context.hallucination_risk = fr.hallucination_risk
-            # An answer can't be more confident than it is faithful.
-            context.confidence_score = min(context.confidence_score, fr.score)
+
+            # Faithfulness is MEASURED (each claim checked against the sources); the
+            # validator's CONFIDENCE is a single holistic guess. So it is used both ways:
+            #
+            #   • as a CAP  — an unfaithful answer can never score "high", and
+            #   • as a FLOOR — when grounding is strong, a pessimistic guess must not
+            #     veto it.
+            #
+            # It was previously only a cap, so evidence could lower the score but never
+            # rescue it: an answer measured at 0.83 with 10/12 claims grounded and LOW
+            # hallucination risk still failed the 0.6 threshold on a 0.35 guess, and was
+            # re-synthesized three times before being accepted anyway. That is the
+            # multi-minute stall — three synthesis + validate + faithfulness rounds to
+            # arrive back at the answer produced first.
+            well_grounded = fr.score >= 0.75 and fr.hallucination_risk == "low"
+            if well_grounded:
+                context.confidence_score = max(context.confidence_score, fr.score)
+            else:
+                context.confidence_score = min(context.confidence_score, fr.score)
             if fr.unsupported:
                 note = f"{len(fr.unsupported)}/{fr.n_total} claims not grounded in sources"
                 context.confidence_reason = (

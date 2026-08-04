@@ -95,7 +95,7 @@ export function useStreamingChat(): UseStreamingChatReturn {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-
+          
           buffer += decoder.decode(value, { stream: true });
 
           // Split on double newline (SSE event boundaries)

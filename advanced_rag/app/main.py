@@ -52,10 +52,11 @@ async def lifespan(app: FastAPI):
     logger.info("🗄️  Metadata store OK")
 
     # Initialize Qdrant collection (create if needed)
+    qdrant_reset = False
     try:
         from app.vectorstore.qdrant_manager import QdrantManager
         qdrant_mgr = QdrantManager()
-        await qdrant_mgr.ensure_collection()
+        qdrant_reset = await qdrant_mgr.ensure_collection()
         logger.info("🔷 Qdrant collection OK")
     except Exception as e:
         logger.warning(f"⚠️  Qdrant init skipped: {e}")
@@ -70,6 +71,22 @@ async def lifespan(app: FastAPI):
             logger.warning(f"🔄 Recovered {recovered} stale document(s) — re-queued for ingestion")
     except Exception as e:
         logger.warning(f"⚠️  Startup recovery check failed: {e}")
+
+    # Re-ingest documents whose vectors have vanished (collection recreated, volume
+    # wiped, stray delete). Without this they keep a green "indexed" badge while every
+    # retrieval over them silently returns nothing.
+    try:
+        from app.api.v1.endpoints.documents import reconcile_indexed_documents
+        if qdrant_reset:
+            logger.warning(
+                "🔷 Qdrant collection was (re)created — every indexed document lost its "
+                "vectors and will be re-ingested."
+            )
+        repaired = await reconcile_indexed_documents()
+        if repaired:
+            logger.warning(f"🔄 Re-indexing {repaired} document(s) with missing vectors")
+    except Exception as e:
+        logger.warning(f"⚠️  Vector reconciliation failed: {e}")
 
     yield  # ← Application runs here
 

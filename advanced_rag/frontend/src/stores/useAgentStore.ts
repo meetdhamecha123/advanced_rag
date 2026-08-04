@@ -11,6 +11,7 @@
  */
 
 import { create } from 'zustand';
+import { parseUtc } from '@/utils/formatters';
 import type { ThinkingEvent, ActionEvent, ScrapeResultEvent } from '@/api/agent';
 import type { ChartSpec, TrustReport } from '@/stores/useDatabaseStore';
 import {
@@ -199,8 +200,12 @@ export const useAgentStore = create<AgentStore>()(
           id: s.id,
           title: s.title,
           messages: [],  // messages loaded lazily when session is opened
-          createdAt: new Date(s.created_at).getTime(),
-          updatedAt: new Date(s.updated_at).getTime(),
+          // parseUtc, not new Date(): the API sends NAIVE UTC ("2026-08-04T14:32:55…"),
+          // which new Date() interprets as LOCAL time. Every History timestamp was
+          // therefore shifted by the viewer's UTC offset (+5:30 → a chat from a minute
+          // ago showed as "5h ago").
+          createdAt: parseUtc(s.created_at).getTime(),
+          updatedAt: parseUtc(s.updated_at).getTime(),
         }));
         set({ sessions, loaded: true });
       } catch (err) {

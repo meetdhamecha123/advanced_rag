@@ -23,6 +23,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
 import { databaseApi, type EvalCaseInput, type EvalRunResult } from '@/api/database';
 import { useSectionStyles } from './sectionStyles';
+import { parseUtc } from '@/utils/formatters';
 
 const EMPTY: EvalCaseInput = { question: '', expected_sql: '', expected_value: '', tags: '' };
 
@@ -290,7 +291,7 @@ export default function AccuracyBenchmark() {
                 </Typography>
                 <Box sx={{ flex: 1 }} />
                 <Typography variant="caption" color="text.disabled">
-                  {new Date(r.created_at).toLocaleString()}
+                  {parseUtc(r.created_at).toLocaleString()}
                 </Typography>
               </Box>
             ))}

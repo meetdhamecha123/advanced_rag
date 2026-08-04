@@ -28,14 +28,22 @@ from app.api.v1.schemas.response import RAGResponse
 # Max tokens from history to include in the contextualized query.
 # This is ONLY for the history context — retrieved chunks are separate.
 # Rule of thumb: 1 token ≈ 4 characters
-MAX_HISTORY_TOKENS = 2000           # ~8000 chars of history context
+#
+# These budgets were sized for a small context window. The models now in use have a
+# very large one, and the old caps were the reason the chat "forgot" mid-conversation:
+# 2k tokens with EVERY past answer clipped to 200 chars left almost nothing to
+# reason over, so follow-ups like "expand on that" or "what did you just say" had
+# no material to work from.
+MAX_HISTORY_TOKENS = 12000          # ~48k chars of history context
 
-# Max characters of an assistant answer to include in history context.
-# Full answers can be 1000+ tokens — we only need a summary for context.
-ASSISTANT_SUMMARY_CHARS = 200       # ~50 tokens per past answer
+# Older assistant answers are summarized; the MOST RECENT one is kept in full because
+# that is what follow-ups actually refer to ("expand point 3", "send that"). This
+# mirrors the Agent surface, which keeps the last answer whole and trims the rest.
+ASSISTANT_SUMMARY_CHARS = 1200      # older answers
+LAST_ANSWER_CHARS = 12000           # most recent answer — effectively whole
 
 # Max messages to load from DB (before token trimming)
-MAX_HISTORY_MESSAGES = 20
+MAX_HISTORY_MESSAGES = 40
 
 # Token estimation: chars / AVG_CHARS_PER_TOKEN
 AVG_CHARS_PER_TOKEN = 4
@@ -200,30 +208,34 @@ class ChatService:
         
         Strategy:
         - Start from the MOST RECENT messages (highest value)
-        - User queries: included in full (they're short)
-        - Assistant answers: truncated to ASSISTANT_SUMMARY_CHARS
+        - User queries: included in full (they're short, and they ARE the memory the
+          user asks about — "what was my previous question?")
+        - The LATEST assistant answer: kept whole (follow-ups refer to it)
+        - Older assistant answers: trimmed to ASSISTANT_SUMMARY_CHARS
         - Stop when we hit MAX_HISTORY_TOKENS
-        
-        This means:
-        - 20-turn conversation → only last ~8 turns included
-        - Each turn costs: ~50 (user) + ~50 (summary) = ~100 tokens
-        - Budget of 2000 tokens → ~20 turns can fit with summaries
         """
         if not history:
             return ""
+
+        # Index of the most recent assistant message — the one kept in full.
+        last_assistant_idx = next(
+            (i for i in range(len(history) - 1, -1, -1) if history[i].role == "assistant"),
+            None,
+        )
 
         # Process from most recent to oldest
         context_parts: list[str] = []
         tokens_used = 0
 
         # Walk backwards (most recent first)
-        for msg in reversed(history):
+        for idx in range(len(history) - 1, -1, -1):
+            msg = history[idx]
             if msg.role == "user":
                 line = f"User: {msg.content}"
             else:
-                # Truncate assistant answers to save tokens
-                summary = msg.content[:ASSISTANT_SUMMARY_CHARS]
-                if len(msg.content) > ASSISTANT_SUMMARY_CHARS:
+                cap = LAST_ANSWER_CHARS if idx == last_assistant_idx else ASSISTANT_SUMMARY_CHARS
+                summary = msg.content[:cap]
+                if len(msg.content) > cap:
                     summary += "..."
                 line = f"Assistant: {summary}"
 
@@ -410,6 +422,10 @@ class ChatService:
             top_k=top_k,
             use_reasoning=use_reasoning,
             model_override=routing.model,
+            # Prior turns — computed above but previously never forwarded, which is why
+            # a follow-up ("what was my previous question?") was answered as if the
+            # conversation had just started. Kept separate from the retrieval query.
+            history_context=history_context,
         ):
             if event["type"] == "text":
                 full_answer.append(event["data"])

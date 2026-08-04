@@ -39,6 +39,7 @@ import { useChatHistory, historyKey } from '@/hooks/useChatHistory';
 import { useCreateSession, SESSIONS_KEY } from '@/hooks/useChatSessions';
 import { chatApi } from '@/api/chat';
 import type { ModelMode } from '@/types/chat';
+import RichMarkdown from '@/components/common/RichMarkdown';
 import DebugPanel from '@/components/workspace/DebugPanel';
 import ThinkingPanel from '@/components/chat/ThinkingPanel';
 import FollowUpSuggestions from '@/components/chat/FollowUpSuggestions';
@@ -52,31 +53,6 @@ const QUICK_ACTIONS = [
   { label: 'Q&A', icon: QuizRounded, prompt: 'Generate 5 important questions and answers about this document.' },
   { label: 'Translate', icon: TranslateRounded, prompt: 'Translate the key content of this document to English. If it is already in English, translate it to Hindi.' },
 ];
-
-/* ── Citation parsing ─────────────────────────────────────────────────────── */
-type ContentPart = { type: 'text'; text: string } | { type: 'citation'; index: number };
-
-function parseContentWithCitations(text: string): ContentPart[] {
-  const parts: ContentPart[] = [];
-  // Match [1], [2], [Source 1], etc.
-  const regex = /\[(?:Source\s*)?(\d+)\]/g;
-  let lastIndex = 0;
-  let match;
-
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push({ type: 'text', text: text.slice(lastIndex, match.index) });
-    }
-    parts.push({ type: 'citation', index: parseInt(match[1], 10) });
-    lastIndex = regex.lastIndex;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push({ type: 'text', text: text.slice(lastIndex) });
-  }
-
-  return parts;
-}
 
 export default function WorkspaceChat() {
   const theme = useTheme();
@@ -131,13 +107,22 @@ export default function WorkspaceChat() {
   // This is the root cause of "I couldn't find relevant information"
   // when asking about a selected document.
   const docContextKey = useMemo(() => {
-    // NOTE: copy before sorting. Array.sort() mutates in place, and selectedDocIds
-    // is live Zustand store state — sorting it here reordered the store during
-    // render, which could flip this key between renders and fire the reset effect
-    // below mid-conversation, nulling activeChatId and dropping the message.
-    if (selectedDocIds.length > 0) return `sel:${[...selectedDocIds].sort().join(',')}`;
-    if (activeDocument) return `doc:${activeDocument.id}`;
-    return 'all';
+    // The key must describe WHICH documents are in scope — never HOW they were chosen.
+    //
+    // It used to be prefixed (`sel:<id>` vs `doc:<id>`), so ticking the checkbox on the
+    // document that was ALREADY open flipped the key even though the scope was
+    // identical. That fired the reset effect below mid-conversation, nulled
+    // activeChatId, and started a fresh session — which is why asking a follow-up
+    // ("what was my previous question?") showed an empty transcript: the turns were
+    // still saved, but under the previous session id.
+    //
+    // Deriving it from the SAME ids the query actually uses makes those two states one
+    // key, so the session survives. (Copy before sorting: selectedDocIds is live Zustand
+    // state and Array.sort mutates in place.)
+    const ids = selectedDocIds.length > 0
+      ? selectedDocIds
+      : activeDocument ? [activeDocument.id] : [];
+    return ids.length ? [...ids].sort().join(',') : 'all';
   }, [selectedDocIds, activeDocument]);
 
   const prevDocContextRef = useRef(docContextKey);
@@ -215,8 +200,21 @@ export default function WorkspaceChat() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      // `event: done` is the protocol's terminal event; stop on IT rather than waiting
+      // for the socket to close (a proxy can hold it open after the last byte).
+      let complete = false;
+      // MUST live outside the read loop, exactly like `buffer`.
+      //
+      // An SSE frame spans two lines ("event: done" then "data: {…}"), and a network
+      // chunk can split them. Declared per-chunk, the event name parsed at the end of
+      // chunk N was discarded, so chunk N's `data:` line arrived with an empty name and
+      // fell through to the "plain text chunk" branch — silently swallowing the
+      // terminal event. `complete` never flipped, the loop never exited, `finally` never
+      // ran: red stop button stuck on screen and no timing chips. Whether it happened
+      // depended on where TCP split the stream, which is why it was intermittent.
+      let currentEvent = '';
 
-      while (true) {
+      while (!complete) {
         const { done, value } = await reader.read();
         if (done) break;
 
@@ -224,7 +222,6 @@ export default function WorkspaceChat() {
         const lines = buffer.split('\n');
         buffer = lines.pop() || ''; // keep incomplete line in buffer
 
-        let currentEvent = '';
         for (const line of lines) {
           if (line.startsWith('event: ')) {
             currentEvent = line.slice(7).trim();
@@ -249,6 +246,7 @@ export default function WorkspaceChat() {
                   confidenceLevel: data.confidence_level,
                   hallucinationRisk: data.hallucination_risk,
                 });
+                complete = true;   // terminal event — stop reading, don't await close
               } else if (currentEvent === 'error') {
                 enqueueSnackbar(`Error: ${data.error}`, { variant: 'error' });
               } else {
@@ -265,6 +263,12 @@ export default function WorkspaceChat() {
             currentEvent = ''; // reset on empty line
           }
         }
+      }
+
+      // Terminal event seen (or the body ended): release the socket so the browser
+      // isn't left holding a half-open stream.
+      if (complete) {
+        try { await reader.cancel(); } catch { /* already closed */ }
       }
     } catch (err: unknown) {
       // A user-initiated abort is not an error, so no red toast. It IS, however, a
@@ -544,7 +548,7 @@ export default function WorkspaceChat() {
                   border: `1px solid ${alpha(theme.palette.primary.main, 0.15)}`,
                 }}
               >
-                <Typography sx={{ fontSize: '0.76rem', lineHeight: 1.6, color: theme.palette.text.primary, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                <Typography sx={{ fontSize: '0.85rem', lineHeight: 1.65, color: theme.palette.text.primary, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                   {pendingQuery}
                 </Typography>
               </Box>
@@ -771,7 +775,9 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
   const isUser = message.role === 'user';
 
   return (
-    <Box sx={{ display: 'flex', gap: 1, flexDirection: isUser ? 'row-reverse' : 'row' }}>
+    // minWidth:0 lets the bubble's overflow containers actually clip — without it a wide
+    // table stretches this row and scrolls the whole chat column sideways.
+    <Box sx={{ display: 'flex', gap: 1, minWidth: 0, flexDirection: isUser ? 'row-reverse' : 'row' }}>
       {/* Avatar */}
       <Box
         sx={{
@@ -789,10 +795,15 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
         }
       </Box>
 
-      {/* Bubble */}
+      {/* Bubble.
+          A question reads better as a compact bubble, but an ANSWER carries tables, code
+          blocks and long lists — an 85% cap squeezed a wide table into a strip and clipped
+          its columns. Assistant answers take the full column (matching the Agent surface). */}
       <Box
         sx={{
-          maxWidth: '85%',
+          maxWidth: isUser ? '85%' : '100%',
+          minWidth: 0,
+          flex: isUser ? '0 1 auto' : 1,
           px: 1.25, py: 0.75,
           borderRadius: isUser ? '10px 10px 2px 10px' : '10px 10px 10px 2px',
           bgcolor: isUser
@@ -812,7 +823,7 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
 
         {/* Content with inline citations */}
         {isUser ? (
-          <Typography sx={{ fontSize: '0.76rem', lineHeight: 1.6, color: theme.palette.text.primary, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+          <Typography sx={{ fontSize: '0.85rem', lineHeight: 1.65, color: theme.palette.text.primary, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {message.content}
           </Typography>
         ) : (
@@ -851,181 +862,18 @@ function MessageBubble({ message, citations, onFollowUp }: { message: ChatMessag
   );
 }
 
-/* ── Markdown Renderer ─────────────────────────────────────────────────────── */
-function renderInline(s: string, baseKey: number, theme: ReturnType<typeof useTheme>, isDark: boolean): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  const re = /(`[^`]+`)|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)/g;
-  let last = 0, ki = 0, m;
-  while ((m = re.exec(s)) !== null) {
-    if (m.index > last) parts.push(<span key={`${baseKey}-${ki++}`}>{s.slice(last, m.index)}</span>);
-    if (m[1]) parts.push(
-      <Box key={`${baseKey}-${ki++}`} component="code" sx={{ fontFamily: 'monospace', fontSize: '0.85em', bgcolor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.07)', px: 0.5, py: 0.1, borderRadius: '4px' }}>
-        {m[1].slice(1, -1)}
-      </Box>
-    );
-    else if (m[2]) parts.push(<strong key={`${baseKey}-${ki++}`}>{m[3]}</strong>);
-    else if (m[4]) parts.push(<em key={`${baseKey}-${ki++}`}>{m[5]}</em>);
-    last = re.lastIndex;
-  }
-  if (last < s.length) parts.push(<span key={`${baseKey}-${ki++}`}>{s.slice(last)}</span>);
-  return parts;
-}
-
-function isTableRow(line: string): boolean {
-  return line.trim().startsWith('|') && line.trim().endsWith('|');
-}
-function isSeparatorRow(line: string): boolean {
-  return /^\|[-| :]+\|$/.test(line.trim());
-}
-
-function MarkdownContent({ text }: { text: string }) {
-  const theme = useTheme();
-  const isDark = theme.palette.mode === 'dark';
-
-  // Split into blocks: table groups vs other lines
-  const lines = text.split('\n');
-  const blocks: Array<{ type: 'table'; lines: string[] } | { type: 'line'; line: string }> = [];
-
-  let i = 0;
-  while (i < lines.length) {
-    if (isTableRow(lines[i])) {
-      const tableLines: string[] = [];
-      while (i < lines.length && isTableRow(lines[i])) {
-        tableLines.push(lines[i]);
-        i++;
-      }
-      blocks.push({ type: 'table', lines: tableLines });
-    } else {
-      blocks.push({ type: 'line', line: lines[i] });
-      i++;
-    }
-  }
-
-  return (
-    <Box sx={{ fontSize: '0.76rem', lineHeight: 1.7, color: theme.palette.text.primary, wordBreak: 'break-word' }}>
-      {blocks.map((block, bi) => {
-        if (block.type === 'table') {
-          // Parse table rows, skip separator rows
-          const dataRows = block.lines.filter(l => !isSeparatorRow(l));
-          if (dataRows.length === 0) return null;
-
-          const parseRow = (l: string) =>
-            l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-
-          const [headerRow, ...bodyRows] = dataRows;
-          const headers = parseRow(headerRow);
-
-          return (
-            <Box key={bi} sx={{ overflowX: 'auto', my: 1 }}>
-              <Box
-                component="table"
-                sx={{
-                  width: '100%', borderCollapse: 'collapse',
-                  fontSize: '0.75rem', lineHeight: 1.5,
-                  border: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
-                  borderRadius: '6px', overflow: 'hidden',
-                }}
-              >
-                <Box component="thead">
-                  <Box component="tr">
-                    {headers.map((h, hi) => (
-                      <Box
-                        key={hi}
-                        component="th"
-                        sx={{
-                          px: 1.25, py: 0.65,
-                          textAlign: 'left', fontWeight: 700,
-                          bgcolor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)',
-                          borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}`,
-                          whiteSpace: 'nowrap',
-                          color: theme.palette.text.primary,
-                        }}
-                      >
-                        {renderInline(h, bi * 1000 + hi, theme, isDark)}
-                      </Box>
-                    ))}
-                  </Box>
-                </Box>
-                <Box component="tbody">
-                  {bodyRows.map((row, ri) => {
-                    const cells = parseRow(row);
-                    return (
-                      <Box
-                        key={ri}
-                        component="tr"
-                        sx={{
-                          '&:hover': { bgcolor: isDark ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.025)' },
-                          '&:last-child td': { borderBottom: 'none' },
-                        }}
-                      >
-                        {cells.map((cell, ci) => (
-                          <Box
-                            key={ci}
-                            component="td"
-                            sx={{
-                              px: 1.25, py: 0.55,
-                              borderBottom: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.07)'}`,
-                              color: theme.palette.text.primary,
-                              verticalAlign: 'top',
-                            }}
-                          >
-                            {renderInline(cell, bi * 10000 + ri * 100 + ci, theme, isDark)}
-                          </Box>
-                        ))}
-                      </Box>
-                    );
-                  })}
-                </Box>
-              </Box>
-            </Box>
-          );
-        }
-
-        // Regular line
-        const line = block.line;
-        const isH1 = /^#\s+/.test(line);
-        const isH2 = /^##\s+/.test(line);
-        const isH3 = /^###\s+/.test(line);
-        const isBullet = /^[-*•]\s+/.test(line);
-        const isCode = /^```/.test(line.trim());
-
-        if (isCode) return null; // skip fence markers (handled above via blocks in a future pass)
-        const clean = isH1 ? line.replace(/^#\s+/, '') : isH2 ? line.replace(/^##\s+/, '') : isH3 ? line.replace(/^###\s+/, '') : isBullet ? line.replace(/^[-*•]\s+/, '') : line;
-
-        if (isH1) return <Typography key={bi} variant="subtitle1" fontWeight={800} sx={{ mt: 1.5, mb: 0.5, fontSize: '0.85rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
-        if (isH2) return <Typography key={bi} variant="subtitle2" fontWeight={700} sx={{ mt: 1.5, mb: 0.5, fontSize: '0.78rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
-        if (isH3) return <Typography key={bi} variant="body2" fontWeight={700} sx={{ mt: 1, mb: 0.25, fontSize: '0.75rem', color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
-        if (isBullet) return (
-          <Box key={bi} sx={{ display: 'flex', gap: 0.75, mb: 0.35, alignItems: 'flex-start' }}>
-            <Box sx={{ width: 4, height: 4, borderRadius: '50%', flexShrink: 0, mt: '8px', bgcolor: alpha(theme.palette.primary.main, 0.7) }} />
-            <Typography variant="body2" sx={{ fontSize: '0.76rem', lineHeight: 1.7, color: theme.palette.text.primary }}>{renderInline(clean, bi, theme, isDark)}</Typography>
-          </Box>
-        );
-        if (!clean.trim()) return <Box key={bi} sx={{ height: 5 }} />;
-        return <Typography key={bi} variant="body2" sx={{ fontSize: '0.76rem', lineHeight: 1.75, mb: 0.15, color: theme.palette.text.primary, wordBreak: 'break-word' }}>{renderInline(clean, bi, theme, isDark)}</Typography>;
-      })}
-    </Box>
-  );
-}
-
 /* ── Inline Citation Rendering ────────────────────────────────────────────── */
+/** Assistant answer body. RichMarkdown parses the message WHOLE (remark/rehype) and
+ *  resolves [n] markers at the leaf level, so a citation stays inside its sentence,
+ *  paragraph or table cell instead of splitting the block it lives in. */
 function CitationContent({ content, citations }: { content: string; citations: Citation[] }) {
-  const parts = parseContentWithCitations(content);
-
-  // Rebuild text segments with citation chips inline
   return (
-    <Box sx={{ fontSize: '0.76rem', lineHeight: 1.7, wordBreak: 'break-word' }}>
-      {parts.map((part, i) => {
-        if (part.type === 'text') {
-          return <MarkdownContent key={i} text={part.text} />;
-        }
-        // Citation chip
-        const citation = citations[part.index - 1]; // 1-indexed
-        return (
-          <CitationChip key={i} index={part.index} citation={citation} />
-        );
-      })}
-    </Box>
+    <RichMarkdown
+      content={content}
+      renderCitation={(index, key) => (
+        <CitationChip key={key} index={index} citation={citations[index - 1]} />
+      )}
+    />
   );
 }
 

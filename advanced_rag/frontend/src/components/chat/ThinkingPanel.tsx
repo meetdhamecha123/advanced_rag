@@ -20,7 +20,7 @@ import { useTheme } from '@mui/material/styles';
 import {
   ExpandMore,
   ExpandLess,
-  Psychology,
+  AutoAwesomeRounded,
 } from '@mui/icons-material';
 
 export interface ThinkingStep {
@@ -67,8 +67,15 @@ const PIPELINE: { agent: string; label: string }[] = [
 const prettyAgent = (a: string) =>
   a.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
-const fmtMs = (ms?: number) =>
-  ms == null ? '' : ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+/** Sub-second → ms, under a minute → one decimal, beyond that → m/s.
+ *  ("127.4s" is a duration nobody reads at a glance.) */
+const fmtMs = (ms?: number) => {
+  if (ms == null) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, '0')}s`;
+};
 
 export default function ThinkingPanel({
   steps,
@@ -144,16 +151,19 @@ export default function ThinkingPanel({
   const currentLabel = rail.find((n) => n.running)?.label ?? null;
 
   return (
+    // Visual language matched to the Agent surface's reasoning timeline: a neutral
+    // outlined card (not a primary-tinted block), a sparkle that pulses while working,
+    // and a shimmering "Thinking…" title that settles into "Reasoning · N steps".
     <Box
       sx={{
         mb: 1.5,
-        borderRadius: '12px',
+        borderRadius: 2.5,
         overflow: 'hidden',
-        border: `1px solid ${alpha(theme.palette.primary.main, isDark ? 0.2 : 0.15)}`,
-        bgcolor: isDark
-          ? alpha(theme.palette.primary.main, 0.04)
-          : alpha(theme.palette.primary.main, 0.02),
-        transition: 'all 0.3s ease',
+        border: `1px solid ${isActive
+          ? alpha(theme.palette.primary.main, 0.35)
+          : alpha(theme.palette.text.primary, isDark ? 0.12 : 0.1)}`,
+        bgcolor: alpha(theme.palette.text.primary, isDark ? 0.03 : 0.015),
+        transition: 'border-color .35s ease',
       }}
     >
       {/* Header — clickable to toggle */}
@@ -163,56 +173,67 @@ export default function ThinkingPanel({
           display: 'flex',
           alignItems: 'center',
           gap: 1,
-          px: 1.5,
-          py: 0.8,
+          px: 1.35,
+          py: 0.85,
           cursor: 'pointer',
           userSelect: 'none',
-          '&:hover': {
-            bgcolor: alpha(theme.palette.primary.main, 0.06),
-          },
+          '&:hover': { bgcolor: alpha(theme.palette.text.primary, 0.03) },
         }}
       >
-        <Psychology
+        <AutoAwesomeRounded
           sx={{
             fontSize: 16,
-            color: theme.palette.primary.main,
-            animation: isActive ? 'pulse 1.5s ease-in-out infinite' : 'none',
-            '@keyframes pulse': {
-              '0%, 100%': { opacity: 1 },
-              '50%': { opacity: 0.4 },
-            },
+            flexShrink: 0,
+            color: 'primary.main',
+            ...(isActive && {
+              animation: 'spark 1.6s ease-in-out infinite',
+              '@keyframes spark': {
+                '0%,100%': { opacity: 0.45, transform: 'scale(0.9)' },
+                '50%': { opacity: 1, transform: 'scale(1.1)' },
+              },
+            }),
           }}
         />
-        <Typography
-          variant="caption"
-          sx={{
-            fontWeight: 600,
-            color: theme.palette.primary.main,
-            fontSize: '0.72rem',
-            letterSpacing: '0.02em',
-          }}
-        >
-          {isActive
-            ? (currentLabel ? `${currentLabel}…` : 'Thinking…')
-            : `Thought for ${(totalTime / 1000).toFixed(1)}s`}
-        </Typography>
+        {isActive ? (
+          <Typography
+            sx={{
+              fontSize: 12.5,
+              fontWeight: 700,
+              background: `linear-gradient(90deg, ${theme.palette.text.disabled} 20%, ${theme.palette.primary.main} 50%, ${theme.palette.text.disabled} 80%)`,
+              backgroundSize: '200% 100%',
+              WebkitBackgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              animation: 'shimmer 2s linear infinite',
+              '@keyframes shimmer': {
+                '0%': { backgroundPosition: '200% 0' },
+                '100%': { backgroundPosition: '-200% 0' },
+              },
+            }}
+          >
+            {currentLabel ? `${currentLabel}…` : 'Thinking…'}
+          </Typography>
+        ) : (
+          // Same collapsed summary the Agent shows: "Reasoning · 16 steps".
+          <Typography variant="caption" sx={{ fontWeight: 600, color: 'text.secondary', fontSize: 12.5 }}>
+            Reasoning
+            <Box component="span" sx={{ color: 'text.disabled', fontWeight: 500 }}>
+              {` · ${doneCount} step${doneCount === 1 ? '' : 's'}`}
+            </Box>
+          </Typography>
+        )}
         <Box sx={{ flex: 1 }} />
-        <Chip
-          label={`${doneCount}/${rail.length} stages`}
-          size="small"
-          sx={{
-            height: 18,
-            fontSize: '0.62rem',
-            bgcolor: alpha(theme.palette.primary.main, 0.08),
-            color: theme.palette.primary.main,
-            '& .MuiChip-label': { px: 0.6 },
-          }}
-        />
+        {/* Duration only — the old "7/8 stages" chip counted pipeline slots, so a stage
+            that legitimately didn't run (no decomposition needed) read as a failure. */}
+        {!isActive && totalTime > 0 && (
+          <Typography variant="caption" sx={{ color: 'text.disabled', fontSize: 11.5, mr: 0.25 }}>
+            {fmtMs(totalTime)}
+          </Typography>
+        )}
         <IconButton size="small" sx={{ p: 0.2 }}>
           {expanded ? (
-            <ExpandLess sx={{ fontSize: 16, color: theme.palette.text.secondary }} />
+            <ExpandLess sx={{ fontSize: 16, color: theme.palette.text.disabled }} />
           ) : (
-            <ExpandMore sx={{ fontSize: 16, color: theme.palette.text.secondary }} />
+            <ExpandMore sx={{ fontSize: 16, color: theme.palette.text.disabled }} />
           )}
         </IconButton>
       </Box>

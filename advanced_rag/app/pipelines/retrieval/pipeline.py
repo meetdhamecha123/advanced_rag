@@ -63,6 +63,16 @@ class RetrievalPipeline:
         Returns:
             List of RetrievedChunk sorted by relevance.
         """
+        # ── Explicit empty selection → retrieve NOTHING ───────────────────
+        # `None` means "no scope given" (search everything); `[]` means the user
+        # deselected every document. Those must not behave the same: an empty list
+        # used to fall through to an unfiltered search, so "nothing selected"
+        # silently answered from EVERY indexed document — the exact opposite of the
+        # per-document scoping the selector promises.
+        if document_ids is not None and len(document_ids) == 0 and not document_id:
+            logger.info("Retrieval skipped — no documents selected")
+            return []
+
         # Normalize: single → list
         if document_id and not document_ids:
             document_ids = [document_id]

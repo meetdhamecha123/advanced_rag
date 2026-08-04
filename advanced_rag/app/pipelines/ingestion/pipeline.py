@@ -165,13 +165,18 @@ class IngestionPipeline:
             for chunk in batch:
                 chunk_id = str(uuid.uuid4())
                 chunk_ids.append(chunk_id)
+                # Document-level metadata FIRST, chunk-level fields LAST.
+                # The order matters: doc_metadata carries its own "word_count" (the whole
+                # document's total) and "document_id". Spreading it last used to overwrite
+                # the chunk's word_count, so every chunk reported the document total —
+                # a 54-word chunk claiming 1045 words. Chunk facts must win.
                 payloads.append({
+                    **doc_metadata,
                     "document_id": document_id,
                     "chunk_index": chunk.chunk_index,
                     "content": chunk.content,
                     "page_number": chunk.page_number,
                     "word_count": chunk.word_count,
-                    **doc_metadata,
                 })
 
             # Upsert only this batch to Qdrant

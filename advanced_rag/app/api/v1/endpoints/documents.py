@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import aiofiles
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, HTTPException
@@ -431,7 +432,103 @@ async def recover_stale_processing_documents() -> int:
         return recovered
 
 
+async def _requeue_ingestion(doc: Document, reason: str) -> bool:
+    """Reset a document to PENDING and re-queue its ingestion. Returns False when the
+    original file is gone (the doc is marked FAILED instead — it can never be rebuilt).
+
+    The caller owns the DB session/commit for `doc`; this only mutates + schedules.
+    """
+    try:
+        file_path = _stored_file(doc.id, doc.original_filename)
+    except HTTPException:
+        logger.error(f"Cannot re-index {doc.id[:8]} — no file on disk. Marking failed.")
+        doc.status = DocumentStatus.FAILED
+        doc.error_message = f"{reason}, but the original file is missing on disk"
+        return False
+
+    doc.status = DocumentStatus.PENDING
+    doc.chunks_completed = 0
+    doc.error_message = None
+
+    _schedule_background_task(
+        _run_ingestion_pipeline(
+            document_id=doc.id,
+            file_path=str(file_path),
+            mime_type=doc.mime_type,
+            filename=doc.original_filename,
+        ),
+        name=f"reindex_{doc.id}",
+    )
+    logger.info(f"🔄 Re-indexing {doc.original_filename} [{doc.id[:8]}] — {reason}")
+    return True
+
+
+async def reconcile_indexed_documents() -> int:
+    """Re-ingest documents that claim to be `indexed` but hold NO vectors in Qdrant.
+
+    This closes a silent-failure gap. The vector store and the metadata DB are separate
+    systems with no transaction between them, so they drift: recreating the collection
+    (e.g. `ensure_collection`'s dimension-mismatch guard), wiping the Qdrant volume, or a
+    stray delete removes the vectors while every document still shows a green "indexed"
+    badge. Retrieval over those documents then returns nothing at all — no error, no
+    warning, just empty answers.
+
+    Runs at startup, after `ensure_collection`. Never raises: reconciliation is a
+    best-effort repair and must not be able to block boot.
+    """
+    from app.db.database import AsyncSessionLocal
+    from app.vectorstore.qdrant_manager import QdrantManager
+
+    async with AsyncSessionLocal() as db:
+        result = await db.execute(
+            select(Document).where(Document.status == DocumentStatus.INDEXED)
+        )
+        docs = list(result.scalars().all())
+        if not docs:
+            return 0
+
+        counts = await QdrantManager().count_by_documents([d.id for d in docs])
+        orphaned = [d for d in docs if counts.get(d.id, 0) == 0]
+        if not orphaned:
+            logger.info(f"🔷 Vector reconciliation: {len(docs)} indexed document(s) OK")
+            return 0
+
+        logger.warning(
+            f"⚠️  {len(orphaned)} document(s) marked 'indexed' have ZERO vectors in "
+            f"Qdrant — re-indexing them now."
+        )
+        requeued = sum([await _requeue_ingestion(d, "vectors missing from Qdrant") for d in orphaned])
+        await db.commit()
+        return requeued
+
+
 # ── List, Get, Download, Preview, Delete ─────────────────────────────────────
+
+
+def _stored_file(document_id: str, original_filename: str | None) -> Path:
+    """Resolve the ORIGINAL upload for a document.
+
+    The upload dir is keyed by document_id, but it is not guaranteed to hold exactly one
+    file (a re-upload, or a sidecar written next to the original, leaves more than one).
+    `iterdir()` order is arbitrary, so picking files[0] could serve a DIFFERENT file under
+    the document's declared mime type — which renders as a blank/garbled viewer rather
+    than an error. Match the recorded filename first, and fall back to the largest file
+    (the original always outweighs a sidecar) so the choice is at least deterministic.
+    """
+    upload_dir = Path(settings.upload_dir) / document_id
+    if not upload_dir.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    files = [f for f in upload_dir.iterdir() if f.is_file()]
+    if not files:
+        raise HTTPException(status_code=404, detail="No files in upload directory")
+
+    if original_filename:
+        exact = next((f for f in files if f.name == original_filename), None)
+        if exact:
+            return exact
+
+    return max(files, key=lambda f: f.stat().st_size)
 
 @router.get(
     "/status",
@@ -635,16 +732,8 @@ async def download_document(
     if not doc:
         raise DocumentNotFoundError(document_id)
 
-    upload_dir = Path(settings.upload_dir) / document_id
-    if not upload_dir.exists():
-        raise HTTPException(status_code=404, detail="Original file not found on disk")
-
-    files = list(upload_dir.iterdir())
-    if not files:
-        raise HTTPException(status_code=404, detail="No files in upload directory")
-
     return FileResponse(
-        path=str(files[0]),
+        path=str(_stored_file(document_id, doc.original_filename)),
         filename=doc.original_filename,
         media_type=doc.mime_type or "application/octet-stream",
     )
@@ -684,28 +773,33 @@ async def view_document(
     if not doc:
         raise DocumentNotFoundError(document_id)
 
-    upload_dir = Path(settings.upload_dir) / document_id
-    if not upload_dir.exists():
-        raise HTTPException(status_code=404, detail="File not found on disk")
-
-    files = list(upload_dir.iterdir())
-    if not files:
-        raise HTTPException(status_code=404, detail="No files in upload directory")
-
-    file_path = files[0]
+    file_path = _stored_file(document_id, doc.original_filename)
     mime = doc.mime_type or "application/octet-stream"
+
+    # RFC 6266: a filename with spaces/quotes must be escaped inside the quoted-string,
+    # and non-ASCII needs the filename* form. Build both so "Q1 Report (final).pdf"
+    # can't terminate the header early.
+    ascii_name = (doc.original_filename or "document").replace('"', "'")
+    disposition = f'inline; filename="{ascii_name}"'
+    if not ascii_name.isascii():
+        disposition += f"; filename*=UTF-8''{quote(doc.original_filename or 'document')}"
 
     return FileResponse(
         path=str(file_path),
         media_type=mime,
         headers={
             # inline = render in browser, not download
-            "Content-Disposition": f'inline; filename="{doc.original_filename}"',
+            "Content-Disposition": disposition,
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "private, max-age=300",
-            # Allow embedding in <iframe> (needed for local dev cross-port access)
-            "X-Frame-Options": "ALLOWALL",
-            # Modern CSP frame-ancestors: allow from any origin
+            # Framing is governed by CSP frame-ancestors ALONE (below).
+            #
+            # There is deliberately NO X-Frame-Options header here. This used to send
+            # "ALLOWALL", which is NOT a valid directive — the spec defines only DENY and
+            # SAMEORIGIN. Chrome ignores an unrecognized value (with a console warning),
+            # but Firefox and some Chromium builds fall back to DENY and refuse to frame
+            # the response at all, which rendered the workspace PDF pane blank white.
+            # Omitting the header is the correct way to ALLOW embedding.
             "Content-Security-Policy": "frame-ancestors *",
         },
     )
@@ -824,6 +918,51 @@ async def delete_document(
     logger.info(f"🗑️  Deleted: {doc.name} [{document_id[:8]}] ({qdrant_deleted} vectors removed)")
 
     return DocumentDeleteResponse(document_id=document_id)
+
+
+# ── Re-index ──────────────────────────────────────────────────────────────────
+
+@router.post(
+    "/{document_id}/reindex",
+    summary="Re-run ingestion for a document",
+    description=(
+        "Deletes the document's existing vectors and re-runs the full ingestion "
+        "pipeline from the original file on disk. Use when a document shows as "
+        "'indexed' but returns nothing (its vectors are missing), or after changing "
+        "the embedding model / chunking settings."
+    ),
+)
+async def reindex_document(document_id: str, db: AsyncSession = Depends(get_db)):
+    """Force a re-ingest of one document. Returns immediately; progress is tracked
+    through the normal status field (pending → processing → indexed)."""
+    result = await db.execute(select(Document).where(Document.id == document_id))
+    doc = result.scalar_one_or_none()
+    if not doc:
+        raise DocumentNotFoundError(document_id)
+
+    # Clear stale vectors first so a re-run can't leave BOTH old and new chunks behind
+    # (chunk ids are fresh uuid4s on every run, so nothing would overwrite them).
+    try:
+        from app.vectorstore.qdrant_manager import QdrantManager
+        removed = await QdrantManager().delete_by_document(document_id)
+    except Exception as e:
+        logger.warning(f"Could not clear old vectors for {document_id[:8]}: {e}")
+        removed = 0
+
+    queued = await _requeue_ingestion(doc, "manual re-index requested")
+    await db.commit()
+
+    if not queued:
+        raise HTTPException(
+            status_code=409,
+            detail="Original file is missing on disk — this document cannot be re-indexed.",
+        )
+    return {
+        "document_id": document_id,
+        "status": "pending",
+        "vectors_removed": removed,
+        "detail": "Re-indexing started.",
+    }
 
 
 # ── Document Pre-Warming ──────────────────────────────────────────────────────
