@@ -86,8 +86,9 @@ class SynthesisAgent(BaseAgent):
         return "\n---\n\n".join(parts)
 
     def _build_user_prompt(self, context: AgentContext, chunk_context: str) -> str:
-        """Build user prompt with optional conversation history."""
+        """Build user prompt with conversation history + whole-document context."""
         history_context = context.metadata.get("history_context", "")
+        doc_summary = context.metadata.get("document_summary", "")
 
         history_section = ""
         if history_context:
@@ -95,9 +96,24 @@ class SynthesisAgent(BaseAgent):
                 f"Previous conversation:\n{history_context}\n\n"
             )
 
+        # Whole-document overview, built at ingestion. It goes BEFORE the excerpts and is
+        # explicitly labelled, so the model can answer "what is this document?" from the
+        # document's actual shape rather than from whichever passages happened to rank
+        # top-k — while still quoting the excerpts for specifics.
+        summary_section = ""
+        if doc_summary:
+            summary_section = (
+                "WHOLE-DOCUMENT CONTEXT (covers the entire file, not just the excerpts "
+                "below — use it for questions about what the document is, its structure, "
+                "scope or overall coverage):\n"
+                f"{doc_summary}\n\n"
+            )
+
         return (
             f"{history_section}"
-            f"Document content:\n{chunk_context}\n\n"
+            f"{summary_section}"
+            f"RETRIEVED EXCERPTS (verbatim passages — cite these for specific facts):\n"
+            f"{chunk_context}\n\n"
             f"Question: {context.query}"
         )
 

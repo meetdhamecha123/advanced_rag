@@ -181,41 +181,64 @@ class HierarchicalSummarizer:
             logger.warning(f"Failed to load summary for {document_id}: {e}")
             return None
 
+    # Char budget for the injected overview. Generous on purpose: these are summaries,
+    # not raw pages, so the whole map of a long document costs a few thousand tokens —
+    # cheap against a large context window, and it is what lets the model answer
+    # "what is in this file?" / "list the sections" from the document's real shape.
+    _MAX_CONTEXT_CHARS = 14_000
+
     def get_context_for_query(
         self,
         document_ids: list[str],
         retrieved_chunk_pages: Optional[list[int]] = None,
     ) -> str:
         """
-        Get relevant summary context to inject into synthesis prompts.
+        Whole-document context to inject into synthesis (and validation) prompts.
 
-        Returns section summaries near the retrieved chunks plus
-        the executive summary for broader context.
+        Returns the FULL executive summary plus EVERY section summary, in document
+        order, bounded by a char budget.
+
+        It used to return `executive_summary[:1000]` plus at most 3 sections, and only
+        when retrieved pages were supplied. That is enough to add flavour to a passage
+        lookup but not to describe a document: asked to list the sections of a 10-section
+        file, the model could see 3 of them, so it either guessed or answered from
+        whichever chunks ranked top-k. Worse, the claims it produced then failed the
+        faithfulness check (0/12 grounded) because the evidence naming those sections had
+        been truncated away — a correct answer flagged as a hallucination and re-written.
         """
-        parts = []
+        parts: list[str] = []
+        used = 0
 
         for doc_id in document_ids:
             summary = self.get_summary(doc_id)
             if not summary:
                 continue
 
-            # Add executive summary
             if summary.executive_summary:
-                parts.append(
-                    f"\n📄 Document Overview ({summary.document_name}):\n"
-                    f"{summary.executive_summary[:1000]}\n"
+                block = (
+                    f"\n📄 Document Overview ({summary.document_name}"
+                    f"{f', {summary.total_pages} pages' if summary.total_pages else ''}):\n"
+                    f"{summary.executive_summary}\n"
                 )
+                parts.append(block)
+                used += len(block)
 
-            # Add relevant section summaries
-            if summary.sections and retrieved_chunk_pages:
-                relevant_sections = self._find_relevant_sections(
-                    summary.sections, retrieved_chunk_pages
-                )
-                for sec in relevant_sections[:3]:  # Max 3 sections
-                    parts.append(
-                        f"\n📑 Section context ({sec.page_range}):\n"
-                        f"{sec.summary}\n"
-                    )
+            # Every section, in document order — this IS the table of contents.
+            # Sections nearest the retrieved passages come first so that, if the budget
+            # runs out on a very long document, the most relevant ones survive.
+            sections = list(summary.sections or [])
+            if sections and retrieved_chunk_pages:
+                near = self._find_relevant_sections(sections, retrieved_chunk_pages)
+                near_ids = {id(s) for s in near}
+                sections = near + [s for s in sections if id(s) not in near_ids]
+
+            for sec in sections:
+                if used >= self._MAX_CONTEXT_CHARS:
+                    parts.append("\n… (further sections omitted — context budget reached)\n")
+                    break
+                block = f"\n📑 Section ({sec.page_range}):\n{sec.summary}\n"
+                parts.append(block)
+                used += len(block)
 
         return "\n".join(parts) if parts else ""
 

@@ -170,6 +170,17 @@ export default function WorkspaceChat() {
   // only when the stream completes, so aborting during verification throws away the
   // answer already on screen.
   const [isVerifying, setIsVerifying] = useState(false);
+  // A question typed while the previous turn was still verifying. Held here (a ref, so
+  // it survives re-renders without triggering one) and fired when that turn closes.
+  const queuedQueryRef = useRef<string | null>(null);
+  // Mirrors isStreaming SYNCHRONOUSLY. The queued-question dispatch runs from a
+  // setTimeout that can fire before React commits the re-render, so a guard reading
+  // the state variable would still see the old `true`, re-queue the message, and drop
+  // it (nothing would fire it again). A ref updates immediately, so the guard is exact.
+  const isStreamingRef = useRef(false);
+  // Lets the stream's `finally` call handleSend without a declaration cycle
+  // (handleSend depends on handleStreamSend, which owns that `finally`).
+  const handleSendRef = useRef<((q?: string) => void) | null>(null);
 
   // Lets the user abort a long answer mid-stream. Without it a slow question holds
   // the composer hostage until the backend finishes.
@@ -182,6 +193,7 @@ export default function WorkspaceChat() {
 
   // ── Send Message (SSE Streaming) ──────────────────────────────────
   const handleStreamSend = useCallback(async (sessionId: string, query: string) => {
+    isStreamingRef.current = true;
     setIsStreaming(true);
     setIsVerifying(false);
     setLiveThinkingSteps([]);
@@ -292,6 +304,7 @@ export default function WorkspaceChat() {
       }
     } finally {
       abortRef.current = null;
+      isStreamingRef.current = false;
       setIsStreaming(false);
       setIsVerifying(false);
 
@@ -324,12 +337,38 @@ export default function WorkspaceChat() {
         setLiveThinkingSteps([]);
         setLiveAnswer('');
       }
+
+      // Turn closed — send anything the user typed while it was verifying.
+      const queued = queuedQueryRef.current;
+      if (queued) {
+        queuedQueryRef.current = null;
+        // Next tick, so this turn's state resets commit before the new one starts.
+        setTimeout(() => handleSendRef.current?.(queued), 0);
+      }
     }
   }, [getEffectiveDocIds, setLatestCitations, enqueueSnackbar, queryClient, modelMode]);
 
   const handleSend = useCallback(async (overrideQuery?: string) => {
     const query = overrideQuery ?? input.trim();
-    if (!query || isStreaming) return;
+    if (!query) return;
+
+    // A turn is still open. This is almost always the VERIFYING window: the answer has
+    // finished rendering and the backend is only checking it against the sources, so
+    // making the user sit through ~10s of post-processing before they can ask the next
+    // question is pure friction.
+    //
+    // The in-flight stream cannot simply be aborted — chat_service persists the
+    // assistant message only when the stream completes, so cancelling would throw away
+    // the answer already on screen. Instead the question is accepted immediately and
+    // queued; the stream's `finally` fires it the moment the turn closes.
+    if (isStreamingRef.current) {
+      queuedQueryRef.current = query;
+      if (!overrideQuery) setInput('');
+      enqueueSnackbar('Queued — sending as soon as this answer is verified', {
+        variant: 'info', autoHideDuration: 2500,
+      });
+      return;
+    }
 
     let fullQuery = query;
     if (selectedText && !overrideQuery) {
@@ -358,7 +397,11 @@ export default function WorkspaceChat() {
     }
 
     handleStreamSend(sessionId, fullQuery);
-  }, [input, activeChatId, activeDocument, selectedText, createSession, handleStreamSend, setActiveChatId, setSelectedText, getEffectiveDocIds, isStreaming]);
+  }, [input, activeChatId, activeDocument, selectedText, createSession, handleStreamSend, setActiveChatId, setSelectedText, getEffectiveDocIds, enqueueSnackbar]);
+
+  // Keep the ref pointing at the latest handleSend so the stream's `finally` always
+  // fires the queued question with current state (session id, doc scope, model tier).
+  useEffect(() => { handleSendRef.current = handleSend; }, [handleSend]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -682,30 +725,47 @@ export default function WorkspaceChat() {
             }}
           />
           {isStreaming && isVerifying ? (
-            // Answer is complete; the backend is checking it against the sources. Offer
-            // a progress indicator, NOT a stop button — aborting now would discard the
-            // answer on screen (it is persisted only once the stream finishes).
-            <Tooltip title="Answer complete — verifying it against the sources">
-              <Box
-                aria-label="Verifying answer"
-                sx={{
-                  width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  bgcolor: alpha(theme.palette.primary.main, 0.1),
-                  border: `1px solid ${alpha(theme.palette.primary.main, 0.28)}`,
-                }}
-              >
-                <AutoAwesomeRounded
+            // Answer is complete; only source-verification is still running. Keep a
+            // WORKING send button here — the previous build showed a decorative
+            // indicator instead, which silently blocked the next question for ~10s.
+            // Sending now queues the question and fires it the instant the turn closes.
+            // (No stop button: aborting would discard the answer, which is persisted
+            // only when the stream completes.)
+            <Tooltip title="Answer complete — verifying sources. You can ask the next question.">
+              <span>
+                <IconButton
+                  size="small"
+                  onClick={() => handleSend()}
+                  disabled={!input.trim()}
+                  aria-label="Send message"
                   sx={{
-                    fontSize: 17, color: 'primary.main',
-                    animation: 'verifySpark 1.4s ease-in-out infinite',
-                    '@keyframes verifySpark': {
-                      '0%,100%': { opacity: 0.4, transform: 'scale(0.88)' },
-                      '50%': { opacity: 1, transform: 'scale(1.08)' },
+                    width: 36, height: 36, borderRadius: '50%', flexShrink: 0,
+                    bgcolor: input.trim() ? theme.palette.primary.main : alpha(theme.palette.primary.main, 0.1),
+                    color: input.trim() ? '#fff' : 'primary.main',
+                    border: `1px solid ${alpha(theme.palette.primary.main, 0.28)}`,
+                    '&:hover': { bgcolor: input.trim() ? theme.palette.primary.dark : alpha(theme.palette.primary.main, 0.18) },
+                    '&.Mui-disabled': {
+                      bgcolor: alpha(theme.palette.primary.main, 0.1),
+                      color: alpha(theme.palette.primary.main, 0.55),
                     },
                   }}
-                />
-              </Box>
+                >
+                  {input.trim() ? (
+                    <Send sx={{ fontSize: 16 }} />
+                  ) : (
+                    <AutoAwesomeRounded
+                      sx={{
+                        fontSize: 17,
+                        animation: 'verifySpark 1.4s ease-in-out infinite',
+                        '@keyframes verifySpark': {
+                          '0%,100%': { opacity: 0.4, transform: 'scale(0.88)' },
+                          '50%': { opacity: 1, transform: 'scale(1.08)' },
+                        },
+                      }}
+                    />
+                  )}
+                </IconButton>
+              </span>
             </Tooltip>
           ) : isStreaming ? (
             <Tooltip title="Stop generating">

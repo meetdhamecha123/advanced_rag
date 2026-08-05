@@ -25,6 +25,7 @@ from app.graph.nodes import (
 )
 from app.agents.agent_context import AgentContext
 from app.llm.task_router import TaskType
+from app.config.settings import get_settings
 
 
 def should_retry_synthesis(state: RAGState) -> str:
@@ -414,6 +415,19 @@ class RAGGraphRunner:
                 break  # No chunks = no point retrying
 
             # ── Validation ────────────────────────────────────────────────
+            # Disabled by default (settings.rag_verify_answers). When off, the turn ends
+            # as soon as the answer is written: no Validator call, no faithfulness pass,
+            # no re-synthesis loop, and no ~10-15s post-answer window. The confidence /
+            # hallucination fields are left unset so the UI simply omits those badges
+            # rather than showing a fabricated score.
+            if not get_settings().rag_verify_answers:
+                context.is_valid = True
+                context.confidence_score = None
+                context.confidence_level = None
+                context.hallucination_risk = None
+                context.confidence_reason = ""
+                break
+
             # Announce BEFORE the node runs, not after.
             #
             # Validation (+ the claim-level faithfulness pass) costs ~10-15s of LLM time

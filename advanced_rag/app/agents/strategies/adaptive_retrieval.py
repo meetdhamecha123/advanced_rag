@@ -70,7 +70,19 @@ STRATEGY_CONFIGS = {
         use_hybrid=True,
         use_page_index=True,          # Page structure matters
         use_reranker=True,
-        use_query_expansion=True,
+        # Expansion OFF for summaries — the single biggest latency win in this file.
+        #
+        # LLM query expansion (HyDE + multi-query) exists to find the PASSAGE that
+        # answers a specific question. An overview question ("what is in this file?")
+        # has no such passage, and decomposition splits it into ~6 sub-queries — each
+        # then paying its own expansion LLM call. Measured: 27.1s of a 33s turn, i.e.
+        # 92% of the wait before the first token, to gather chunks that do not answer
+        # the question anyway.
+        #
+        # Breadth for these questions now comes from the whole-document summary injected
+        # by RetrievalAgent (executive summary + every section). Chunks are still
+        # retrieved — hybrid, reranked, top_k=20 — as verbatim support for specifics.
+        use_query_expansion=False,
         score_threshold=0.1,          # Keep more chunks for coverage
         dense_weight=0.5,
         sparse_weight=0.5,           # Balance matters for summaries

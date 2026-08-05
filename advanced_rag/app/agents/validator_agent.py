@@ -56,6 +56,18 @@ class ValidatorAgent(BaseAgent):
 
     async def execute(self, context: AgentContext) -> None:
         """Validate the generated answer."""
+        # Verification is off by default (settings.rag_verify_answers). Guarded here as
+        # well as in the graph so ANY caller — the non-streaming path, evals, a direct
+        # node invocation — skips the LLM calls rather than only the streaming route.
+        from app.config.settings import get_settings
+        if not get_settings().rag_verify_answers:
+            context.is_valid = True
+            context.confidence_score = None
+            context.confidence_level = None
+            context.hallucination_risk = None
+            context.confidence_reason = ""
+            return
+
         if not context.answer or not context.retrieved_chunks:
             context.confidence_score = 0.0
             context.confidence_level = "LOW"
@@ -79,10 +91,7 @@ class ValidatorAgent(BaseAgent):
         # answers ~0.3 and triggered a full re-synthesis; the claim-level faithfulness
         # check, which reads 12 chunks in full, scored the SAME answers 0.83.
         # A wasted retry costs two extra LLM calls, so a wider window here is cheap.
-        chunk_text = "\n".join(
-            getattr(c, "content", getattr(c, "text", str(c)))[:1500]
-            for c in context.retrieved_chunks[:10]
-        )
+        chunk_text = self._grounding_context(context)
 
         validation_prompt = (
             f"QUESTION: {context.query}\n\n"
@@ -121,6 +130,28 @@ class ValidatorAgent(BaseAgent):
                 f"hallucination={context.hallucination_risk}"
             )
 
+    @staticmethod
+    def _grounding_context(context: AgentContext) -> str:
+        """Everything synthesis was allowed to answer from — the retrieved excerpts AND
+        the whole-document summary.
+
+        The summary MUST be included. Synthesis is given it so that "what is this
+        document?" can be answered from the document's real structure rather than from
+        whichever passages ranked top-k. If the judge sees only the chunks, every fact
+        taken from the summary looks invented: a correct answer scores 0/12 claims
+        grounded, is branded high hallucination risk, and is re-synthesized — slower AND
+        wrong. The judge and the writer must read from the same evidence.
+        """
+        parts = []
+        summary = context.metadata.get("document_summary")
+        if summary:
+            parts.append(f"DOCUMENT OVERVIEW (covers the whole file):\n{summary}")
+        parts.extend(
+            getattr(c, "content", getattr(c, "text", str(c)))[:1500]
+            for c in context.retrieved_chunks[:10]
+        )
+        return "\n\n".join(parts)
+
     async def _maybe_verify_faithfulness(self, context: AgentContext) -> None:
         """Run claim-level faithfulness when enabled; fold the result into the scores."""
         from app.config.settings import get_settings
@@ -130,10 +161,8 @@ class ValidatorAgent(BaseAgent):
             return
         try:
             from app.eval.faithfulness import verify_faithfulness
-            ctx_text = "\n\n".join(
-                getattr(c, "content", getattr(c, "text", str(c)))
-                for c in context.retrieved_chunks[:12]
-            )
+            # Same evidence the writer had — chunks AND the whole-document summary.
+            ctx_text = self._grounding_context(context)
             fr = await verify_faithfulness(context.answer, ctx_text, gateway=self._gateway)
             if fr.score is None:
                 return

@@ -234,6 +234,19 @@ class Settings(BaseSettings):
     # extra LLM pass per answer, so it's opt-in.
     rag_faithfulness_verify: bool = Field(default=False, description="Claim-level faithfulness check in the Validator")
 
+    # Post-answer verification (Validator + optional faithfulness). OFF by default.
+    #
+    # It runs AFTER the answer has finished streaming and costs 1-3 extra LLM calls
+    # (~10-15s measured), during which the turn stays open. What it buys is the
+    # confidence / hallucination-risk badges and the re-synthesis loop. Disabled, a turn
+    # ends the moment the answer is written and no badges are produced.
+    #
+    # The code is retained and fully functional — flip this to true to restore it.
+    rag_verify_answers: bool = Field(
+        default=False,
+        description="Run the post-answer Validator (confidence + hallucination badges)",
+    )
+
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA

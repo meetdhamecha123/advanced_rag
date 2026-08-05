@@ -61,6 +61,32 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"⚠️  Qdrant init skipped: {e}")
 
+    # Warm the local ML models OFF the request path.
+    #
+    # Both are lazy-loaded on first use, so whichever user asks the first question after
+    # a restart pays for it: measured 12.0s for the reranker cross-encoder and ~9s for
+    # the embedder. Loading here moves that cost to boot, where nobody is waiting.
+    # Best-effort: a failure must never stop the app from serving.
+    try:
+        import asyncio as _asyncio
+
+        def _warm_models() -> None:
+            try:
+                from app.vectorstore.embedder import Embedder
+                Embedder().embed_query("warmup")
+            except Exception as e:
+                logger.debug(f"embedder warmup skipped: {e}")
+            try:
+                from app.pipelines.retrieval.reranker import Reranker
+                Reranker()._load_model()
+            except Exception as e:
+                logger.debug(f"reranker warmup skipped: {e}")
+            logger.info("🔥 Local models warm (embedder + reranker)")
+
+        _asyncio.create_task(_asyncio.to_thread(_warm_models))
+    except Exception as e:
+        logger.warning(f"⚠️  Model warmup not scheduled: {e}")
+
     logger.info(f"✅ Ready → http://{settings.host}:{settings.port}/docs")
 
     # Recover stale documents from a previous server crash/restart
