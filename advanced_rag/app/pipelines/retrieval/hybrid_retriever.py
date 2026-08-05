@@ -8,19 +8,22 @@ from typing import Optional
 from dataclasses import dataclass, field
 
 from loguru import logger
+# Import ONLY what this module uses. `NamedVector`, `NamedSparseVector`, `SearchParams`
+# and `QueryResponse` were imported but never referenced — and qdrant-client dropped
+# `NamedVector` in a later release, so the dead import crashed the API at startup
+# ("ImportError: cannot import name 'NamedVector'") the first time the image was rebuilt
+# against a fresh dependency set. requirements.txt pins `qdrant-client>=1.11.0` with no
+# upper bound, so any rebuild can pick up such a change; removing the unused names is the
+# correct fix rather than pinning the library back to an old version.
 from qdrant_client.models import (
     Filter,
     FieldCondition,
     MatchValue,
     MatchAny,
-    SearchParams,
-    NamedVector,
-    NamedSparseVector,
     SparseVector,
     Prefetch,
     FusionQuery,
     Fusion,
-    QueryResponse,
 )
 
 from app.config.settings import get_settings
