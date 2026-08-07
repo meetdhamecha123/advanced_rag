@@ -33,6 +33,7 @@ from app.llm.providers.openrouter import OpenRouterProvider
 from app.llm.providers.nvidia import NvidiaProvider
 from app.llm.providers.bedrock import BedrockProvider
 from app.llm.providers.claude import AnthropicProvider
+from app.llm.providers.openai_sol import OpenAIProvider
 from app.llm.circuit_breaker import CircuitBreaker, CircuitState
 from app.llm.task_router import TaskType, resolve_model, effort_for_task
 from app.llm.metrics import MetricsCollector
@@ -80,6 +81,7 @@ class LLMGateway:
             ProviderType.NVIDIA: NvidiaProvider(),
             ProviderType.BEDROCK: BedrockProvider(),
             ProviderType.ANTHROPIC: AnthropicProvider(),
+            ProviderType.OPENAI: OpenAIProvider(),
         }
 
         # Initialize key pool
@@ -93,6 +95,7 @@ class LLMGateway:
             ProviderType.NVIDIA: CircuitBreaker(name="nvidia"),
             ProviderType.BEDROCK: CircuitBreaker(name="bedrock"),
             ProviderType.ANTHROPIC: CircuitBreaker(name="anthropic"),
+            ProviderType.OPENAI: CircuitBreaker(name="openai"),
         }
 
         # Initialize metrics collector
@@ -130,6 +133,8 @@ class LLMGateway:
         m = (model_override or "").lower()
         if m.startswith("claude"):
             return ProviderType.ANTHROPIC
+        if m.startswith("gpt"):
+            return ProviderType.OPENAI
         return None
 
     def _preferred_provider_for(self, model_override: Optional[str]) -> Optional[ProviderType]:
@@ -171,6 +176,8 @@ class LLMGateway:
                 priority.append(ProviderType.BEDROCK)
             elif p == "anthropic":
                 priority.append(ProviderType.ANTHROPIC)
+            elif p in ("openai", "gpt", "sol"):
+                priority.append(ProviderType.OPENAI)
 
         # Kill-switch: LLM_USE_CLAUDE=true forces anthropic-only, bypassing the (possibly
         # stale, OS-env-cached) LLM_PROVIDER_PRIORITY. This new var is read straight from
@@ -231,6 +238,13 @@ class LLMGateway:
         anthropic_model = getattr(self.settings, "anthropic_model", "claude-opus-4-8")
         if claude_key and claude_key.strip() and ProviderType.ANTHROPIC in allow:
             pool.add_provider(ProviderType.ANTHROPIC, anthropic_model, [claude_key.strip()])
+
+        # Register OpenAI (GPT reasoning models). Set LLM_PROVIDER_PRIORITY=openai
+        # + GPT_SOL_API_KEY to route the whole app here.
+        openai_key = getattr(self.settings, "gpt_sol_api_key", "")
+        openai_model = getattr(self.settings, "openai_model", "gpt-5.6-sol")
+        if openai_key and openai_key.strip() and ProviderType.OPENAI in allow:
+            pool.add_provider(ProviderType.OPENAI, openai_model, [openai_key.strip()])
 
         return pool
 
@@ -371,6 +385,12 @@ class LLMGateway:
 
         # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
+            # Bound BEFORE the try: get_next_key() can itself raise (e.g. every key on
+            # cooldown). The except handlers below report failures against these names,
+            # so leaving them unbound turned the REAL provider error into a confusing
+            # "cannot access local variable 'provider_type'" UnboundLocalError and hid
+            # the cause. Claude never surfaced this because its key never cooled down.
+            provider_type = api_key = breaker = None
             try:
                 # An explicit model_override names a vendor — send it THERE, else the
                 # round-robin could hand a Claude id to another vendor and the
@@ -428,8 +448,9 @@ class LLMGateway:
                     f"🔄 Rate limit on attempt {attempt + 1}/{max_retries} — "
                     f"rotating to next key"
                 )
-                await self._key_pool.report_rate_limit(provider_type, api_key)
-                self._metrics.record_rate_limit(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_rate_limit(provider_type, api_key)
+                    self._metrics.record_rate_limit(provider_type.value)
                 if breaker:
                     breaker.record_failure()
                 last_error = LLMRateLimitError()
@@ -438,8 +459,9 @@ class LLMGateway:
                 logger.warning(
                     f"⚠️ LLM error on attempt {attempt + 1}/{max_retries}: {e.message}"
                 )
-                await self._key_pool.report_error(provider_type, api_key)
-                self._metrics.record_failure(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_error(provider_type, api_key)
+                    self._metrics.record_failure(provider_type.value)
                 if breaker:
                     breaker.record_failure()
                 last_error = e
@@ -448,8 +470,9 @@ class LLMGateway:
                 logger.error(
                     f"❌ Unexpected error on attempt {attempt + 1}/{max_retries}: {e}"
                 )
-                await self._key_pool.report_error(provider_type, api_key)
-                self._metrics.record_failure(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_error(provider_type, api_key)
+                    self._metrics.record_failure(provider_type.value)
                 if breaker:
                     breaker.record_failure()
                 last_error = LLMError(
@@ -531,6 +554,12 @@ class LLMGateway:
 
         # Phase 2: Fallback to round-robin
         for attempt in range(max_retries):
+            # Bound BEFORE the try: get_next_key() can itself raise (e.g. every key on
+            # cooldown). The except handlers below report failures against these names,
+            # so leaving them unbound turned the REAL provider error into a confusing
+            # "cannot access local variable 'provider_type'" UnboundLocalError and hid
+            # the cause. Claude never surfaced this because its key never cooled down.
+            provider_type = api_key = breaker = None
             try:
                 # An explicit model_override names a vendor — send it THERE, else the
                 # round-robin could hand a Claude id to another vendor and the
@@ -570,14 +599,16 @@ class LLMGateway:
                 return response
 
             except LLMRateLimitError:
-                await self._key_pool.report_rate_limit(provider_type, api_key)
-                self._metrics.record_rate_limit(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_rate_limit(provider_type, api_key)
+                    self._metrics.record_rate_limit(provider_type.value)
                 if breaker:
                     breaker.record_failure()
                 last_error = LLMRateLimitError()
             except Exception as e:
-                await self._key_pool.report_error(provider_type, api_key)
-                self._metrics.record_failure(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_error(provider_type, api_key)
+                    self._metrics.record_failure(provider_type.value)
                 if breaker:
                     breaker.record_failure()
                 last_error = LLMError(
@@ -690,6 +721,12 @@ class LLMGateway:
 
         # ── Phase 2: Fallback to round-robin (existing logic) ─────────────
         for attempt in range(max_retries):
+            # Bound BEFORE the try: get_next_key() can itself raise (e.g. every key on
+            # cooldown). The except handlers below report failures against these names,
+            # so leaving them unbound turned the REAL provider error into a confusing
+            # "cannot access local variable 'provider_type'" UnboundLocalError and hid
+            # the cause. Claude never surfaced this because its key never cooled down.
+            provider_type = api_key = breaker = None
             try:
                 # An explicit model_override names a vendor — send it THERE, else the
                 # round-robin could hand a Claude id to another vendor and the
@@ -744,8 +781,9 @@ class LLMGateway:
                 logger.warning(
                     f"🔄 Rate limit on stream attempt {attempt + 1} — rotating"
                 )
-                await self._key_pool.report_rate_limit(provider_type, api_key)
-                self._metrics.record_rate_limit(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_rate_limit(provider_type, api_key)
+                    self._metrics.record_rate_limit(provider_type.value)
                 if breaker:
                     breaker.record_failure()
 
@@ -753,8 +791,9 @@ class LLMGateway:
                 logger.warning(
                     f"⚠️ Stream error on attempt {attempt + 1}: {e}"
                 )
-                await self._key_pool.report_error(provider_type, api_key)
-                self._metrics.record_failure(provider_type.value)
+                if provider_type is not None:
+                    await self._key_pool.report_error(provider_type, api_key)
+                    self._metrics.record_failure(provider_type.value)
                 if breaker:
                     breaker.record_failure()
 

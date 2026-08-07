@@ -137,6 +137,14 @@ class Settings(BaseSettings):
     # EVERY call to claude-opus-4-8. Uses the `openai` SDK against Anthropic's
     # OpenAI-compatible base URL — no native anthropic SDK, no model routing.
     claude_api_key: str = Field(default="", description="Anthropic API key (sk-ant-…) for Claude via the OpenAI-compatible endpoint")
+
+    # ── OpenAI (GPT reasoning models, e.g. gpt-5.6-sol) ──────────────────────
+    # These models reject `temperature` and `max_tokens` outright (400); the provider
+    # sends `max_completion_tokens` and never sends temperature. See openai_sol.py.
+    gpt_sol_api_key: str = Field(default="", description="OpenAI API key (sk-…) for GPT reasoning models")
+    openai_model: str = Field(default="gpt-5.6-sol", description="OpenAI model id")
+    openai_reasoning_effort: str = Field(default="medium", description="none | low | medium | high | xhigh | max")
+    openai_timeout_seconds: int = Field(default=300, description="Per-call timeout for OpenAI")
     # A KILL-SWITCH that forces anthropic-only, bypassing LLM_PROVIDER_PRIORITY. Use this to
     # flip to Claude on a container whose OS env still caches the old priority (docker restart
     # doesn't refresh compose env_file, so a NEW var like this one is read straight from .env).

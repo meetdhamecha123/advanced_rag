@@ -20,6 +20,7 @@ class ProviderType(str, Enum):
     NVIDIA = "nvidia"
     BEDROCK = "bedrock"
     ANTHROPIC = "anthropic"   # Claude via Anthropic's OpenAI-compatible endpoint
+    OPENAI = "openai"         # GPT reasoning models (gpt-5.6-sol) via the official SDK
 
 
 @dataclass
