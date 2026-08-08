@@ -27,7 +27,7 @@ export default function SynapseLogo({ size = 20, title = 'Synapse' }: Props) {
       aria-label={title ?? undefined}
       aria-hidden={title ? undefined : true}
       style={{ display: 'block', flexShrink: 0 }}
-    >
+    > 
       {/* Sending terminal */}
       <circle cx="5" cy="12" r="2.75" fill="currentColor" />
 

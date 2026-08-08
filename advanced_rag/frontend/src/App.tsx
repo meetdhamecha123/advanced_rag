@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react';
+import { lazy, Suspense, useMemo, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // import { ReactQueryDevtools } from '@tanstack/react-query-devtools'; // enable for query debugging
@@ -11,6 +11,8 @@ import { useUIStore } from '@/stores/useUIStore';
 import ErrorBoundary from '@/components/common/ErrorBoundary';
 import AppShell from '@/components/layout/AppShell';
 import { routeLoaders } from '@/routes/lazyRoutes';
+import Login from '@/pages/Login';
+import { authApi } from '@/api/auth';
 
 // ── Lazy-loaded pages (code-split per route) ────────────────────────────────
 // Loaders live in @/routes/lazyRoutes so the ActivityBar can PREFETCH the same
@@ -58,6 +60,28 @@ export default function App() {
   const mode = useUIStore((s) => s.mode);
   const theme = useMemo(() => getAppTheme(mode), [mode]);
 
+  // ── Session check ─────────────────────────────────────────────────────────
+  const [checking, setChecking] = useState(true);
+  const [authRequired, setAuthRequired] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+
+  const check = useCallback(async () => {
+    try {
+      const { auth_enabled } = await authApi.status();
+      setAuthRequired(auth_enabled);
+      setSignedIn(auth_enabled ? await authApi.me() : true);
+    } catch {
+      // Backend unreachable — don't trap the user behind a login form it can't
+      // validate. Render the app; individual calls will surface the real error.
+      setAuthRequired(false);
+      setSignedIn(true);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => { void check(); }, [check]);
+
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
@@ -68,6 +92,17 @@ export default function App() {
             autoHideDuration={4000}
             anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
           >
+            {/* Auth gate. `checking` avoids a flash of the login screen for an
+                already-signed-in user, and avoids a flash of the app for one who
+                isn't. When the backend has no credentials configured, authRequired
+                stays false and the app renders exactly as before. */}
+            {checking ? (
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh' }}>
+                <CircularProgress size={28} />
+              </Box>
+            ) : authRequired && !signedIn ? (
+              <Login onSuccess={() => setSignedIn(true)} />
+            ) : (
             <BrowserRouter>
               <Routes>
                 <Route element={<AppShell />}>
@@ -143,6 +178,7 @@ export default function App() {
                 </Route>
               </Routes>
             </BrowserRouter>
+            )}
           </SnackbarProvider>
         </ThemeProvider>
         {/* <ReactQueryDevtools initialIsOpen={false} buttonPosition="bottom-left" /> */}

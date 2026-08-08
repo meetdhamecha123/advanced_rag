@@ -2,10 +2,11 @@ from fastapi import APIRouter
 from app.api.v1.endpoints import (
     health, documents, query, cache, chat,
     analytics, ws_chat, monitoring, database, orchestration,
-    integrations, mcp, agent, graphrag, app_config, agent_sessions,
+    integrations, mcp, agent, graphrag, app_config, agent_sessions, auth,
 )
 
 router = APIRouter()
+router.include_router(auth.router)          # Login — email + password → JWT
 router.include_router(health.router)
 router.include_router(documents.router)
 router.include_router(query.router)

@@ -5,6 +5,13 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api/v1';
 // Empty locally (the backend's gate is off), so local dev is unchanged.
 export const API_KEY = import.meta.env.VITE_API_KEY || '';
 
+// Session token from the login screen. Read from storage on EVERY call rather than
+// captured once, so signing in/out takes effect without a reload.
+const TOKEN_KEY = 'synapse-auth-token';
+export const sessionToken = (): string => {
+  try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; }
+};
+
 const client = axios.create({
   baseURL: API_BASE,
   timeout: 120_000,
@@ -12,6 +19,14 @@ const client = axios.create({
     'Content-Type': 'application/json',
     ...(API_KEY ? { 'X-API-Key': API_KEY } : {}),
   },
+});
+
+// Attach the session token to every axios request. A request interceptor (not a
+// static header) because the token appears AFTER this module is created.
+client.interceptors.request.use((config) => {
+  const t = sessionToken();
+  if (t) config.headers.Authorization = `Bearer ${t}`;
+  return config;
 });
 
 /**
@@ -22,8 +37,13 @@ const client = axios.create({
  * with 401 "Invalid or missing API key" once the backend is publicly exposed. Locally
  * API_KEY is empty and the backend's gate is off, so this is a no-op.
  */
-export const authHeaders = (): Record<string, string> =>
-  API_KEY ? { 'X-API-Key': API_KEY } : {};
+export const authHeaders = (): Record<string, string> => {
+  const h: Record<string, string> = {};
+  if (API_KEY) h['X-API-Key'] = API_KEY;
+  const t = sessionToken();
+  if (t) h.Authorization = `Bearer ${t}`;
+  return h;
+};
 
 /**
  * Attach the key to a URL the BROWSER navigates to directly — an `<iframe src>`,
@@ -40,14 +60,25 @@ export const authHeaders = (): Record<string, string> =>
  * readable by anyone using the app — it gates casual public traffic, it is not a secret.
  */
 export const withApiKey = (url: string): string => {
-  if (!API_KEY) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}api_key=${encodeURIComponent(API_KEY)}`;
+  let out = url;
+  if (API_KEY) out += `${out.includes('?') ? '&' : '?'}api_key=${encodeURIComponent(API_KEY)}`;
+  const t = sessionToken();
+  if (t) out += `${out.includes('?') ? '&' : '?'}access_token=${encodeURIComponent(t)}`;
+  return out;
 };
 
 // ── Response interceptor: normalize errors ──────────────────────────────────
 client.interceptors.response.use(
   (res) => res,
   (error) => {
+    // Session expired or invalid → clear it and return to the login screen. Without
+    // this the UI would keep rendering while every request silently 401s.
+    if (error.response?.status === 401) {
+      try { localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ }
+      if (typeof window !== 'undefined' && !window.location.pathname.startsWith('/login')) {
+        window.location.reload();
+      }
+    }
     const data = error.response?.data;
     // Prefer message (has detected MIME type) over detail (generic text)
     const msg =

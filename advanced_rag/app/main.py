@@ -208,6 +208,14 @@ Production-grade Retrieval-Augmented Generation backend.
 
         app.add_middleware(APIKeyMiddleware)
 
+    # ── Login auth (email + password → JWT) ───────────────────────────────
+    # Added BEFORE CORSMiddleware so CORS ends up OUTERMOST: a 401 from here still
+    # carries the CORS headers, otherwise the browser reports a confusing CORS error
+    # instead of the real "not authenticated". No-ops unless AUTH_EMAIL and
+    # AUTH_PASSWORD_HASH are both set.
+    from app.core.login_auth import LoginAuthMiddleware
+    app.add_middleware(LoginAuthMiddleware, api_prefix=settings.api_v1_prefix)
+
     # ── CORS ──────────────────────────────────────────────────────────────
     _extra = [o.strip() for o in settings.cors_extra_origins.split(",") if o.strip()]
     app.add_middleware(

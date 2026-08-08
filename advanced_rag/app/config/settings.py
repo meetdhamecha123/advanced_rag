@@ -63,6 +63,15 @@ class Settings(BaseSettings):
     # Set RAG_API_KEY to enable API key authentication on all endpoints.
     # Leave empty to disable auth (development mode).
     rag_api_key: str = Field(default="", description="API key for endpoint auth (empty = disabled)")
+
+    # ── Single-user login (email + bcrypt hash + JWT) ─────────────────────────
+    # Set BOTH auth_email and auth_password_hash to turn login on; leave either empty
+    # and the API stays open (local dev). Generate the hash with:
+    #     python scripts/make_password_hash.py
+    auth_email: str = Field(default="", description="The one account allowed to log in")
+    auth_password_hash: str = Field(default="", description="bcrypt hash of that account's password")
+    auth_jwt_secret: str = Field(default="change-me-in-env", description="HS256 signing secret for session tokens")
+    auth_token_expire_hours: int = Field(default=2, description="Session lifetime in hours")
     # Paths that never require authentication (even when rag_api_key is set)
     auth_excluded_paths: list[str] = ["/api/v1/health", "/api/v1/health/ready", "/docs", "/redoc", "/openapi.json"]
 
