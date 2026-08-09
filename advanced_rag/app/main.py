@@ -133,6 +133,26 @@ async def lifespan(app: FastAPI):
     logger.info("Application shutdown complete")
 
 
+def _docs_enabled() -> bool:
+    """Should /docs, /redoc and /openapi.json be served?
+
+    Default "auto": on for local development, OFF as soon as the backend is publicly
+    reachable — i.e. once API_ACCESS_KEY or login auth is configured. Those endpoints
+    publish the complete API surface (every route, parameter and schema), so anyone who
+    learns the backend URL gets a map of it, even though the data endpoints themselves
+    are gated. Set ENABLE_API_DOCS=true to force them on, false to force them off.
+    """
+    mode = str(getattr(settings, "enable_api_docs", "auto")).strip().lower()
+    if mode in ("true", "1", "yes", "on"):
+        return True
+    if mode in ("false", "0", "no", "off"):
+        return False
+    is_public = bool(settings.api_access_key) or bool(
+        settings.auth_email and settings.auth_password_hash
+    )
+    return not is_public
+
+
 def create_app() -> FastAPI:
     """Build and configure the FastAPI application."""
 
@@ -152,9 +172,9 @@ Production-grade Retrieval-Augmented Generation backend.
 - ⚡ **Semantic Cache** — Sub-millisecond hits for repeated queries (CAG)
 - 🌊 **Streaming** — Real-time SSE streaming for LLM responses
         """,
-        docs_url="/docs",
-        redoc_url="/redoc",
-        openapi_url="/openapi.json",
+        docs_url="/docs" if _docs_enabled() else None,
+        redoc_url="/redoc" if _docs_enabled() else None,
+        openapi_url="/openapi.json" if _docs_enabled() else None,
         lifespan=lifespan,
     )
 

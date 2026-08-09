@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     auth_password_hash: str = Field(default="", description="bcrypt hash of that account's password")
     auth_jwt_secret: str = Field(default="change-me-in-env", description="HS256 signing secret for session tokens")
     auth_token_expire_hours: int = Field(default=2, description="Session lifetime in hours")
+
+    # Interactive API docs (/docs, /redoc, /openapi.json).
+    # "auto" = ON locally, OFF once the deployment is public (API_ACCESS_KEY or login
+    # auth configured). /openapi.json publishes every route, parameter and schema, so a
+    # public backend URL would otherwise hand out a complete map of the API.
+    # Force with ENABLE_API_DOCS=true / false.
+    enable_api_docs: str = Field(default="auto", description="auto | true | false")
     # Paths that never require authentication (even when rag_api_key is set)
     auth_excluded_paths: list[str] = ["/api/v1/health", "/api/v1/health/ready", "/docs", "/redoc", "/openapi.json"]
 
