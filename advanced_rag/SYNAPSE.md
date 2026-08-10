@@ -380,7 +380,9 @@ Actively developed. Running on AWS (EC2 backend, Amplify frontend) for demos.
 **Interested in a walkthrough, a pilot, or the engineering detail behind any of the above?**
 
 **Meet Dhamecha** — Python / AI Engineer
-📧 meetdhamecha82@gmail.com · 📱 +91 8401447120
+📧 meetdhamecha82@gmail.com 
+
+
 
 ---
 

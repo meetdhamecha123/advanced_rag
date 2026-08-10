@@ -363,14 +363,20 @@ class RAGGraphRunner:
                         f"{user_prompt}"
                     )
 
-                # On retry: prepend validator feedback to the prompt
-                if is_retry and context.confidence_reason:
+                # On retry: prepend the reason the previous answer was rejected.
+                # A satisfaction directive names the specific gaps, so it is far more
+                # actionable than the faithfulness score and takes precedence.
+                _sat_directive = context.metadata.pop("satisfaction_directive", "")
+                if is_retry and _sat_directive:
+                    user_prompt = f"{_sat_directive}\n\n{user_prompt}"
+                elif is_retry and context.confidence_reason:
                     user_prompt = (
                         f"FEEDBACK ON PREVIOUS ANSWER: Your previous answer was rejected "
                         f"(confidence={context.confidence_score:.2f}, reason: {context.confidence_reason}). "
                         f"Please provide a more accurate, well-grounded answer.\n\n"
                         f"{user_prompt}"
                     )
+                if is_retry:
                     # Reset for this attempt
                     context.confidence_score = 0.0
                     context.confidence_reason = ""
@@ -413,6 +419,46 @@ class RAGGraphRunner:
                 )
                 yield {"type": "text", "data": context.answer}
                 break  # No chunks = no point retrying
+
+            # ── Answer-satisfaction check ─────────────────────────────────
+            # Runs INDEPENDENTLY of the faithfulness validator below, because it asks a
+            # different question: not "is this grounded?" but "did this answer what was
+            # asked?". A request for every chapter that comes back with one chapter is
+            # perfectly grounded and completely useless — faithfulness passes it.
+            #
+            # The deterministic half is free and cannot hallucinate; the LLM half only
+            # runs on genuinely complex requests. Both fail OPEN, so a judge outage can
+            # never cost the user an answer that was already written.
+            _last_attempt = attempt >= context.max_synthesis_attempts - 1
+            if (
+                getattr(get_settings(), "rag_check_satisfaction", True)
+                and context.answer
+                and not _last_attempt
+            ):
+                from app.agents.satisfaction import check_answer
+
+                _inv = context.metadata.get("enumeration") or {}
+                sat = await check_answer(
+                    context.query,
+                    context.answer,
+                    chunks_used=len(context.retrieved_chunks or []),
+                    inventory_size=_inv.get("count") if _inv.get("items") else None,
+                )
+                if not sat.satisfied:
+                    context.metadata["satisfaction_directive"] = sat.directive
+                    context.metadata["satisfaction_gaps"] = sat.gaps
+                    yield {"type": "thinking", "data": {
+                        "agent": "validator",
+                        "step": f"Answer misses part of the question ({sat.checked_by}) — {sat.gaps[0][:90]}",
+                        "icon": "🔁",
+                    }}
+                    continue      # re-synthesise with the gaps named
+                if sat.checked_by != "none":
+                    yield {"type": "thinking", "data": {
+                        "agent": "validator",
+                        "step": "Answer covers the question as asked",
+                        "icon": "✅",
+                    }}
 
             # ── Validation ────────────────────────────────────────────────
             # Disabled by default (settings.rag_verify_answers). When off, the turn ends

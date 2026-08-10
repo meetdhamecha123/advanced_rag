@@ -271,6 +271,17 @@ class Settings(BaseSettings):
         description="Run the post-answer Validator (confidence + hallucination badges)",
     )
 
+    # Separate from the validator above, and ON by default, because it answers a
+    # different question. The validator asks "is this grounded?" — expensive, and it
+    # passes a truncated answer whose every word is faithful. This asks "did the answer
+    # do what was asked?", which is the failure users actually notice (a request for
+    # every chapter returning one chapter). Most checks are pattern-level and free; an
+    # LLM judge runs only on genuinely complex requests, and both fail open.
+    rag_check_satisfaction: bool = Field(
+        default=True,
+        description="Re-check that the answer addresses the full question, and retry once with the gaps named",
+    )
+
     # ── Quality Strategies ────────────────────────────────────────────────
     moa_enabled: bool = True           # Mixture of Agents (multi-provider drafts)
     moa_min_providers: int = 2         # Min providers needed to activate MoA
