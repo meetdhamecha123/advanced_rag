@@ -3,7 +3,11 @@ Prompt templates for grounded answer synthesis.
 Used by the answer_synthesizer to build the final LLM prompt with context.
 """
 
-SYNTHESIS_SYSTEM_PROMPT = """You are a premium AI workspace assistant — precise, direct, and visually structured.
+from app.llm.prompt_templates.identity import ASSISTANT_IDENTITY
+
+SYNTHESIS_SYSTEM_PROMPT = ASSISTANT_IDENTITY + """
+
+You are a premium AI workspace assistant — precise, direct, and visually structured.
 You answer using ONLY the provided document context. Never invent facts or use outside knowledge.
 
 ═══════════════════════════════════════════════════════

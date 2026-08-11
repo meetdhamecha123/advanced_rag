@@ -46,7 +46,11 @@ _MAX_DB_QUERIES = 5
 _GOAL_BUDGET = 2
 
 
-_CONTROLLER_SYSTEM = """You are an autonomous agent that achieves the user's GOAL by reasoning and acting in a loop.
+from app.llm.prompt_templates.identity import ASSISTANT_IDENTITY
+
+_CONTROLLER_SYSTEM = ASSISTANT_IDENTITY + """
+
+You are an autonomous agent that achieves the user's GOAL by reasoning and acting in a loop.
 
 The current date and time is {now}. Treat this as "today" / "now".
 
@@ -1568,11 +1572,13 @@ class AgenticLoop:
         history = "\n\n".join(scratchpad[-12:]) if scratchpad else "(no information was gathered)"
         now = datetime.now().strftime("%A, %B %d, %Y")
         convo_block = f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else ""
+        from app.llm.prompt_templates.identity import ASSISTANT_IDENTITY
+
         system = (
+            f"{ASSISTANT_IDENTITY}\n\n"
             f"You are a meticulous expert assistant. Today is {now}. Using ONLY the "
             "observations the agent gathered below, write a COMPLETE, richly detailed "
-            "answer to the user's goal — the kind of thorough, satisfying reply ChatGPT "
-            "or Claude would give.\n"
+            "answer to the user's goal — thorough and genuinely satisfying to read.\n"
             "- Open with a one-line direct answer, then expand.\n"
             "- Use markdown: clear headings or bold lead-ins, and bullet points.\n"
             "- Be specific: pull in the concrete facts, names, numbers and dates from "

@@ -180,7 +180,7 @@ async def check_with_llm(question: str, answer: str, timeout_s: float = 12.0) ->
     try:
         import asyncio
         from app.llm.gateway import LLMGateway
-        from app.llm.types import TaskType
+        from app.llm.task_router import TaskType
 
         prompt = (
             f"QUESTION:\n{question.strip()[:1500]}\n\n"
