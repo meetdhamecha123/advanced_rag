@@ -109,11 +109,30 @@ class SynthesisAgent(BaseAgent):
                 f"{doc_summary}\n\n"
             )
 
+        # Full source pages behind the matched excerpts (small-to-big retrieval). The
+        # excerpts are precise but often truncated mid-sentence or mid-table; the page
+        # they came from carries the complete clause, the whole table and the
+        # surrounding definitions. Placed AFTER the excerpts and explicitly framed as
+        # the authority on completeness, so the model cites the precise excerpt but
+        # never reports a fragment as if it were the whole passage.
+        parent_pages = context.metadata.get("parent_pages", "")
+        parent_section = ""
+        if parent_pages:
+            parent_section = (
+                "\nFULL SOURCE PAGES (the complete pages the excerpts above were taken "
+                "from — use these whenever an excerpt looks cut off, a table is "
+                "incomplete, or a definition is missing. These are authoritative for "
+                "completeness; never state that information is absent if it appears "
+                "here):\n"
+                f"{parent_pages}\n\n"
+            )
+
         return (
             f"{history_section}"
             f"{summary_section}"
             f"RETRIEVED EXCERPTS (verbatim passages — cite these for specific facts):\n"
             f"{chunk_context}\n\n"
+            f"{parent_section}"
             f"Question: {context.query}"
         )
 

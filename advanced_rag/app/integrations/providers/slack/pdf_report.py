@@ -96,21 +96,50 @@ def _txt(s: str, uni: bool = False) -> str:
 
 @functools.lru_cache(maxsize=1)
 def _font_paths() -> dict[str, str] | None:
+    """Locate a sans AND a serif family.
+
+    The serif is what makes the output read as a document rather than a printout:
+    setting titles and section heads in a book face, against sans body copy, is the
+    oldest trick in editorial design and the single biggest change here.
+    """
     try:
         import matplotlib
         base = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
-        reg = os.path.join(base, "DejaVuSans.ttf")
-        if not os.path.exists(reg):
+
+        def p(name: str, fallback: str = "") -> str:
+            f = os.path.join(base, name)
+            return f if os.path.exists(f) else fallback
+
+        reg = p("DejaVuSans.ttf")
+        if not reg:
             return None
-        bold = os.path.join(base, "DejaVuSans-Bold.ttf")
-        ital = os.path.join(base, "DejaVuSans-Oblique.ttf")
         return {
             "regular": reg,
-            "bold": bold if os.path.exists(bold) else reg,
-            "italic": ital if os.path.exists(ital) else reg,
+            "bold": p("DejaVuSans-Bold.ttf", reg),
+            "italic": p("DejaVuSans-Oblique.ttf", reg),
+            "serif": p("DejaVuSerif.ttf", reg),
+            "serif_bold": p("DejaVuSerif-Bold.ttf", p("DejaVuSerif.ttf", reg)),
+            "serif_italic": p("DejaVuSerif-Italic.ttf", p("DejaVuSerif.ttf", reg)),
         }
     except Exception:
         return None
+
+
+def _caps(pdf, text: str, size: float, spacing: float = 0.6) -> None:
+    """Letter-spaced small caps for eyebrows and table heads.
+
+    fpdf has no letter-spacing, so each glyph is placed individually. Worth the few
+    lines: spaced caps are the strongest single cue that a label was designed rather
+    than typed, and they replace the heavy filled header bars that made tables read
+    as spreadsheet output.
+    """
+    x, y = pdf.get_x(), pdf.get_y()
+    for ch in text:
+        pdf.set_xy(x, y)
+        pdf.cell(pdf.get_string_width(ch) + spacing, size * 0.5, ch,
+                 new_x="LEFT", new_y="TOP")
+        x += pdf.get_string_width(ch) + spacing
+    pdf.set_xy(x, y)
 
 
 def _is_table_row(line: str) -> bool:
@@ -184,12 +213,13 @@ def _parse_blocks(md: str) -> list[dict[str, Any]]:
 
 # ── Cover treatments ─────────────────────────────────────────────────────────
 
-def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle: str) -> None:
+def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle: str, disp: str = '') -> None:
     """Paint the theme's cover and leave the cursor below it.
 
     Five genuinely different treatments — not one banner in five colours. This is the
     single biggest reason two reports stop looking like the same document.
     """
+    disp = disp or fam
     W = pdf.w
     t = _txt(title or "Analytics Report", uni).upper()
     sub = _txt(subtitle, uni)
@@ -197,7 +227,7 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
     if th.cover == "band":
         pdf.set_fill_color(*th.deep); pdf.rect(0, 0, W, 54, "F")
         pdf.set_fill_color(*th.accent); pdf.rect(0, 54, W, 3, "F")
-        pdf.set_xy(16, 15); pdf.set_font(fam, "B", 19); pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(16, 15); pdf.set_font(disp, "B", 19); pdf.set_text_color(255, 255, 255)
         pdf.multi_cell(W - 32, 9, t, new_x="LMARGIN", new_y="NEXT")
         pdf.set_x(16); pdf.set_font(fam, "", 8.5); pdf.set_text_color(200, 220, 240)
         pdf.cell(0, 7, sub, new_x="LMARGIN", new_y="NEXT")
@@ -206,9 +236,9 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
     elif th.cover == "split":
         pdf.set_fill_color(*th.deep); pdf.rect(0, 0, W * 0.38, 62, "F")
         pdf.set_fill_color(*th.tint); pdf.rect(W * 0.38, 0, W * 0.62, 62, "F")
-        pdf.set_xy(16, 22); pdf.set_font(fam, "B", 13); pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(16, 22); pdf.set_font(disp, "B", 13); pdf.set_text_color(255, 255, 255)
         pdf.cell(W * 0.38 - 22, 8, "REPORT", new_x="LMARGIN", new_y="NEXT")
-        pdf.set_xy(W * 0.38 + 10, 18); pdf.set_font(fam, "B", 17); pdf.set_text_color(*th.deep)
+        pdf.set_xy(W * 0.38 + 10, 18); pdf.set_font(disp, "B", 17); pdf.set_text_color(*th.deep)
         pdf.multi_cell(W * 0.62 - 26, 8, t, new_x="LMARGIN", new_y="NEXT")
         pdf.set_x(W * 0.38 + 10); pdf.set_font(fam, "", 8.5); pdf.set_text_color(*th.muted)
         pdf.cell(0, 6, sub, new_x="LMARGIN", new_y="NEXT")
@@ -216,7 +246,7 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
 
     elif th.cover == "rule":
         pdf.set_fill_color(*th.accent); pdf.rect(16, 16, W - 32, 4, "F")
-        pdf.set_xy(16, 26); pdf.set_font(fam, "B", 22); pdf.set_text_color(*th.deep)
+        pdf.set_xy(16, 26); pdf.set_font(disp, "B", 22); pdf.set_text_color(*th.deep)
         pdf.multi_cell(W - 32, 10, t, new_x="LMARGIN", new_y="NEXT")
         pdf.ln(1); pdf.set_x(16); pdf.set_font(fam, "I", 9); pdf.set_text_color(*th.muted)
         pdf.multi_cell(W - 32, 5, sub, new_x="LMARGIN", new_y="NEXT")
@@ -226,7 +256,7 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
 
     elif th.cover == "spine":
         pdf.set_fill_color(*th.accent); pdf.rect(0, 0, 9, pdf.h, "F")
-        pdf.set_xy(20, 24); pdf.set_font(fam, "B", 20); pdf.set_text_color(*th.deep)
+        pdf.set_xy(20, 24); pdf.set_font(disp, "B", 20); pdf.set_text_color(*th.deep)
         pdf.multi_cell(W - 38, 9, t, new_x="LMARGIN", new_y="NEXT")
         pdf.set_x(20); pdf.set_font(fam, "", 8.5); pdf.set_text_color(*th.muted)
         pdf.multi_cell(W - 38, 5, sub, new_x="LMARGIN", new_y="NEXT")
@@ -235,14 +265,14 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
     elif th.cover == "boxed":
         pdf.set_fill_color(*th.deep); pdf.rect(16, 14, W - 32, 46, "F")
         pdf.set_fill_color(*th.accent); pdf.rect(16, 14, 4, 46, "F")
-        pdf.set_xy(26, 22); pdf.set_font(fam, "B", 18); pdf.set_text_color(255, 255, 255)
+        pdf.set_xy(26, 22); pdf.set_font(disp, "B", 18); pdf.set_text_color(255, 255, 255)
         pdf.multi_cell(W - 52, 8, t, new_x="LMARGIN", new_y="NEXT")
         pdf.set_x(26); pdf.set_font(fam, "", 8.5); pdf.set_text_color(230, 215, 190)
         pdf.cell(0, 6, sub, new_x="LMARGIN", new_y="NEXT")
         pdf.set_y(72)
 
     else:  # minimal_rule
-        pdf.set_xy(16, 22); pdf.set_font(fam, "B", 21); pdf.set_text_color(*th.deep)
+        pdf.set_xy(16, 22); pdf.set_font(disp, "B", 21); pdf.set_text_color(*th.deep)
         pdf.multi_cell(W - 32, 10, t, new_x="LMARGIN", new_y="NEXT")
         pdf.set_x(16); pdf.set_font(fam, "", 8.5); pdf.set_text_color(*th.muted)
         pdf.multi_cell(W - 32, 5, sub, new_x="LMARGIN", new_y="NEXT")
@@ -254,7 +284,8 @@ def _draw_cover(pdf, th: ReportTheme, fam: str, uni: bool, title: str, subtitle:
         pdf.set_y(y + 8)
 
 
-def _draw_heading(pdf, th: ReportTheme, fam: str, uni: bool, text: str, level: int, number: int) -> None:
+def _draw_heading(pdf, th: ReportTheme, fam: str, uni: bool, text: str, level: int, number: int, disp: str = '') -> None:
+    disp = disp or fam
     """Theme-specific section heading. Keeps a widow-guard so a heading never ends a page."""
     if pdf.get_y() > pdf.h - 46:
         pdf.add_page()
@@ -263,7 +294,7 @@ def _draw_heading(pdf, th: ReportTheme, fam: str, uni: bool, text: str, level: i
     label = _txt(text, uni)
 
     if th.heading == "numbered" and level <= 2:
-        pdf.set_font(fam, "B", size)
+        pdf.set_font(disp, "B", size)
         pdf.set_text_color(*th.accent)
         num = f"{number:02d}"
         w = pdf.get_string_width(num) + 3
@@ -275,16 +306,16 @@ def _draw_heading(pdf, th: ReportTheme, fam: str, uni: bool, text: str, level: i
         pdf.set_fill_color(*th.accent)
         pdf.rect(pdf.l_margin, y + 1, 3, size * 0.55, "F")
         pdf.set_x(pdf.l_margin + 6)
-        pdf.set_font(fam, "B", size); pdf.set_text_color(*th.deep)
+        pdf.set_font(disp, "B", size); pdf.set_text_color(*th.deep)
         pdf.multi_cell(0, size * 0.6, label, new_x="LMARGIN", new_y="NEXT")
     elif th.heading == "rule" and level <= 2:
-        pdf.set_font(fam, "B", size); pdf.set_text_color(*th.deep)
+        pdf.set_font(disp, "B", size); pdf.set_text_color(*th.deep)
         pdf.multi_cell(0, size * 0.6, label.upper(), new_x="LMARGIN", new_y="NEXT")
         y = pdf.get_y() + 1
         pdf.set_draw_color(*th.accent); pdf.set_line_width(0.9)
         pdf.line(pdf.l_margin, y, pdf.l_margin + 26, y)
     else:
-        pdf.set_font(fam, "B", size); pdf.set_text_color(*th.deep)
+        pdf.set_font(disp, "B", size); pdf.set_text_color(*th.deep)
         pdf.multi_cell(0, size * 0.6, label, new_x="LMARGIN", new_y="NEXT")
 
     if th.heading in ("numbered", "plain") and level <= 2:
@@ -328,22 +359,38 @@ def _column_widths(pdf, header, rows, fam, uni, avail):
     if ncol == 0:
         return []
 
-    pdf.set_font(fam, "", 8.5)
     natural = []
+    longest_word = []
+    head_widths = []
     for ci in range(ncol):
+        # Header width must be measured AS RENDERED: uppercase, and letter-spaced by
+        # `_caps`. Measuring the plain string underestimates it by ~25% and adjacent
+        # headers then overlap into each other.
         head_w = 0.0
         if header and ci < len(header):
-            pdf.set_font(fam, "B", 9)
-            head_w = pdf.get_string_width(_txt(header[ci], uni)) + 6
-            pdf.set_font(fam, "", 8.5)
-        # 95th-percentile-ish: the widest of a sample, so one freak cell doesn't
-        # dominate — it will wrap instead.
+            pdf.set_font(fam, "B", 7.4)
+            label = _txt(header[ci], uni).upper()
+            head_w = sum(pdf.get_string_width(c) + 0.6 for c in label) + 4
+        head_widths.append(head_w)
+
+        # Body measured at the size rows actually render at.
+        pdf.set_font(fam, "", 8.8)
         widths = [
-            pdf.get_string_width(_txt(_display_cell(r[ci]), uni)) + 6
+            pdf.get_string_width(_txt(_display_cell(r[ci]), uni)) + 5
             for r in rows[:120] if ci < len(r)
         ]
         widths.sort()
         body_w = widths[int(len(widths) * 0.92)] if widths else 0.0
+
+        # The widest single WORD in the column. A column narrower than this forces a
+        # mid-word break ("Electronic / s"), which looks like a bug rather than a wrap.
+        word_w = 0.0
+        for r in rows[:120]:
+            if ci >= len(r):
+                continue
+            for w in _txt(_display_cell(r[ci]), uni).split():
+                word_w = max(word_w, pdf.get_string_width(w) + 5)
+        longest_word.append(word_w)
         natural.append(max(head_w, body_w, 14.0))
 
     total = sum(natural) or 1.0
@@ -352,14 +399,33 @@ def _column_widths(pdf, header, rows, fam, uni, avail):
         extra = (avail - total) / ncol
         return [w + extra for w in natural]
 
-    # Over-wide: scale down, but never below a readable floor — those columns wrap.
-    floor = max(16.0, avail / (ncol * 2.2))
-    scaled = [max(floor, w * avail / total) for w in natural]
+    # Over-wide: scale down, but never below what the column's longest single word
+    # needs. Squeezing past that produces "Electronic / s", which reads as breakage
+    # rather than as wrapping. Prose columns absorb the shortfall by wrapping between
+    # words, which is what wrapping is for.
+    # A column can never be narrower than its own header: headers are a single
+    # non-wrapping line, so a too-narrow column makes adjacent headers overlap
+    # ("CATEGOR" running into "TOTAL REVENUE") rather than wrap.
+    floors = [
+        min(max(16.0, longest_word[i], head_widths[i]), avail / max(ncol, 1) * 1.9)
+        for i in range(ncol)
+    ]
+    scaled = [max(floors[i], natural[i] * avail / total) for i in range(ncol)]
+
     over = sum(scaled) - avail
     if over > 0:
-        flexible = [i for i, w in enumerate(scaled) if w > floor + 1]
-        for i in flexible:
-            scaled[i] -= over * (scaled[i] / sum(scaled[j] for j in flexible))
+        # Reclaim only from columns with slack above their own floor.
+        for _ in range(4):
+            flexible = [i for i in range(ncol) if scaled[i] > floors[i] + 1]
+            if not flexible or over <= 0.5:
+                break
+            slack = sum(scaled[i] - floors[i] for i in flexible)
+            if slack <= 0:
+                break
+            take = min(over, slack)
+            for i in flexible:
+                scaled[i] -= take * ((scaled[i] - floors[i]) / slack)
+            over = sum(scaled) - avail
     return scaled
 
 
@@ -387,11 +453,16 @@ def _wrap_cell(pdf, text: str, width: float) -> list[str]:
     return lines or [""]
 
 
-def _render_table(pdf, th: ReportTheme, header, rows, fam, uni) -> None:
-    """Grid table with wrapped cells, content-sized columns and a repeating header.
+def _render_table(pdf, th: ReportTheme, header, rows, fam, uni, serif: str = "") -> None:
+    """Editorial table: hairline rules, no vertical lines, no zebra fill.
 
-    Every row is rendered. Nothing is sliced — that is the whole point of this
-    function existing.
+    This is the change that stops the export looking like a printout. A boxed grid
+    with a dark header bar and alternating grey rows is spreadsheet styling — it is
+    what a program produces when nobody designed it. Published tables use horizontal
+    rules only, letter-spaced caps for the head, and generous row leading; the eye
+    tracks along a row without needing a box drawn around every cell.
+
+    Every row is still rendered in full — nothing is sliced.
     """
     if not header and not rows:
         return
@@ -401,7 +472,8 @@ def _render_table(pdf, th: ReportTheme, header, rows, fam, uni) -> None:
     if ncol == 0:
         return
 
-    line_h = 4.6
+    line_h = 4.8
+    pad_y = 2.6          # generous leading — the other half of "designed, not printed"
     numeric_col = [
         sum(1 for r in rows[:40] if ci < len(r) and _looks_numeric(r[ci])) >= max(1, min(len(rows), 40) * 0.6)
         for ci in range(ncol)
@@ -410,65 +482,70 @@ def _render_table(pdf, th: ReportTheme, header, rows, fam, uni) -> None:
     def draw_header():
         if not header:
             return
-        if th.table_head == "deep":
-            bg, fg = th.deep, (255, 255, 255)
-        elif th.table_head == "accent":
-            bg, fg = th.accent, (255, 255, 255)
-        else:
-            bg, fg = th.tint, th.deep
-        pdf.set_font(fam, "B", 9)
-        cells = [_wrap_cell(pdf, _txt(header[ci], uni) if ci < len(header) else "", widths[ci])
-                 for ci in range(ncol)]
-        h = max(len(c) for c in cells) * line_h + 2.4
-        y0, x = pdf.get_y(), pdf.l_margin
-        pdf.set_fill_color(*bg); pdf.set_text_color(*fg)
-        pdf.set_draw_color(*bg)
-        for ci in range(ncol):
-            pdf.rect(x, y0, widths[ci], h, "F")
-            pdf.set_xy(x + 1.5, y0 + 1.2)
-            for ln in cells[ci]:
-                pdf.cell(widths[ci] - 3, line_h, ln, new_x="LEFT", new_y="NEXT")
-                pdf.set_x(x + 1.5)
-            x += widths[ci]
-        pdf.set_y(y0 + h)
+        head_color = th.accent if th.table_head == "accent" else th.muted
+        pdf.set_font(fam, "B", 7.4)
+        y0 = pdf.get_y()
 
-    pdf.ln(1.5)
+        # Rule above the header — the top edge of the table.
+        pdf.set_draw_color(*th.deep); pdf.set_line_width(0.55)
+        pdf.line(pdf.l_margin, y0, pdf.w - pdf.r_margin, y0)
+
+        x = pdf.l_margin
+        pdf.set_text_color(*head_color)
+        for ci in range(ncol):
+            label = _txt(header[ci], uni).upper() if ci < len(header) else ""
+            if numeric_col[ci]:
+                # Right-align by measuring the spaced width first.
+                w = sum(pdf.get_string_width(c) + 0.6 for c in label)
+                pdf.set_xy(x + widths[ci] - w - 2.0, y0 + 2.6)
+            else:
+                pdf.set_xy(x + 1.0, y0 + 2.6)
+            _caps(pdf, label, 7.4)
+            x += widths[ci]
+
+        y1 = y0 + 7.6
+        pdf.set_draw_color(*th.rule); pdf.set_line_width(0.35)
+        pdf.line(pdf.l_margin, y1, pdf.w - pdf.r_margin, y1)
+        pdf.set_y(y1 + 1.0)
+
+    pdf.ln(2.0)
     draw_header()
 
-    pdf.set_font(fam, "", 8.5)
+    pdf.set_font(fam, "", 8.8)
     for idx, r in enumerate(rows):
         cells = [_wrap_cell(pdf, _txt(_display_cell(r[ci]), uni) if ci < len(r) else "", widths[ci])
                  for ci in range(ncol)]
-        h = max(len(c) for c in cells) * line_h + 2.0
+        h = max(len(c) for c in cells) * line_h + pad_y
 
         # Page break BEFORE drawing, and repeat the header so a continued table is
         # still readable — a headerless continuation is a common export failure.
         if pdf.get_y() + h > pdf.h - pdf.b_margin:
             pdf.add_page()
-            pdf.set_font(fam, "", 8.5)
             draw_header()
-            pdf.set_font(fam, "", 8.5)
+            pdf.set_font(fam, "", 8.8)
 
         y0, x = pdf.get_y(), pdf.l_margin
-        pdf.set_fill_color(*(th.tint if idx % 2 == 0 else (255, 255, 255)))
-        pdf.set_draw_color(*th.rule); pdf.set_line_width(0.15)
-        for ci in range(ncol):
-            pdf.rect(x, y0, widths[ci], h, "FD")
-            x += widths[ci]
-
-        x = pdf.l_margin
         pdf.set_text_color(*th.ink)
         for ci in range(ncol):
             align = "R" if numeric_col[ci] else "L"
-            pdf.set_xy(x + 1.5, y0 + 1.0)
+            pdf.set_xy(x + (0 if align == "L" else 0) + 1.0, y0 + pad_y * 0.45)
             for ln in cells[ci]:
-                pdf.cell(widths[ci] - 3, line_h, ln, align=align, new_x="LEFT", new_y="NEXT")
-                pdf.set_x(x + 1.5)
+                pdf.cell(widths[ci] - 2.0, line_h, ln, align=align, new_x="LEFT", new_y="NEXT")
+                pdf.set_x(x + 1.0)
             x += widths[ci]
-        pdf.set_y(y0 + h)
 
+        # Hairline BETWEEN rows only — no box, no fill.
+        y_end = y0 + h
+        if idx < len(rows) - 1:
+            pdf.set_draw_color(*th.rule); pdf.set_line_width(0.15)
+            pdf.line(pdf.l_margin, y_end, pdf.w - pdf.r_margin, y_end)
+        pdf.set_y(y_end)
+
+    # Closing rule — the bottom edge.
+    pdf.set_draw_color(*th.deep); pdf.set_line_width(0.55)
+    pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
     pdf.set_x(pdf.l_margin)
-    pdf.ln(2.5)
+    pdf.ln(4.0)
 
 
 def _render_insight_box(pdf, th: ReportTheme, fam: str, uni: bool, notes: list[str]) -> None:
@@ -594,19 +671,29 @@ def md_to_pdf(markdown_text: str, title: str = "Report") -> bytes:
             self.text(self.w - self.r_margin - 16, self.h - 9, f"Page {self.page_no()}")
 
     pdf = ReportPDF(format="A4")
-    pdf.set_auto_page_break(True, margin=18)
-    pdf.set_margins(16, 16, 16)
+    pdf.set_auto_page_break(True, margin=20)
+    pdf.set_margins(19, 18, 19)
 
     fonts = _font_paths()
-    fam, uni = "helvetica", False
+    fam, uni, serif = "helvetica", False, "helvetica"
     if fonts:
         try:
             pdf.add_font("DejaVu", "", fonts["regular"])
             pdf.add_font("DejaVu", "B", fonts["bold"])
             pdf.add_font("DejaVu", "I", fonts["italic"])
             fam, uni = "DejaVu", True
+            try:
+                pdf.add_font("DejaVuSerif", "", fonts["serif"])
+                pdf.add_font("DejaVuSerif", "B", fonts["serif_bold"])
+                pdf.add_font("DejaVuSerif", "I", fonts["serif_italic"])
+                serif = "DejaVuSerif"
+            except Exception:
+                serif = fam            # serif missing → degrade to sans, not to crash
         except Exception:
-            fam, uni = "helvetica", False
+            fam, uni, serif = "helvetica", False, "helvetica"
+    # The display face for covers and headings. Sans-led themes deliberately keep the
+    # body face so the contrast is weight and spacing rather than a second family.
+    disp = serif if (th.display == "serif" and serif) else fam
     pdf.fam, pdf.uni = fam, uni
 
     pdf.add_page()
@@ -618,7 +705,7 @@ def md_to_pdf(markdown_text: str, title: str = "Report") -> bytes:
         if tables else
         f"Generated {datetime.now().strftime('%B %d, %Y')} · Synapse Analytics"
     )
-    _draw_cover(pdf, th, fam, uni, title, subtitle)
+    _draw_cover(pdf, th, fam, uni, title, subtitle, disp)
 
     # ── KPI band, derived from the report's own tables ───────────────────────
     kpis: list[tuple[str, str]] = []
@@ -642,12 +729,22 @@ def md_to_pdf(markdown_text: str, title: str = "Report") -> bytes:
 
     heading_no = 1
     last_heading = title or ""
+    printed_body = False
 
     for blk in blocks:
         kind = blk["type"]
         if kind == "heading":
             last_heading = blk["text"]
-            _draw_heading(pdf, th, fam, uni, blk["text"], blk["level"], heading_no)
+            # Skip a leading H1 that just repeats the cover title — the document would
+            # otherwise open by stating its own name twice.
+            if (
+                not printed_body
+                and blk["level"] == 1
+                and _txt(blk["text"], uni).strip().lower() == _txt(title or "", uni).strip().lower()
+            ):
+                continue
+            _draw_heading(pdf, th, fam, uni, blk["text"], blk["level"], heading_no, disp)
+            printed_body = True
             if blk["level"] <= 2:
                 heading_no += 1
 
@@ -664,7 +761,7 @@ def md_to_pdf(markdown_text: str, title: str = "Report") -> bytes:
                            _txt(blk["text"], uni), new_x="LMARGIN", new_y="NEXT")
 
         elif kind == "table":
-            _render_table(pdf, th, blk["header"], blk["rows"], fam, uni)
+            _render_table(pdf, th, blk["header"], blk["rows"], fam, uni, serif)
             ins = analyse_table(blk["header"], blk["rows"])
             _render_insight_box(pdf, th, fam, uni, ins.notes)
             _embed_chart(pdf, th, blk["header"], blk["rows"], last_heading)

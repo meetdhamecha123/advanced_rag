@@ -229,3 +229,10 @@ aws ec2 stop-instances --instance-ids i-0b37ff6e9920a8dd3 --region us-east-2
 <!-- ssh -i rag-key.pem ec2-user@3.141.114.211 -->
 
  aws ec2 authorize-security-group-ingress --group-id sg-02cc701b5e11553aa --protocol tcp --port 22 --cidr 106.215.155.0/24 --region us-east-2
+
+
+ $ip = (Invoke-RestMethod 'https://api.ipify.org?format=json').ip
+
+aws ec2 authorize-security-group-ingress --group-id sg-02cc701b5e11553aa --protocol tcp --port 22 --cidr "$ip/32" --region us-east-2
+
+ssh -i rag-key.pem ec2-user@3.141.114.211

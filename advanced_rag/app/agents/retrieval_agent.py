@@ -100,6 +100,25 @@ class RetrievalAgent(BaseAgent):
 
         context.retrieved_chunks = chunks
 
+        # ── Parent expansion (small-to-big) ───────────────────────────────────
+        # Embedding-sized chunks are built to be FOUND, not to be answered from. A
+        # 300-token fragment routinely starts mid-sentence, cuts a table in half, or
+        # holds a clause without the definition it depends on — and the model, seeing
+        # only that, answers from the fragment and sounds confident about it.
+        #
+        # The fix is to retrieve on the small chunk and then answer from its full page.
+        # No re-ingestion is needed: PageStore already holds every page verbatim from
+        # ingestion, and each chunk already records its page_number, so the page IS the
+        # parent and page_number IS the parent pointer.
+        #
+        # Best-effort and capped: pages are deduplicated, limited so a wide retrieval
+        # can't blow the context window, and any failure leaves the ranked chunks
+        # exactly as they were.
+        try:
+            self._expand_to_parent_pages(context, chunks)
+        except Exception as e:
+            logger.debug(f"parent expansion skipped: {e}")
+
         # ── Whole-document context (the ChatGPT-parity step) ──────────────────
         # Top-k retrieval answers "find the passage about X" well, but it is the WRONG
         # tool for "what is in this file?" / "summarize this document": the query matches
@@ -137,6 +156,59 @@ class RetrievalAgent(BaseAgent):
             f"{context.retrieval_time_ms:.0f}ms "
             f"(strategy: {context.query_type}, top_k: {config.top_k})"
         )
+
+    # Ceilings for parent expansion. Pages are much larger than chunks, so this trades
+    # context budget for completeness and the trade has to be bounded.
+    _MAX_PARENT_PAGES = 8
+    _MAX_PARENT_CHARS = 24_000
+
+    def _expand_to_parent_pages(self, context, chunks) -> None:
+        """Attach the full source page behind each retrieved chunk.
+
+        Pages are ordered by the best rank of any chunk that pointed at them, so the
+        most relevant page survives the character cap. The result goes into metadata
+        rather than replacing `retrieved_chunks`, so citations, page numbers and the
+        UI's source list keep working off the precise chunk that actually matched.
+        """
+        if not chunks or not context.document_ids:
+            return
+
+        from app.page_index.page_store import PageStore
+
+        # (document_id, page_number) in first-seen order == best-rank order.
+        wanted: list[tuple[str, int]] = []
+        for c in chunks:
+            page = getattr(c, "page_number", None)
+            doc = getattr(c, "document_id", None) or (
+                context.document_ids[0] if len(context.document_ids) == 1 else None
+            )
+            if isinstance(page, int) and doc and (doc, page) not in wanted:
+                wanted.append((doc, page))
+            if len(wanted) >= self._MAX_PARENT_PAGES:
+                break
+        if not wanted:
+            return
+
+        store = PageStore()
+        parts: list[str] = []
+        total = 0
+        for doc, page in wanted:
+            rec = store.get_page(doc, page)
+            text = (rec or {}).get("content") or (rec or {}).get("text") or ""
+            text = text.strip()
+            if not text:
+                continue
+            block = f"[Full page {page}]\n{text}"
+            if total + len(block) > self._MAX_PARENT_CHARS:
+                break
+            parts.append(block)
+            total += len(block)
+
+        if parts:
+            context.metadata["parent_pages"] = "\n\n".join(parts)
+            logger.info(
+                f"📖 Parent expansion: {len(parts)} full page(s), {total:,} chars"
+            )
 
     async def _multi_query_retrieval(
         self,

@@ -42,8 +42,13 @@ class ReportTheme:
     # ── Structure (what actually makes reports look different) ───────────────
     cover: str           # band | split | rule | spine | boxed
     heading: str         # numbered | tab | rule | plain
-    table_head: str      # deep | accent | light
+    table_head: str      # rule | accent | caps   (never a filled block — see below)
     accent_bar: bool     # draw the spine down inner pages
+
+    # ── Typography ───────────────────────────────────────────────────────────
+    # A serif display face is what separates a *document* from a printout. Body copy
+    # stays sans for screen legibility; only titles and section heads take the serif.
+    display: str = "serif"   # serif | sans — face used for cover + headings
 
     @property
     def cover_is_dark(self) -> bool:
@@ -58,37 +63,43 @@ _THEMES: tuple[ReportTheme, ...] = (
         name="midnight",
         accent=(14, 165, 233), deep=(15, 23, 42), tint=(241, 245, 249),
         ink=(30, 41, 59), muted=(100, 116, 139), rule=(226, 232, 240),
-        cover="band", heading="numbered", table_head="deep", accent_bar=False,
+        cover="band", heading="numbered", table_head="rule", accent_bar=False,
+        display="serif",
     ),
     ReportTheme(
         name="editorial",
-        accent=(190, 24, 93), deep=(24, 24, 27), tint=(250, 245, 248),
-        ink=(24, 24, 27), muted=(113, 113, 122), rule=(228, 228, 231),
-        cover="rule", heading="rule", table_head="light", accent_bar=False,
+        accent=(158, 26, 74), deep=(24, 24, 27), tint=(250, 246, 248),
+        ink=(24, 24, 27), muted=(113, 113, 122), rule=(224, 224, 228),
+        cover="rule", heading="rule", table_head="caps", accent_bar=False,
+        display="serif",
     ),
     ReportTheme(
         name="forest",
-        accent=(5, 150, 105), deep=(6, 51, 42), tint=(240, 253, 248),
+        accent=(4, 120, 87), deep=(6, 51, 42), tint=(242, 251, 247),
         ink=(20, 45, 38), muted=(94, 122, 113), rule=(215, 232, 226),
         cover="split", heading="tab", table_head="accent", accent_bar=True,
+        display="serif",
     ),
     ReportTheme(
         name="amber",
-        accent=(217, 119, 6), deep=(69, 39, 10), tint=(255, 250, 240),
-        ink=(60, 45, 25), muted=(140, 120, 95), rule=(238, 230, 215),
-        cover="boxed", heading="numbered", table_head="accent", accent_bar=False,
+        accent=(180, 98, 6), deep=(69, 39, 10), tint=(253, 249, 241),
+        ink=(60, 45, 25), muted=(140, 120, 95), rule=(236, 228, 214),
+        cover="boxed", heading="numbered", table_head="rule", accent_bar=False,
+        display="serif",
     ),
     ReportTheme(
         name="slate",
-        accent=(79, 70, 229), deep=(30, 27, 75), tint=(245, 245, 255),
+        accent=(67, 56, 202), deep=(30, 27, 75), tint=(246, 246, 253),
         ink=(35, 35, 60), muted=(110, 110, 140), rule=(226, 226, 240),
-        cover="spine", heading="tab", table_head="deep", accent_bar=True,
+        cover="spine", heading="tab", table_head="caps", accent_bar=True,
+        display="sans",
     ),
     ReportTheme(
         name="graphite",
-        accent=(2, 132, 199), deep=(23, 23, 23), tint=(247, 247, 248),
-        ink=(38, 38, 38), muted=(115, 115, 115), rule=(229, 229, 229),
-        cover="minimal_rule", heading="plain", table_head="light", accent_bar=False,
+        accent=(3, 105, 161), deep=(23, 23, 23), tint=(248, 248, 249),
+        ink=(38, 38, 38), muted=(115, 115, 115), rule=(228, 228, 228),
+        cover="minimal_rule", heading="plain", table_head="rule", accent_bar=False,
+        display="sans",
     ),
 )
 
